@@ -3031,6 +3031,19 @@ function worldModel(){
   }
   return out;
 }
+/* 310a a: every attempt to put main on production, oldest first, from RUNS-hub-deploy's run records: deployed, failed,
+   or not deployed because the checks on main failed (recorded since this build). The newest deployed one is live. */
+function deliveryChain(){
+  const it = F.items.get("RUNS-hub-deploy"); if (!it) return [];
+  const runs = it.comments.filter(h => !h.gone && h.body && (h.body.build || h.body.sha)).map(h => ({ts:h.ts, b:h.body}));
+  runs.sort((a, b) => a.ts < b.ts ? -1 : 1);
+  const lastOk = [...runs].reverse().find(r => r.b.outcome === "success");
+  return runs.slice(-24).map((r, i) => {
+    const build = r.b.build || r.b.sha, state = r.b.outcome === "success" ? "deployed" : r.b.outcome === "skipped" ? "skipped" : "failed";
+    return {id:"dl:" + build + ":" + i, build, state, live:r === lastOk, ts:r.ts, text:r.b.text || "", title:r.b.title || "", run:r.b.run_url || "", replaced:r.b.replaced || ""};
+  });
+}
+
 function worldPlanets(s){
   const pl = [];
   if (s.kind === "teamspace"){
@@ -3046,17 +3059,19 @@ function worldPlanets(s){
   for (const t of WORLD_ORDER){ const xs = rest.filter(i => typeKey(i.type) === t); if (xs.length) pl.push({key:"t:" + t, label:PLURAL[t] || TYPES[t] + "s", type:t, items:xs}); }
   if (steps.length) pl.push({key:"steps", label:"Automation", type:"change", items:steps});
   if (s.shared.length) pl.push({key:"shared", label:"Shared in", type:"asset", items:s.shared});
-  for (const p of pl) p.count = (p.profiles || p.roles || p.items).length;
+  // 310a a: the delivery chain, drawn from the deploy records the hub already keeps (RUNS-hub-deploy)
+  if (s.kind === "home"){ const d = deliveryChain(); if (d.length) pl.push({key:"delivery", label:"Delivery", type:"change", delivery:d}); }
+  for (const p of pl) p.count = (p.profiles || p.roles || p.items || p.delivery).length;
   return pl;
 }
 const worldNodes = s => s.items.length + s.shared.length;
 const planetCount = p => `${p.count} ${p.profiles ? "profile" : p.roles ? "role" : "node"}${p.count === 1 ? "" : "s"}`;
-const openable = id => /^(sys|ctl|prof|role):/.test(id || "");
+const openable = id => /^(sys|ctl|prof|role|dl):/.test(id || "");
 function enterWorld(){ S.world = {sys:null, planet:null, node:null}; S.sel = null; S.worldFly = false; if (S.view !== "map") show("map"); renderMap(true); }
 function worldGo(sys, planet){ S.world = {sys, planet:planet || null, node:null}; S.worldOpen = null; S.sel = null; S.worldFly = true; renderMap(true); }
 /* W0: every place has an address, #/<system>/<planet>/<node> (#/ alone is the Galaxy), so Back, reload and pasted links
    land on the same place. Item addresses (#D-001) keep working: they fly to the node's place. */
-const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => ["members","roles","money","shared","steps"].includes(slug) ? slug : "t:" + slug;
+const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => ["members","roles","money","shared","steps","delivery"].includes(slug) ? slug : "t:" + slug;
 function worldAddress(w){ return "#/" + [w.sys, w.sys && w.planet && planetSlug(w.planet), w.sys && w.planet && w.node].filter(Boolean).map(encodeURIComponent).join("/"); }
 function parseWorld(hash){
   if (!/^#\//.test(hash || "")) return null;
@@ -3196,6 +3211,16 @@ function renderWorld(relayout){
       pl.profiles.forEach((p, i) => ctl("prof:" + p.pid, Math.floor(i / ROWS) * 330, (i % ROWS) * 84, "story", "PROFILE · " + p.pid, p.role, {body:() => profileBody(s, p.pid)}));
       worldSystemControls(ctl, s, -420, 0, ["invite"]);
     }
+    else if (pl.delivery){   // 310a a: left to right in time; a red node is a merge that never reached production
+      hint = "Each node is one attempt to put main on production · red: it didn't get there · click one for why";
+      pl.delivery.forEach((d, i) => {
+        ctl(d.id, i * 300, d.state === "deployed" ? 0 : 110, d.state === "deployed" ? "story" : "finding",
+          (d.live ? "LIVE · " : d.state === "deployed" ? "DEPLOYED · " : d.state === "skipped" ? "NOT DEPLOYED · " : "DEPLOY FAILED · ") + d.build + " · " + d.ts.slice(5, 16).replace("T", " "),
+          (d.title || d.text).slice(0, 90), {filled:d.live, body:() => `<p>${esc(d.text)}</p>${d.title ? `<p class="mute">${esc(d.title)}</p>` : ""}${d.run ? `<p><a href="${esc(d.run)}" target="_blank" rel="noopener">The run on GitHub</a></p>` : ""}`});
+        if (i) edges.push({id:pl.delivery[i - 1].id + ">" + d.id, source:pl.delivery[i - 1].id, target:d.id, markerEnd:{type:"arrowclosed"},
+          style:{stroke:d.state === "deployed" ? "var(--mute)" : "var(--bad)", strokeWidth:d.state === "deployed" ? 1 : 1.5}});
+      });
+    }
     else if (pl.roles){   // BQ-access-model step 2: each role is a node; open, it shows its switches and who holds it
       const T = TEAMS || foldTeams(S.events), mine = T.switches(myLogin(), s.id);
       hint = `Click a role to see its switches and who holds it · you hold ${mine.size} of ${SWITCHES.length} switches here`;
@@ -3225,7 +3250,9 @@ function renderWorld(relayout){
   S.worldHere = !s ? sys.map(x => ({id:"sys:" + x.id, label:x.label, note:`${worldPlanets(x).length} planets · ${worldNodes(x)} nodes`}))
     : !pl ? planets.map(p => ({id:"pl:" + s.id + ":" + p.key, label:p.label, note:planetCount(p)}))
     : pl.profiles ? pl.profiles.map(p => ({id:"prof:" + p.pid, label:p.pid, note:p.role}))
-    : pl.roles ? pl.roles.map(r => ({id:"role:" + r.id, label:r.name, note:roleNote(s.t, r)})) : pl.items.map(i => ({id:i.id, label:i.title || i.id, note:i.id}));
+    : pl.roles ? pl.roles.map(r => ({id:"role:" + r.id, label:r.name, note:roleNote(s.t, r)}))
+    : pl.delivery ? pl.delivery.map(d => ({id:d.id, label:d.build + " · " + d.state, note:d.title}))
+    : pl.items.map(i => ({id:i.id, label:i.title || i.id, note:i.id}));
   if (!S.sel && S.view === "map") renderInspector();
   const none = () => {}, fly = S.worldFly; S.worldFly = false;
   if (S.worldOpen && !nodes.some(n => n.id === S.worldOpen)) S.worldOpen = null;   // its node isn't here any more

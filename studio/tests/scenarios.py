@@ -2839,6 +2839,35 @@ async def s100_brief_in_flight_pause_redirect(b):
 SCENARIOS += [s100_brief_in_flight_pause_redirect]
 
 
+async def s103_delivery_chain(b):
+    """310a a: Nowed opens Home → Delivery. The deploy records the hub keeps show as a chain left to right: #99
+    deployed, #100 not deployed (the checks on main failed), #102 deployed and live. Clicking the red node says why."""
+    H = team_hub(); H["authors"] = True
+    n = [0]
+    def add(kind, item, body, who="Morami49"):
+        n[0] += 1
+        H["docs"].append({"doc_id": f"dl{n[0]}", "event": {"ts": f"2026-11-27T1{n[0]}:00:00.000Z", "kind": kind, "item": item, "body": body, "branch": "main",
+                          "author": {"id": f"github:{who}", "label": who, "role": "owner"}}})
+    add("item.create", None, {"id": "RUNS-hub-deploy", "type": "asset", "title": "Hub deploys", "status": "built", "refs": []})
+    add("comment", "RUNS-hub-deploy", {"text": "Deployed 73078f8 (replaced f5762b5); health ok.", "outcome": "success", "build": "73078f8", "title": "Merge pull request #99"})
+    add("comment", "RUNS-hub-deploy", {"text": "Not deployed: the checks on main ended 'failure' for 3b2e947. Production stays on 73078f8.", "outcome": "skipped", "build": "3b2e947", "title": "Merge pull request #100", "run_url": "https://github.com/x/y/actions/runs/1"})
+    add("comment", "RUNS-hub-deploy", {"text": "Deployed 974e6eb (replaced 73078f8); health ok.", "outcome": "success", "build": "974e6eb", "title": "Merge pull request #102"})
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, "home")
+    planets = [i for i in await world_ids(o) if i.startswith("pl:home:")]
+    await click_node(o, "pl:home:delivery"); await o.wait_for_timeout(800)
+    nodes = [i for i in await canvas_ids(o) if i.startswith("dl:")]
+    labels = await o.evaluate("[...document.querySelectorAll('.react-flow__node[data-id^=\"dl:\"]')].map(x => x.innerText.split('\\n')[0])")
+    await shot(o, "s103-1-delivery-chain")
+    body = await open_ctl(o, nodes[1]) if len(nodes) > 1 else ""
+    ok = ("pl:home:delivery" in planets and len(nodes) == 3 and labels[0].startswith("DEPLOYED · 73078f8") and labels[1].startswith("NOT DEPLOYED · 3b2e947")
+          and labels[2].startswith("LIVE · 974e6eb") and "checks on main ended" in body and not o.errors)
+    return ok, f"planets={planets}, nodes={len(nodes)}, labels={labels}, red node says why={'checks on main ended' in body}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s103_delivery_chain]
+
+
 async def main():
     results = []
     async with async_playwright() as pw:
