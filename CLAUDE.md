@@ -15,8 +15,10 @@ used. The hub is the memory, so nothing has to live in a long session.
    - If Nowed named an item, take that one.
    - Otherwise take the oldest `BQ-` item with status `queued` that no other session claims (`read_claims`).
    - Read the item's body and the comments and answers on it. They say what "done" means and what was already decided.
-4. Call `begin_answer` with role `builder`. Pass every item you expect to change, including your reply id. Pass the
-   returned session to every `write_event`.
+4. Call `begin_answer` with role `builder`. Pass every item you expect to change, including your reply id, and
+   `last_reply` (the last R- reply this chat knows). Pass the returned session to every `write_event`. If the result's
+   `catch_up` lists writes, another session or a fork of this chat (an edited message forks it) wrote since: read
+   them first, build on them, never duplicate them. Read single items with `read_item`, not by scanning `read_events`.
 5. Build on a branch and open a PR (below). Post progress as comments on the BQ item.
    **Working for a Brief** (`BRIEF-…`, BQ-in-flight-briefs): pass `brief` to `begin_answer`; it returns the Brief's goal,
    done-means, limits, budget and any redirect. Stay inside its limits. After each step, report under it:
@@ -27,8 +29,9 @@ used. The hub is the memory, so nothing has to live in a long session.
 6. Record each code Nowed sends (`200a a`) as an `answer` event on the item it answers (G-chat-graph).
 7. Write your reply as `R-YYMMDD-NNN` (`item.create`, type `reply`), then call `end_answer` with that reply id.
 
-**Reply numbers.** Use the block Nowed gives for this session (e.g. "use 152-159"). If he gives none, take the number
-after the highest `R-` id in `resume`'s recent replies. Claim it in `begin_answer`, so a clash with the chat lane shows.
+**Reply numbers.** Use the block Nowed gives for this session (e.g. "use 152-159"). If he gives none, use `next_reply`
+from `begin_answer` (one past the highest `R-` number on the record, dated today). Claim it in `begin_answer`, so a
+clash with another lane shows.
 
 **Reply form.** Follow G-reply-order, G-reply-load and G-reply-moves:
 - reading order; every line numbered with the reply's own number as prefix (`152.1`, `152.2` …). A number is never

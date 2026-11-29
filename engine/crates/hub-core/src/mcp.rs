@@ -56,6 +56,10 @@ fn tools() -> Value {
              "after": {"type": "integer", "minimum": 0, "description": "cursor from a previous call (0 to start)"},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}},
          "annotations": {"readOnlyHint": true}},
+        {"name": "read_item", "title": "Read one item",
+         "description": "One item as it stands now (title, body, status, meta, refs) with its history of edits, status changes, answers and comments (newest 60; history_total gives the count). Only what you may read. Use this instead of scanning read_events for one item.",
+         "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "description": "the item id, e.g. BQ-process-fixes"}}},
+         "annotations": {"readOnlyHint": true}},
         {"name": "hub_log", "title": "Request log",
          "description": "The hub's private request log, newest first: time, route, tool, outcome, ms waiting on network or storage, who (login) and build. Never contents. Includes this call. Use it to time tests and see failed calls.",
          "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}},
@@ -107,6 +111,7 @@ fn tools() -> Value {
              "minutes": {"type": "integer", "minimum": 1, "maximum": 60, "description": "how long the claim lasts (default 15)"},
              "branch": {"type": "string", "description": "explorer only: the Studio branch to write to"},
              "resume": {"type": "boolean", "description": "true also returns the resume digest (rules, open questions, latest replies); a chat that hasn't called resume yet passes true. Default false keeps the reply short."},
+             "last_reply": {"type": "string", "description": "the last R- reply this chat knows (its own last reply). The result's catch_up lists every reply, answer, decision and status written since by anyone: an edited message forks the chat, and the other fork may have written. Read them before answering"},
              "brief": {"type": "string", "description": "the Brief (BRIEF-...) this session works for, if any. While it is paused or stopped every write is refused except a report on it; each write's result carries its state and any redirect"}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false}},
         {"name": "end_answer", "title": "Finish answering",
@@ -193,6 +198,15 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             text_result(json!({"active": g.active(now), "now": iso(now)}), false)
         }
         "begin_answer" => begin_answer(hub, login, key, args, now),
+        "read_item" => {
+            let id = args.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            if id.is_empty() { return text_result(json!({"error": "id is required"}), true); }
+            let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+            match crate::catchup::item_view(docs.iter().filter_map(|d| d.get("event")), id) {
+                Some(v) => text_result(v, false),
+                None => text_result(json!({"error": format!("{id} isn't on the record, or you can't read it")}), true),
+            }
+        }
         "in_flight" => {
             let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
             let briefs = crate::briefs::State::fold(docs.iter().filter_map(|d| d.get("event")));
@@ -392,6 +406,16 @@ fn begin_answer(hub: &mut Hub, login: &str, key: &KeyPair, args: &Value, now: i6
     }
     // BQ-hub-short-mode (137b a): the digest is ~7k tokens, so it comes back only when asked for.
     let mut r = json!({"session": session, "role": role, "branch": branch, "claimed": mine, "until": iso(now + minutes * 60_000), "locked_by_others": locked});
+    // BQ-process-fixes 2 and 6: the next free reply number, and what other sessions (or forks) wrote since this chat's last reply
+    {
+        let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+        let evs: Vec<&Value> = docs.iter().filter_map(|d| d.get("event")).collect();
+        let day = iso(now);
+        r["next_reply"] = json!(crate::catchup::next_reply_number(evs.iter().copied(), &format!("{}{}{}", &day[2..4], &day[5..7], &day[8..10])));
+        if let Some(last) = args.get("last_reply").and_then(Value::as_str).filter(|x| !x.is_empty()) {
+            r["catch_up"] = crate::catchup::since(evs.iter().copied(), last);
+        }
+    }
     if let Some(b) = &brief {
         let mut n = hub.briefs().notice(b, "");
         if let Some(x) = hub.briefs().get(b) {

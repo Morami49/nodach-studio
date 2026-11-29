@@ -27,6 +27,7 @@ pub mod private;
 pub mod profiles;
 pub mod guard;
 pub mod briefs;
+pub mod catchup;
 pub mod access;
 pub mod digest;
 pub mod authorship;

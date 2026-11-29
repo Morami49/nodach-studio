@@ -181,7 +181,7 @@ fn mcp_initialize_list_and_tools() {
     assert!(handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), T0).is_none());
     let tools = handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), T0).unwrap();
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["hub_status", "read_events", "hub_log", "read_private", "write_private", "write_private_batch", "send_invite", "link_sign_in", "read_profiles", "begin_answer", "end_answer", "resume", "read_claims", "in_flight", "import_studio_events", "write_event"]);
+    assert_eq!(names, ["hub_status", "read_events", "read_item", "hub_log", "read_private", "write_private", "write_private_batch", "send_invite", "link_sign_in", "read_profiles", "begin_answer", "end_answer", "resume", "read_claims", "in_flight", "import_studio_events", "write_event"]);
 
     let call = |hub: &mut Hub, name: &str, args: Value| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}}), T0 + 60_000).unwrap()["result"].clone();
     let w = call(&mut hub, "write_event", json!({"kind": "answer", "item": "Q-duress", "body": {"code": "Q86", "text": "A"}}));
@@ -459,4 +459,27 @@ fn a_brief_pauses_redirects_and_resumes_an_agent() {
     ok(&call(&mut hub, "sam", "write_event", json!({"kind": "item.edit", "item": "N-check", "session": sid, "body": {"title": "v5"}}), T0 + 13_000));
     ok(&call(&mut hub, "Morami49", "write_event", json!({"kind": "status", "item": "BRIEF-deploy", "body": {"status": "stopped"}}), T0 + 14_000));
     assert_eq!(call(&mut hub, "Morami49", "in_flight", json!({}), T0 + 15_000)["structuredContent"]["in_flight"], json!([]));
+}
+
+#[test]
+fn a_fork_catches_up_and_reads_one_item() {
+    // AUD-process-261127 L: an edited message forks the chat. Fork 1 wrote R-261128-258; fork 2 only knows R-261128-257.
+    let mut hub = Hub::new();
+    hub.set_owners(vec!["Morami49".into()]);
+    let key = KeyPair::from_seed([9u8; 32]);
+    let call = |hub: &mut Hub, name: &str, args: Value, t: i64| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": args}}), t).unwrap()["result"].clone();
+    let w = |hub: &mut Hub, args: Value, t: i64| assert_eq!(call(hub, "write_event", args, t)["isError"], false);
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "R-261128-257", "type": "reply", "title": "send the mind map"}}), T0);
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "D-grid-rules", "type": "decision", "title": "Grid rules", "body": "v1"}}), T0 + 1000);
+    w(&mut hub, json!({"kind": "answer", "item": "R-261128-257", "body": {"code": "257a b", "text": "screenshot"}}), T0 + 2000);
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "R-261128-258", "type": "reply", "title": "yes, I can read it"}}), T0 + 3000);
+    w(&mut hub, json!({"kind": "item.edit", "item": "D-grid-rules", "body": {"body": "v2"}}), T0 + 4000);
+    let b = call(&mut hub, "begin_answer", json!({"message": "the same edited message", "role": "builder", "last_reply": "R-261128-257"}), T0 + 5000)["structuredContent"].clone();
+    assert_eq!(b["next_reply"], "R-251108-259", "one past the highest number, dated today: {b}");
+    let ids: Vec<&str> = b["catch_up"]["writes"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str().or(x["item"].as_str())).collect();
+    assert_eq!(ids, ["D-grid-rules", "R-261128-257", "R-261128-258", "D-grid-rules"], "{b}");
+    let item = call(&mut hub, "read_item", json!({"id": "D-grid-rules"}), T0 + 6000)["structuredContent"].clone();
+    assert_eq!((item["body"].as_str(), item["history_total"].as_u64()), (Some("v2"), Some(1)));
+    assert_eq!(call(&mut hub, "read_item", json!({"id": "D-nope"}), T0 + 6000)["isError"], true);
 }
