@@ -13,7 +13,12 @@ used. The hub is the memory, so nothing has to live in a long session.
    Nowed answers them or marks them done.
 3. Pick the work:
    - If Nowed named an item, take that one.
-   - Otherwise take the oldest `BQ-` item with status `queued` that no other session claims (`read_claims`).
+   - Otherwise read `PLAN-build-calendar` (`read_item`) and go down its `meta.list` in order. Take the first item
+     whose `after` items are all done and that no other session claims (`read_claims`). Order comes from `after`, not
+     from the weeks. An item with no BQ yet gets one, written from the plan and its refs, by the session that reaches it.
+   - Keep the plan true. When you finish early, start the next ready item and move later weeks earlier. When you run
+     late, move dependent weeks later. Either way, use `item.edit` on `meta.list` plus a one-line comment. Never more
+     than two gates (Nowed's clicks) in one week, and nothing jumps a gate.
    - Read the item's body and the comments and answers on it. They say what "done" means and what was already decided.
 4. Call `begin_answer` with role `builder`. Pass every item you expect to change, including your reply id, and
    `last_reply` (the last R- reply this chat knows). Pass the returned session to every `write_event`. If the result's
