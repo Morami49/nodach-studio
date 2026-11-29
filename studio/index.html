@@ -351,7 +351,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
     <button id="liveBtn" aria-pressed="false" title="Live session: talk (or type) and point while Claude and builders reply in the same stream. Lines starting task: or build: become draft tasks." data-home="live" data-classic="rail">◉ Live</button>
     <button id="showBtn" aria-pressed="false" title="Show mode: record a demonstration (clicks, drawn strokes, notes, cursor) that chosen people can follow live and replay later. Esc stops." data-home="show" data-classic="rail">● Show</button>
     <button id="theme" aria-label="Toggle theme" title="Toggle theme" data-home="theme" data-classic="rail">◐</button>
-    <label class="nb-toggle" for="classicTabs" id="classicCtl" data-home="classic" data-classic="rail" title="The old tab row, kept until each move to the new sections is verified"><input type="checkbox" id="classicTabs"> Classic tabs</label>
+    <label class="nb-toggle" for="classicTabs" id="classicCtl" data-home="classic" data-classic="rail" title="The old tab row, kept until each move to the new sections is verified"><input type="checkbox" id="classicTabs" autocomplete="off"> Classic tabs</label>
   </div>
 </header>
 <div id="banners" aria-live="polite" data-nodach-part="studio.banners"></div>
@@ -2367,7 +2367,8 @@ function avatarInitial(){ const nm = S.me ? (S.names[S.me] || (S.owner ? "Nowed"
   $("#avatarBtn").textContent = nm ? nm.trim()[0].toUpperCase() : "·"; }
 /* Classic tabs (Settings): the old tab row and rail, kept until each move is verified. One element per control: it moves. */
 function placeControls(){
-  const classic = !!$("#classicTabs").checked, hdr = $("#hdr");
+  // the saved choice decides, not the checkbox: a reload can restore the box's old state after this page set it
+  const classic = store.get("classicTabs") === "1", hdr = $("#hdr"); $("#classicTabs").checked = classic;
   hdr.classList.toggle("classic", classic); $("#classicRow").hidden = !classic;
   if (classic) hdr.dataset.open = "true"; else { hdr.dataset.open = "false"; NAV.menuOpen(false); }
   for (const el of [...document.querySelectorAll("[data-home]")]){
@@ -3030,6 +3031,19 @@ function worldModel(){
   }
   return out;
 }
+/* 310a a: every attempt to put main on production, oldest first, from RUNS-hub-deploy's run records: deployed, failed,
+   or not deployed because the checks on main failed (recorded since this build). The newest deployed one is live. */
+function deliveryChain(){
+  const it = F.items.get("RUNS-hub-deploy"); if (!it) return [];
+  const runs = it.comments.filter(h => !h.gone && h.body && (h.body.build || h.body.sha)).map(h => ({ts:h.ts, b:h.body}));
+  runs.sort((a, b) => a.ts < b.ts ? -1 : 1);
+  const lastOk = [...runs].reverse().find(r => r.b.outcome === "success");
+  return runs.slice(-24).map((r, i) => {
+    const build = r.b.build || r.b.sha, state = r.b.outcome === "success" ? "deployed" : r.b.outcome === "skipped" ? "skipped" : "failed";
+    return {id:"dl:" + build + ":" + i, build, state, live:r === lastOk, ts:r.ts, text:r.b.text || "", title:r.b.title || "", run:r.b.run_url || "", replaced:r.b.replaced || ""};
+  });
+}
+
 function worldPlanets(s){
   const pl = [];
   if (s.kind === "teamspace"){
@@ -3045,17 +3059,19 @@ function worldPlanets(s){
   for (const t of WORLD_ORDER){ const xs = rest.filter(i => typeKey(i.type) === t); if (xs.length) pl.push({key:"t:" + t, label:PLURAL[t] || TYPES[t] + "s", type:t, items:xs}); }
   if (steps.length) pl.push({key:"steps", label:"Automation", type:"change", items:steps});
   if (s.shared.length) pl.push({key:"shared", label:"Shared in", type:"asset", items:s.shared});
-  for (const p of pl) p.count = (p.profiles || p.roles || p.items).length;
+  // 310a a: the delivery chain, drawn from the deploy records the hub already keeps (RUNS-hub-deploy)
+  if (s.kind === "home"){ const d = deliveryChain(); if (d.length) pl.push({key:"delivery", label:"Delivery", type:"change", delivery:d}); }
+  for (const p of pl) p.count = (p.profiles || p.roles || p.items || p.delivery).length;
   return pl;
 }
 const worldNodes = s => s.items.length + s.shared.length;
 const planetCount = p => `${p.count} ${p.profiles ? "profile" : p.roles ? "role" : "node"}${p.count === 1 ? "" : "s"}`;
-const openable = id => /^(sys|ctl|prof|role):/.test(id || "");
+const openable = id => /^(sys|ctl|prof|role|dl):/.test(id || "");
 function enterWorld(){ S.world = {sys:null, planet:null, node:null}; S.sel = null; S.worldFly = false; if (S.view !== "map") show("map"); renderMap(true); }
 function worldGo(sys, planet){ S.world = {sys, planet:planet || null, node:null}; S.worldOpen = null; S.sel = null; S.worldFly = true; renderMap(true); }
 /* W0: every place has an address, #/<system>/<planet>/<node> (#/ alone is the Galaxy), so Back, reload and pasted links
    land on the same place. Item addresses (#D-001) keep working: they fly to the node's place. */
-const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => ["members","roles","money","shared","steps"].includes(slug) ? slug : "t:" + slug;
+const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => ["members","roles","money","shared","steps","delivery"].includes(slug) ? slug : "t:" + slug;
 function worldAddress(w){ return "#/" + [w.sys, w.sys && w.planet && planetSlug(w.planet), w.sys && w.planet && w.node].filter(Boolean).map(encodeURIComponent).join("/"); }
 function parseWorld(hash){
   if (!/^#\//.test(hash || "")) return null;
@@ -3103,6 +3119,46 @@ function worldBar(s, pl){
   bar.innerHTML = `<span class="chip" id="worldCrumbs">${crumbs.join(" › ")}</span><span class="chip mute" id="worldWhere">${where}</span>`;
   bar.querySelectorAll("[data-wgo]").forEach(b => b.onclick = () => worldGo(b.dataset.wgo || null, b.dataset.wpl));
 }
+/* 309c a: a planet whose nodes link to each other is laid out by its links, left to right: whatever a node points to sits
+   in a column to its right (causes before effects, steps in order), and each column is ordered to sit near what feeds
+   it, so lines cross less. Loops are broken where they close, so a cycle still draws. A planet with no links keeps the
+   plain grid. Returns Map(id -> [x, y]) or null. */
+function flowLayout(items){
+  // a withdrawn node is still drawn, but no longer shapes the layout
+  const live = i => !["withdrawn","superseded"].includes(i.status);
+  const ids = new Set(items.filter(live).map(i => i.id)), out = new Map(items.map(i => [i.id, live(i) ? (i.refs || []).filter(r => ids.has(r) && r !== i.id) : []]));
+  if (![...out.values()].some(a => a.length)) return null;
+  const inc = new Map(items.map(i => [i.id, []]));
+  for (const [s, ts] of out) for (const t of ts) inc.get(t).push(s);
+  // drop the edges that close a loop (depth-first, roots first), keeping the rest as a DAG
+  const keep = new Map(items.map(i => [i.id, []])), state = new Map();
+  const visit = id => { state.set(id, 1); for (const t of out.get(id)) { if (state.get(t) === 1) continue; keep.get(id).push(t); if (!state.get(t)) visit(t); } state.set(id, 2); };
+  const roots = items.filter(i => !inc.get(i.id).length).map(i => i.id);
+  for (const id of [...roots, ...items.map(i => i.id)]) if (!state.get(id)) visit(id);
+  // longest path from the roots gives each node its column
+  const rank = new Map(items.map(i => [i.id, 0])), order = [], seen = new Set();
+  const topo = id => { if (seen.has(id)) return; seen.add(id); for (const t of keep.get(id)) topo(t); order.push(id); };
+  items.forEach(i => topo(i.id)); order.reverse();
+  for (const id of order) for (const t of keep.get(id)) rank.set(t, Math.max(rank.get(t), rank.get(id) + 1));
+  // then pull each node right, next to what it leads into (a guard sits just before the step it guards, not in column 0)
+  for (const id of [...order].reverse()) { const kids = keep.get(id); if (kids.length) rank.set(id, Math.max(rank.get(id), Math.min(...kids.map(k => rank.get(k))) - 1)); }
+  // unlinked nodes go in a column after the last
+  const linked = new Set([...out].flatMap(([s, ts]) => ts.length ? [s, ...ts] : []));
+  const last = Math.max(0, ...[...rank].filter(([id]) => linked.has(id)).map(([, r]) => r));
+  for (const i of items) if (!linked.has(i.id)) rank.set(i.id, last + 1);
+  const cols = [];
+  for (const i of items) (cols[rank.get(i.id)] ||= []).push(i.id);
+  // order each column by the average place of what feeds it (two sweeps)
+  const pos = new Map();
+  cols.forEach(c => c.forEach((id, k) => pos.set(id, k)));
+  for (let sweep = 0; sweep < 2; sweep++) cols.forEach((c, r) => { if (!r || !c) return;
+    const bc = id => { const f = inc.get(id).filter(s => rank.get(s) < r); return f.length ? f.reduce((a, s) => a + pos.get(s), 0) / f.length : pos.get(id); };
+    c.sort((a, b) => bc(a) - bc(b)); c.forEach((id, k) => pos.set(id, k)); });
+  const tallest = Math.max(...cols.map(c => (c || []).length)), res = new Map();
+  cols.forEach((c, r) => (c || []).forEach((id, k) => res.set(id, [r * 300, (k + (tallest - c.length) / 2) * 84])));
+  return res;
+}
+
 function renderWorld(relayout){
   const w = S.world, sys = worldModel();
   // a place not here (not loaded yet, not at this as-of, or not readable) shows the level above; its address is kept
@@ -3155,6 +3211,16 @@ function renderWorld(relayout){
       pl.profiles.forEach((p, i) => ctl("prof:" + p.pid, Math.floor(i / ROWS) * 330, (i % ROWS) * 84, "story", "PROFILE · " + p.pid, p.role, {body:() => profileBody(s, p.pid)}));
       worldSystemControls(ctl, s, -420, 0, ["invite"]);
     }
+    else if (pl.delivery){   // 310a a: left to right in time; a red node is a merge that never reached production
+      hint = "Each node is one attempt to put main on production · red: it didn't get there · click one for why";
+      pl.delivery.forEach((d, i) => {
+        ctl(d.id, i * 300, d.state === "deployed" ? 0 : 110, d.state === "deployed" ? "story" : "finding",
+          (d.live ? "LIVE · " : d.state === "deployed" ? "DEPLOYED · " : d.state === "skipped" ? "NOT DEPLOYED · " : "DEPLOY FAILED · ") + d.build + " · " + d.ts.slice(5, 16).replace("T", " "),
+          (d.title || d.text).slice(0, 90), {filled:d.live, body:() => `<p>${esc(d.text)}</p>${d.title ? `<p class="mute">${esc(d.title)}</p>` : ""}${d.run ? `<p><a href="${esc(d.run)}" target="_blank" rel="noopener">The run on GitHub</a></p>` : ""}`});
+        if (i) edges.push({id:pl.delivery[i - 1].id + ">" + d.id, source:pl.delivery[i - 1].id, target:d.id, markerEnd:{type:"arrowclosed"},
+          style:{stroke:d.state === "deployed" ? "var(--mute)" : "var(--bad)", strokeWidth:d.state === "deployed" ? 1 : 1.5}});
+      });
+    }
     else if (pl.roles){   // BQ-access-model step 2: each role is a node; open, it shows its switches and who holds it
       const T = TEAMS || foldTeams(S.events), mine = T.switches(myLogin(), s.id);
       hint = `Click a role to see its switches and who holds it · you hold ${mine.size} of ${SWITCHES.length} switches here`;
@@ -3163,8 +3229,8 @@ function renderWorld(relayout){
       worldRoleControls(ctl, s, -420, 0);
     }
     else {
-      const ids = new Set(pl.items.map(i => i.id)), rels = canvasLayout().rels;
-      pl.items.forEach((it, i) => { const d = tsItemData(it), x = Math.floor(i / ROWS) * 300, y = (i % ROWS) * 84;
+      const ids = new Set(pl.items.map(i => i.id)), rels = canvasLayout().rels, flow = flowLayout(pl.items);
+      pl.items.forEach((it, i) => { const d = tsItemData(it), [x, y] = flow ? flow.get(it.id) : [Math.floor(i / ROWS) * 300, (i % ROWS) * 84];
         if (S.sel === it.id)   // W1c (205b b): the node's own detail opens in the node itself, not in a side panel
           nodes.push({id:it.id, type:"control", position:{x, y}, zIndex:20, selected:true,
             data:{type:d.type, label:(it.private ? "🔒 " : "") + d.label, title:d.title, open:true, wide:true, html:'<div class="nd-host" data-host></div>'}});
@@ -3184,7 +3250,9 @@ function renderWorld(relayout){
   S.worldHere = !s ? sys.map(x => ({id:"sys:" + x.id, label:x.label, note:`${worldPlanets(x).length} planets · ${worldNodes(x)} nodes`}))
     : !pl ? planets.map(p => ({id:"pl:" + s.id + ":" + p.key, label:p.label, note:planetCount(p)}))
     : pl.profiles ? pl.profiles.map(p => ({id:"prof:" + p.pid, label:p.pid, note:p.role}))
-    : pl.roles ? pl.roles.map(r => ({id:"role:" + r.id, label:r.name, note:roleNote(s.t, r)})) : pl.items.map(i => ({id:i.id, label:i.title || i.id, note:i.id}));
+    : pl.roles ? pl.roles.map(r => ({id:"role:" + r.id, label:r.name, note:roleNote(s.t, r)}))
+    : pl.delivery ? pl.delivery.map(d => ({id:d.id, label:d.build + " · " + d.state, note:d.title}))
+    : pl.items.map(i => ({id:i.id, label:i.title || i.id, note:i.id}));
   if (!S.sel && S.view === "map") renderInspector();
   const none = () => {}, fly = S.worldFly; S.worldFly = false;
   if (S.worldOpen && !nodes.some(n => n.id === S.worldOpen)) S.worldOpen = null;   // its node isn't here any more

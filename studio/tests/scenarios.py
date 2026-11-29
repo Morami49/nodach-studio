@@ -1574,7 +1574,10 @@ async def s58_classic_tabs(b):
         await p.click(f"#tabs button[data-v={v}]"); await p.wait_for_timeout(80)
         if await p.evaluate(f"S.view === '{v}' && !document.querySelector('#v-{v}').hidden"): works.append(v)
     in_rail = await p.evaluate("['#pointBtn','#showBtn','#liveBtn','#theme','#branch','#asof','#classicTabs'].every(s => document.querySelector('#rail ' + s))")
-    await p.reload(); await p.wait_for_timeout(900)
+    await p.reload()
+    # wait for the page to restore the choice instead of a fixed 900 ms (failed now and then in CI, 29 Nov)
+    try: await p.wait_for_function("document.querySelector('#hdr') && document.querySelector('#hdr').classList.contains('classic') && !!document.querySelector('#tabs').offsetParent", timeout=6000)
+    except Exception: pass
     kept = await p.evaluate("document.querySelector('#hdr').classList.contains('classic') && !!document.querySelector('#tabs').offsetParent")
     await p.uncheck("#classicTabs"); await p.wait_for_timeout(150)
     back = await p.evaluate("!document.querySelector('#tabs').offsetParent && !!document.querySelector('#subnav [data-sub=settings] #pointBtn') && !!document.querySelector('#v-map #asof')")
@@ -2421,9 +2424,16 @@ async def s92_galaxy_is_home_and_places_have_links(b):
     await click_node(o, ids["Plan"]); await o.wait_for_timeout(500)
     deep = await o.evaluate("location.hash")
     await shot(o, "s92-3-address-deepens-to-node")
-    await o.go_back(); await o.wait_for_timeout(700)
+    # Back is asynchronous (hashchange, then the canvas redraws): wait for the address rather than a fixed pause, which
+    # made this scenario fail now and then in CI and silently skip production deploys (AUD-process-261127, 29 Nov)
+    async def back_to(want):
+        await o.go_back()
+        try: await o.wait_for_function(f"location.hash === {json.dumps(want)}", timeout=5000)
+        except Exception: pass
+        await o.wait_for_timeout(400)
+    await back_to(f"#/{ts}/idea")
     back1 = await o.evaluate("({hash: location.hash, node: S.world && S.world.node, sel: S.sel})")
-    await o.go_back(); await o.wait_for_timeout(700)
+    await back_to(f"#/{ts}")
     back2 = await o.evaluate("location.hash")
     await shot(o, "s92-4-back-twice-to-system")
     await o.reload(); await o.wait_for_timeout(2600)
@@ -2662,10 +2672,13 @@ async def s98_map_a_project_and_plan_a_step(b):
     await n.select_option("#wcNodeLink", "IP-stage-4"); await act(n, "ctl:node", "addnode", 900)
     made = next((x["event"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("title") == "Order: lighting"), {})
     # drag to link: from Costing's right dot to Close-out's left dot, then pick the link type
+    # 309c a: the stages now lay out as one row in their order, wider than the window after + Node: fit the view first
+    await n.locator(".react-flow__controls-fitview").click(); await n.wait_for_timeout(500)
     src = n.locator('.react-flow__node[data-id="IP-stage-2"] .react-flow__handle-right'); dst = n.locator('.react-flow__node[data-id="IP-stage-6"] .react-flow__handle-left')
     a, z = await src.bounding_box(), await dst.bounding_box()
     await n.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); await n.mouse.down()
-    await n.mouse.move(z["x"] + z["width"] / 2, z["y"] + z["height"] / 2, steps=12); await n.mouse.up(); await n.wait_for_timeout(400)
+    await n.mouse.move(z["x"] + z["width"] / 2, z["y"] + z["height"] / 2, steps=12)
+    await n.mouse.up(); await n.wait_for_timeout(400)
     picker = await n.locator(".nd-pick").count() == 1
     if picker: await n.locator(".nd-pick button", has_text="relates to").click(); await n.wait_for_timeout(700)
     link = [x["event"] for x in H["posts"] if x["event"]["kind"] == "link" and x["event"].get("item") == "IP-stage-2"]
@@ -2824,6 +2837,35 @@ async def s100_brief_in_flight_pause_redirect(b):
 
 
 SCENARIOS += [s100_brief_in_flight_pause_redirect]
+
+
+async def s103_delivery_chain(b):
+    """310a a: Nowed opens Home → Delivery. The deploy records the hub keeps show as a chain left to right: #99
+    deployed, #100 not deployed (the checks on main failed), #102 deployed and live. Clicking the red node says why."""
+    H = team_hub(); H["authors"] = True
+    n = [0]
+    def add(kind, item, body, who="Morami49"):
+        n[0] += 1
+        H["docs"].append({"doc_id": f"dl{n[0]}", "event": {"ts": f"2026-11-27T1{n[0]}:00:00.000Z", "kind": kind, "item": item, "body": body, "branch": "main",
+                          "author": {"id": f"github:{who}", "label": who, "role": "owner"}}})
+    add("item.create", None, {"id": "RUNS-hub-deploy", "type": "asset", "title": "Hub deploys", "status": "built", "refs": []})
+    add("comment", "RUNS-hub-deploy", {"text": "Deployed 73078f8 (replaced f5762b5); health ok.", "outcome": "success", "build": "73078f8", "title": "Merge pull request #99"})
+    add("comment", "RUNS-hub-deploy", {"text": "Not deployed: the checks on main ended 'failure' for 3b2e947. Production stays on 73078f8.", "outcome": "skipped", "build": "3b2e947", "title": "Merge pull request #100", "run_url": "https://github.com/x/y/actions/runs/1"})
+    add("comment", "RUNS-hub-deploy", {"text": "Deployed 974e6eb (replaced 73078f8); health ok.", "outcome": "success", "build": "974e6eb", "title": "Merge pull request #102"})
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, "home")
+    planets = [i for i in await world_ids(o) if i.startswith("pl:home:")]
+    await click_node(o, "pl:home:delivery"); await o.wait_for_timeout(800)
+    nodes = [i for i in await canvas_ids(o) if i.startswith("dl:")]
+    labels = await o.evaluate("[...document.querySelectorAll('.react-flow__node[data-id^=\"dl:\"]')].map(x => x.innerText.split('\\n')[0])")
+    await shot(o, "s103-1-delivery-chain")
+    body = await open_ctl(o, nodes[1]) if len(nodes) > 1 else ""
+    ok = ("pl:home:delivery" in planets and len(nodes) == 3 and labels[0].startswith("DEPLOYED · 73078f8") and labels[1].startswith("NOT DEPLOYED · 3b2e947")
+          and labels[2].startswith("LIVE · 974e6eb") and "checks on main ended" in body and not o.errors)
+    return ok, f"planets={planets}, nodes={len(nodes)}, labels={labels}, red node says why={'checks on main ended' in body}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s103_delivery_chain]
 
 
 async def main():
