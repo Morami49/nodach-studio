@@ -2504,7 +2504,7 @@ function ledgerLine(l, i){
   const b = l.body || {}, k = l.kind;
   const what = k === "invoice.create" ? `${esc(b.id)} to ${esc(b.client)} · ${gbp(b.total)}${b.co_vendor ? " · co-vendor sale" : ""}`
     : k === "payment.received" ? `${gbp(b.amount)} for ${esc(b.invoice)} · ${esc(String(b.method || "").replace(/_/g, " "))}${b.recorded_by ? ` · recorded by ${esc(b.recorded_by)}` : ""}`
-    : k === "fee.charged" ? (b.line === "provider_cost" ? `Stripe's fee ${gbp(b.amount)}, paid by Nodach${b.estimated ? " (estimate)" : ""}` : `Nodach's fee ${gbp(b.amount)} (${pctTxt(b.rate_bps || 0)}) · ${esc(b.basis || "")}${b.waived ? ` · waived: ${esc(b.waived)}` : ""}`)
+    : k === "fee.charged" ? (b.line === "provider_cost" ? `Stripe's fee ${gbp(b.amount)}, paid by ${b.payer === "vendor" ? "the seller (passed through)" : "Nodach"}${b.estimated ? " (estimate)" : ""}` : `Nodach's fee ${gbp(b.amount)} (${pctTxt(b.rate_bps || 0)}) · ${esc(b.basis || "")}${b.waived ? ` · waived: ${esc(b.waived)}` : ""}`)
     : k === "refund" ? `${gbp(b.amount)} refunded on ${esc(b.invoice)}`
     : k === "invoice.checkout" ? `test card link made for ${esc(b.invoice)}`
     : k === "money.charging" ? (b.on ? "charging started: first test passed" : "charging paused")
@@ -2551,8 +2551,8 @@ async function renderMoneyLedger(){
   B.innerHTML = `
     <div class="card" id="monTotals"><h3>${esc(M.label)} <span class="mute mono" style="font-size:12px">${esc(ts)} · you are ${esc(M.role || "hub owner")}</span></h3>
       <div class="mono" style="font-size:13px;line-height:1.8">Invoiced <b data-t="invoiced">${gbp(t.invoiced)}</b> · received <b data-t="received">${gbp(t.received)}</b> · outstanding <b data-t="outstanding">${gbp(t.outstanding)}</b> · refunded <b data-t="refunded">${gbp(t.refunded)}</b><br>
-      Nodach's fees <b data-t="platform_fees">${gbp(t.platform_fees)}</b> − Stripe's fees paid by Nodach <b data-t="provider_costs">${gbp(t.provider_costs)}</b> = Nodach's net <b data-t="nodach_net" class="${t.nodach_net < 0 ? "bad" : ""}">${gbp(t.nodach_net)}</b><br>
-      Yours after Nodach's fee and refunds <b data-t="vendor_net">${gbp(t.vendor_net)}</b></div></div>
+      Nodach's fees <b data-t="platform_fees">${gbp(t.platform_fees)}</b> − Stripe's fees paid by Nodach <b data-t="provider_costs">${gbp(t.provider_costs)}</b> = Nodach's net <b data-t="nodach_net" class="${t.nodach_net < 0 ? "bad" : ""}">${gbp(t.nodach_net)}</b>${t.seller_provider_costs ? ` · Stripe's fees paid by the seller <b data-t="seller_provider_costs">${gbp(t.seller_provider_costs)}</b>` : ""}<br>
+      Yours after Nodach's fee${t.seller_provider_costs ? ", Stripe's fee" : ""} and refunds <b data-t="vendor_net">${gbp(t.vendor_net)}</b></div></div>
     <div class="card" id="monCharging"><h3>Charging</h3>
       ${M.charging?.on ? `<p style="margin:0" id="monChargeState">Charging started ${esc(String(M.charging.since || "").slice(0, 10))}${M.charging.by ? ` by ${esc(M.charging.by)}` : ""}: Nodach's fee is taken on each payment.</p>`
         : `<p style="margin:0" id="monChargeState">Not charging yet: fees are shown on the ledger at £0.00 (waived) until this teamspace's first test has passed.</p>${M.owner && can ? `<div class="row" style="margin-top:6px"><button class="primary" id="monCharge">First test passed: start charging</button></div>` : ""}`}
@@ -2560,7 +2560,7 @@ async function renderMoneyLedger(){
       ${M.owner && can ? `<div class="row" style="margin-top:4px"><label for="monAcctIn">Account</label><input id="monAcctIn" class="mono" placeholder="acct_…" style="width:200px"><button id="monAcctSave">Save</button></div>` : ""}</div>
     <div class="card" id="monRules"><h3>Fee rules <span class="mute mono" style="font-size:12px">fee.rules · ${esc(M.rules_node)}${R.version ? ` v${R.version}` : " · defaults"}</span></h3>
       <ul class="log" style="font-size:13px">
-        <li><span class="n">1</span><span>Through Nodach (card, bank): <b id="monRate">${pctTxt(R.nodach_bps)}</b> of each payment, no cap. Nodach pays Stripe's fee out of it${ov}. On £100.00: fee ${gbp(ex.platform_fee)} − Stripe about ${gbp(ex.provider_cost)} = ${gbp(ex.nodach_net)} to Nodach.</span></li>
+        <li><span class="n">1</span><span>Through Nodach (card, bank): <b id="monRate">${pctTxt(R.nodach_bps)}</b> of each payment, no cap, taken on top${ov}. The seller is the merchant: Stripe's own fee is passed through to them, and refunds and chargebacks are theirs. On £100.00: Nodach's fee ${gbp(ex.platform_fee)}; Stripe about ${gbp(ex.provider_cost)}, paid by the seller. A test charge with no connected account stays on Nodach's account, and Nodach pays Stripe there.</span></li>
         <li><span class="n">2</span><span>Co-vendor sales: ${pctTxt(R.co_vendor_bps)} (no processing fee).</span></li>
         <li><span class="n">3</span><span>Own payment provider: ${pctTxt(R.own_provider_bps)} surcharge${ph("own_provider_bps")}</span></li>
         <li><span class="n">4</span><span>Recorded bank transfers: by plan, ${Object.entries(R.plans).map(([k, v]) => `${esc(k)} ${pctTxt(v)}`).join(", ")}${ph("plans")}</span></li></ul>

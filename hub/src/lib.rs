@@ -716,10 +716,13 @@ impl Record {
     }
 
     /// One call to Stripe's API (form-encoded POST, or GET when `form` is None). The key is never logged or returned.
-    async fn stripe(&self, path: &str, form: Option<&str>) -> std::result::Result<serde_json::Value, String> {
+    /// `account`: a seller's connected account, sent as `Stripe-Account`, so the call acts on their account (a direct
+    /// charge, D-seller-liability).
+    async fn stripe(&self, path: &str, form: Option<&str>, account: Option<&str>) -> std::result::Result<serde_json::Value, String> {
         let key = self.stripe_key()?;
         let h = Headers::new();
         h.set("authorization", &format!("Bearer {key}")).map_err(|e| e.to_string())?;
+        if let Some(a) = account.filter(|a| hub_core::money::valid_account(a)) { h.set("stripe-account", a).map_err(|e| e.to_string())?; }
         h.set("content-type", "application/x-www-form-urlencoded").map_err(|e| e.to_string())?;
         let mut init = RequestInit::new();
         match form {
@@ -747,9 +750,10 @@ impl Record {
     async fn record_stripe(&self, w: &hub_core::money::Webhook, why: &str, now: i64) -> String {
         // Stripe's own fee for a payment, from its balance transaction (estimated and marked if it can't be read)
         let cost = match w {
-            hub_core::money::Webhook::Paid { payment_intent, .. } if !payment_intent.is_empty() => {
+            hub_core::money::Webhook::Paid { payment_intent, invoice, .. } if !payment_intent.is_empty() => {
                 let p = format!("/v1/payment_intents/{}?expand[]=latest_charge.balance_transaction", hub_core::oauth::enc(payment_intent));
-                self.stripe(&p, None).await.ok().as_ref().and_then(hub_core::money::stripe_fee)
+                let acct = self.hub.borrow().as_ref().unwrap().money().invoice_account(invoice);
+                self.stripe(&p, None, acct.as_deref()).await.ok().as_ref().and_then(hub_core::money::stripe_fee)
             }
             _ => None,
         };
@@ -769,7 +773,11 @@ impl Record {
             self.log(now, "/stripe/webhook", "webhook", "refused: no signing secret", "stripe");
             return Response::error("webhook signing secret isn't set up", 503);
         };
-        let w = match hub_core::money::read_webhook(&sig, &body, &secret, now / 1000) {
+        // direct charges happen on sellers' accounts, so their events come from a Connect endpoint with its own secret
+        let connect = self.secret_opt(hub_core::money::STRIPE_CONNECT_WEBHOOK_SECRET);
+        let read = hub_core::money::read_webhook(&sig, &body, &secret, now / 1000)
+            .or_else(|e| match &connect { Some(c) => hub_core::money::read_webhook(&sig, &body, c, now / 1000), None => Err(e) });
+        let w = match read {
             Ok(w) => w,
             Err(e) => { self.log(now, "/stripe/webhook", "webhook", &format!("refused: {}", e.chars().take(80).collect::<String>()), "stripe"); return Response::error("refused", 400); }
         };
@@ -1259,8 +1267,8 @@ impl Record {
                         } else {
                             let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
                             let invoice = body.get("invoice").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let (ts, sid) = { let b = self.hub.borrow(); let m = b.as_ref().unwrap().money();
-                                (m.invoices.get(&invoice).map(|i| i.teamspace.clone()).unwrap_or_default(), m.session_to_check(&invoice)) };
+                            let (ts, sid, acct) = { let b = self.hub.borrow(); let m = b.as_ref().unwrap().money();
+                                (m.invoices.get(&invoice).map(|i| i.teamspace.clone()).unwrap_or_default(), m.session_to_check(&invoice), m.invoice_account(&invoice)) };
                             let role = self.hub.borrow().as_ref().unwrap().teamspaces().role_of(&l, &ts);
                             use hub_core::teamspaces::Role;
                             let (status, v) = if ts.is_empty() {
@@ -1268,7 +1276,7 @@ impl Record {
                             } else if !matches!(role, Some(Role::Owner | Role::Member)) {
                                 (403, serde_json::json!({"error": format!("only members and owners of {ts} check its payments")}))
                             } else if let Some(sid) = sid {
-                                match self.stripe(&format!("/v1/checkout/sessions/{}", hub_core::oauth::enc(&sid)), None).await {
+                                match self.stripe(&format!("/v1/checkout/sessions/{}", hub_core::oauth::enc(&sid)), None, acct.as_deref()).await {
                                     Err(e) => (if e == hub_core::money::NO_KEY || e == hub_core::money::NOT_TEST { 503 } else { 502 }, serde_json::json!({"error": e})),
                                     Ok(sess) => match hub_core::money::paid_session(&sess) {
                                         Err(e) => (400, serde_json::json!({"error": e})),
@@ -1304,16 +1312,17 @@ impl Record {
                                 } else {
                                     match m.checkout_form(&invoice, &cfg.issuer) {
                                         Err(e) => (400, serde_json::json!({"error": e})),
-                                        Ok((form, q)) => match self.stripe("/v1/checkout/sessions", Some(&hub_core::money::form(&form))).await {
+                                        Ok((form, q)) => { let acct = m.checkout_account(&invoice); match self.stripe("/v1/checkout/sessions", Some(&hub_core::money::form(&form)), acct.as_deref()).await {
                                             Err(e) => (if e == hub_core::money::NO_KEY || e == hub_core::money::NOT_TEST { 503 } else { 502 }, serde_json::json!({"error": e, "stripe_ready": false})),
                                             Ok(sess) => {
                                                 let url_s = sess.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
                                                 let sid = sess.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                                                 let _ = self.money_write(vec![("invoice.checkout".into(), invoice.clone(), serde_json::json!({"invoice": invoice, "teamspace": ts,
-                                                    "provider": "stripe", "mode": "test", "session": sid, "url": url_s, "application_fee": if m.accounts.contains_key(&ts) { q.platform_fee } else { 0 }}))], &l, now);
+                                                    "provider": "stripe", "mode": "test", "session": sid, "url": url_s, "account": acct.clone().unwrap_or_default(),
+                                                    "application_fee": if acct.is_some() { q.platform_fee } else { 0 }}))], &l, now);
                                                 (200, serde_json::json!({"url": url_s, "session": sid, "quote": q}))
                                             }
-                                        },
+                                        }},
                                     }
                                 }
                             } else if role != Some(Role::Owner) {

@@ -2296,14 +2296,15 @@ def money_view(H, login, ts):
         elif k == "money.account": acct = b["account"]
     for i in inv.values():
         net = i["paid"] - i["refunded"]; i["status"] = "paid" if net >= i["total"] else "part paid" if net > 0 else "open"
-    pf = sum(f["amount"] for f in fees if f["line"] == "platform_fee"); pc = sum(f["amount"] for f in fees if f["line"] == "provider_cost")
+    pf = sum(f["amount"] for f in fees if f["line"] == "platform_fee"); pc = sum(f["amount"] for f in fees if f["line"] == "provider_cost" and f.get("payer") != "vendor")
+    spc = sum(f["amount"] for f in fees if f["line"] == "provider_cost" and f.get("payer") == "vendor")
     rec = sum(x["amount"] for x in pays); rf = sum(x["amount"] for x in refunds)
     owner = login.lower() == "morami49"
     return {"teamspace": ts, "label": "Insydr pilot", "role": "owner" if owner else "member", "owner": owner, "charging": charging, "account": acct,
             "rules": FEE_DEFAULT, "rules_node": "FEE-rules", "override": None, "example_100": {"platform_fee": 450, "provider_cost": 170, "nodach_net": 280},
             "invoices": list(inv.values()), "ledger": [{"doc_id": d["doc_id"], "ts": d["event"]["ts"], "kind": d["event"]["kind"], "body": d["event"]["body"]} for d in evs],
-            "totals": {"invoiced": sum(i["total"] for i in inv.values()), "received": rec, "refunded": rf, "platform_fees": pf, "provider_costs": pc,
-                       "nodach_net": pf - pc, "vendor_net": rec - rf - pf, "outstanding": sum(max(0, i["total"] - i["paid"] + i["refunded"]) for i in inv.values())},
+            "totals": {"invoiced": sum(i["total"] for i in inv.values()), "received": rec, "refunded": rf, "platform_fees": pf, "provider_costs": pc, "seller_provider_costs": spc,
+                       "nodach_net": pf - pc, "vendor_net": rec - rf - pf - spc, "outstanding": sum(max(0, i["total"] - i["paid"] + i["refunded"]) for i in inv.values())},
             "stripe": {"ready": bool(H.get("stripe_ready")), "note": None if H.get("stripe_ready") else NO_KEY, "mode": "test", "webhook_ready": bool(H.get("stripe_ready"))}}
 
 
@@ -3050,6 +3051,33 @@ async def s100_brief_in_flight_pause_redirect(b):
 
 
 SCENARIOS += [s100_brief_in_flight_pause_redirect]
+
+
+async def s101_money_seller_pays_stripe(b):
+    """D-seller-liability (255a a, 286b a): Insydr pilot has its own Stripe account, so a £100.00 card payment is a
+    direct charge on it. The ledger says Stripe's £1.70 was paid by the seller (passed through), Nodach keeps its whole
+    £4.50, and the seller keeps £93.80. The fee rules say the seller is the merchant."""
+    H = money_hub()
+    H["docs"].append({"doc_id": "d-acct", "event": tev("Morami49", "money.account", "TS-pilot", {"teamspace": "TS-pilot", "provider": "stripe", "account": "acct_1TestPilot"}, 9)})
+    H["docs"].append({"doc_id": "d-inv", "event": tev("nassar", "invoice.create", "INV-1", {"id": "INV-1", "teamspace": "TS-pilot", "client": "Acme Offices", "currency": "GBP",
+                      "lines": [{"desc": "Desk chairs", "qty": 4, "unit": 2500}], "total": 10000}, 10)})
+    H["docs"].append({"doc_id": "d-ch", "event": tev("Morami49", "money.charging", "TS-pilot", {"teamspace": "TS-pilot", "on": True, "note": "first test passed"}, 11)})
+    H["docs"].append(runner_doc("payment.received", "INV-1", {"id": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "amount": 10000, "method": "card", "provider_ref": "pi_test_1"}, 20))
+    H["docs"].append(runner_doc("fee.charged", "INV-1", {"payment": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "line": "platform_fee", "rate_bps": 450, "amount": 450, "payer": "vendor", "basis": "through Nodach (Stripe's own fee passed through to the seller)"}, 21))
+    H["docs"].append(runner_doc("fee.charged", "INV-1", {"payment": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "line": "provider_cost", "rate_bps": 0, "amount": 170, "payer": "vendor", "basis": "Stripe's processing fee, paid by the seller (passed through)", "estimated": False}, 22))
+    H["stripe_ready"] = True
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await to_money(p)
+    led = await p.inner_text("#monLedger")
+    t = await p.evaluate("Object.fromEntries([...document.querySelectorAll('#monTotals [data-t]')].map(x => [x.dataset.t, x.textContent]))")
+    rules = await p.inner_text("#monRules")
+    await shot(p, "s101-1-seller-pays-stripe")
+    ok = ("Stripe's fee £1.70, paid by the seller (passed through)" in led and t.get("nodach_net") == "£4.50" and t.get("seller_provider_costs") == "£1.70"
+          and t.get("vendor_net") == "£93.80" and "The seller is the merchant" in rules and not p.errors)
+    return ok, f"totals={t}, ledger says seller pays={'paid by the seller' in led}, rules say merchant={'The seller is the merchant' in rules}, errors={p.errors[:1]}"
+
+
+SCENARIOS += [s101_money_seller_pays_stripe]
 
 
 async def main():

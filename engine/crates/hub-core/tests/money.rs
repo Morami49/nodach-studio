@@ -126,8 +126,12 @@ fn checkout_is_a_destination_charge_with_the_fee_as_application_fee() {
     let get = |k: &str| f.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
     assert_eq!(get("payment_intent_data[application_fee_amount]"), Some("500"), "4.5% of £111.00 = £4.995 → £5.00");
     assert_eq!(q.platform_fee, 500);
-    assert_eq!(get("payment_intent_data[transfer_data][destination]"), Some("acct_1TestPilot"));
-    assert_eq!(get("payment_intent_data[on_behalf_of]"), Some("acct_1TestPilot"));
+    // D-seller-liability: a direct charge on the seller's account, so no transfer and no on_behalf_of; the hub sends
+    // the account as the Stripe-Account header
+    assert_eq!(get("payment_intent_data[transfer_data][destination]"), None);
+    assert_eq!(get("payment_intent_data[on_behalf_of]"), None);
+    assert_eq!(h.money().checkout_account("INV-9").as_deref(), Some("acct_1TestPilot"));
+    assert!(q.seller_pays_provider && q.nodach_net == 500, "Stripe's fee is the seller's: {q:?}");
     assert_eq!(get("metadata[invoice]"), Some("INV-9"));
     assert_eq!(get("line_items[1][price_data][unit_amount]"), Some("1100"));
     assert!(money::form(&f).contains("metadata%5Binvoice%5D=INV-9"));
