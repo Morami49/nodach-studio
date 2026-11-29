@@ -2421,9 +2421,16 @@ async def s92_galaxy_is_home_and_places_have_links(b):
     await click_node(o, ids["Plan"]); await o.wait_for_timeout(500)
     deep = await o.evaluate("location.hash")
     await shot(o, "s92-3-address-deepens-to-node")
-    await o.go_back(); await o.wait_for_timeout(700)
+    # Back is asynchronous (hashchange, then the canvas redraws): wait for the address rather than a fixed pause, which
+    # made this scenario fail now and then in CI and silently skip production deploys (AUD-process-261127, 29 Nov)
+    async def back_to(want):
+        await o.go_back()
+        try: await o.wait_for_function(f"location.hash === {json.dumps(want)}", timeout=5000)
+        except Exception: pass
+        await o.wait_for_timeout(400)
+    await back_to(f"#/{ts}/idea")
     back1 = await o.evaluate("({hash: location.hash, node: S.world && S.world.node, sel: S.sel})")
-    await o.go_back(); await o.wait_for_timeout(700)
+    await back_to(f"#/{ts}")
     back2 = await o.evaluate("location.hash")
     await shot(o, "s92-4-back-twice-to-system")
     await o.reload(); await o.wait_for_timeout(2600)
