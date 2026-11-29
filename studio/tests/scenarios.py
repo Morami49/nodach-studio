@@ -140,6 +140,9 @@ def nav_init(classic=True, env=None):
     makes the page behave as the staging hub serves it (NVS-4: only there do Developer-mode saves apply)."""
     # only on a context's first load, so a scenario can reload and see the choice kept
     act = 'localStorage.setItem("studio.classicTabs","1")' if classic else 'localStorage.removeItem("studio.classicTabs")'
+    # W0: the map is always the Galaxy (R-261125-201 took Whole graph out of the interface); scenarios written for the
+    # whole graph still reach it through a test-only switch until the W steps move them (s92+ clear it)
+    act += ';localStorage.setItem("studio.test.wholeGraph","1")'
     js = 'try{if(!sessionStorage.getItem("navInit")){sessionStorage.setItem("navInit","1");' + act + '}}catch(e){}'
     return js + (f'window.__nodachEnv={json.dumps(env)};' if env else '')
 
@@ -1561,7 +1564,7 @@ async def s57_esc_touch_keyboard(b):
 
 async def s58_classic_tabs(b):
     """NAV-2: the old tab row stays reachable under Settings → Classic tabs until each move is verified: turning it on
-    shows all 13 tabs and the old rail (each works), the choice survives a reload, and turning it off brings the bar back."""
+    shows all 14 tabs (In flight joined, BQ-in-flight-briefs) and the old rail (each works), the choice survives a reload, and turning it off brings the bar back."""
     st = Store(); p = await open_page(b, st, {"classic": False})
     await nav_open(p); await p.click("#sections [data-s=settings]"); await p.wait_for_timeout(100)
     await p.check("#classicTabs"); await p.wait_for_timeout(150)
@@ -1575,7 +1578,7 @@ async def s58_classic_tabs(b):
     kept = await p.evaluate("document.querySelector('#hdr').classList.contains('classic') && !!document.querySelector('#tabs').offsetParent")
     await p.uncheck("#classicTabs"); await p.wait_for_timeout(150)
     back = await p.evaluate("!document.querySelector('#tabs').offsetParent && !!document.querySelector('#subnav [data-sub=settings] #pointBtn') && !!document.querySelector('#v-map #asof')")
-    ok = len(tabs) == 13 and works == tabs and in_rail and kept and back and not p.errors
+    ok = len(tabs) == 14 and works == tabs and in_rail and kept and back and not p.errors
     return ok, f"tabs={len(tabs)}, working={len(works)}, old rail={in_rail}, kept after reload={kept}, off restores bar={back}, errors={p.errors[:1]}"
 
 
@@ -1763,7 +1766,8 @@ async def open_teams_hub(browser, H, login, owner):
     html = ('<!doctype html><html lang=en><head><meta charset=utf-8><style>:root{color-scheme:light}body{margin:0;font:14px system-ui}[hidden]{display:none!important}</style>'
             '<script>window.__nodachBuild="test";window.__nodachEnv="production";window.__nodachPollMs=60000;</script>'
             f'<script>{SHIM.read_text()}</script></head><body>{PAGE.read_text()}</body></html>')
-    me = {"login": login, "id": f"github:{login}", "owner": owner}
+    # like the real hub (/studio/api/me), an email account (login e-<16 hex>) is named email:<login>
+    me = {"login": login, "id": f"email:{login}" if login.startswith("e-") else f"github:{login}", "owner": owner}
 
     async def serve(route):
         req = route.request; u = urllib.parse.urlparse(req.url); path = u.path; q = urllib.parse.parse_qs(u.query)
@@ -1776,17 +1780,22 @@ async def open_teams_hub(browser, H, login, owner):
             return await js(me)
         if path == "/studio/api/profiles":
             return await js({"account": {"id": f"acct:github:{login.lower()}"}, "profiles": [{"id": f"P-{login.lower()}", "kind": "personal", "label": "Personal"}], "connections": []})
-        if path == "/studio/api/genesis":
-            return await js(GENESIS)
+        if path == "/studio/api/genesis":   # strict: like the real hub, only the hub owner gets the genesis items
+            return await js({"label": "genesis", "items": []} if H.get("strict") and not owner else GENESIS)
         if path == "/studio/api/events" and req.method == "GET":
             after, lim = int(q.get("after", ["0"])[0]), int(q.get("limit", ["500"])[0])
             page = H["docs"][after:after + lim]
-            shown = [d for d in page if team_visible(H, login, d["event"])] if H.get("filter") else page
+            shown = [d for d in page if member_visible(H, login, d["event"])] if H.get("strict") and not owner else \
+                [d for d in page if team_visible(H, login, d["event"])] if H.get("filter") else page
             return await js({"events": shown, "next": after + len(page), "total": len(H["docs"])})
         if path == "/studio/api/teamspaces":
             return await js(team_directory(H, login))
         if path == "/studio/api/events" and req.method == "POST":
             b = json.loads(req.post_data or "{}"); e = b.get("event", {})
+            # hub_core::authorship::authored_by: every account, email ones included, writes as github:<login>
+            if H.get("authors") and (e.get("author") or {}).get("id", "").lower() != f"github:{login.lower()}":
+                H["refused"].append(e.get("kind"))
+                return await js({"error": "you can only write events authored by yourself", "refused": True}, 403)
             if e.get("kind") == "member.role" and login.lower() != H["owner"]:
                 H["refused"].append(e.get("kind"))
                 return await js({"error": f"only an owner of {e.get('item')} can change roles", "refused": True, "teamspace_refused": True}, 403)
@@ -1847,7 +1856,8 @@ def _team_fold(H):
 def _space_of(e, item_space):
     b = e.get("body") or {}; k = e.get("kind")
     if k == "teamspace.create": return b.get("id")
-    if k in ("member.invite", "member.join", "member.role", "member.remove", "support.access"): return b.get("teamspace") or e.get("item")
+    if k in ("member.invite", "member.join", "member.role", "member.remove", "support.access",
+             "role.create", "role.edit", "role.assign", "override.set", "agent.allow"): return b.get("teamspace") or e.get("item")
     if k == "node.share": return b.get("teamspace") or item_space.get(b.get("node") or e.get("item"))
     return item_space.get(e.get("item") or b.get("id"))
 
@@ -1866,6 +1876,22 @@ def team_visible(H, login, e):
     return any(t == ts and w == login and at <= now < at + 24 * 3600 * 1000 for t, w, at in support)
 
 
+def member_visible(H, login, e):
+    """strict stand-in (U1, S2) for a login that isn't the hub owner, as hub_core::access::visible decides: their own
+    writes, everything in a teamspace they have joined, and nodes shared with their profile. Nothing else: no home."""
+    login = login.lower(); who = (e.get("author") or {}).get("id", "").replace("github:", "").lower()
+    if who == login: return True
+    spaces, _, _, item_space, _ = _team_fold(H)
+    ts = _space_of(e, item_space)
+    if ts in spaces and login in spaces[ts]: return True
+    invited = {(d["event"].get("body") or {}).get("teamspace") for d in H["docs"]
+               if d["event"].get("kind") == "member.invite" and (d["event"].get("body") or {}).get("profile") == f"P-{login}"}
+    if ts in invited and e.get("kind") in ("teamspace.create", "member.invite", "member.join", "member.role", "member.remove"): return True   # an invitee sees the invitation
+    node = (e.get("body") or {}).get("id") if e.get("kind") == "item.create" else e.get("item")
+    return any(d["event"].get("kind") == "node.share" and (d["event"].get("body") or {}).get("node") == node
+               and (d["event"].get("body") or {}).get("profile") == f"P-{login}" for d in H["docs"])
+
+
 def team_directory(H, login):
     import time
     spaces, labels, _, _, support = _team_fold(H)
@@ -1875,7 +1901,8 @@ def team_directory(H, login):
     def until(ts):
         u = [at + 24 * 3600 * 1000 for t, w, at in support if t == ts and at <= now < at + 24 * 3600 * 1000]
         return datetime_iso(max(u)) if u else None
-    return {"teamspaces": [], "others": [{"id": t, "label": labels[t], "support_until": until(t)} for t in spaces if login not in spaces[t]]}
+    # 117b a: ids only; the name comes with an open support access (hub_core::teamspaces::directory_for)
+    return {"teamspaces": [], "others": [{"id": t, "label": labels[t] if until(t) else None, "support_until": until(t)} for t in spaces if login not in spaces[t]]}
 
 
 def datetime_iso(ms):
@@ -2074,7 +2101,7 @@ async def s69_support_access(b):
     await n.fill("#tsNodeTitle", "Margins"); await n.click("#tsAddNode"); await n.wait_for_timeout(350)
     o = await open_teams_hub(b, H, "Morami49", True)
     await to_spaces(o); await o.wait_for_timeout(300)
-    listed = ts in await o.inner_text("#tsOthers") and "Insydr internal" in await o.inner_text("#tsOthers")
+    listed = ts in await o.inner_text("#tsOthers") and "Insydr internal" not in await o.inner_text("#tsOthers")   # 117b a: id only
     hidden_before = await o.evaluate("![...F.items.values()].some(i => i.title === 'Margins')")
     await o.click(f"[data-tssupport='{ts}']"); await o.click(f"[data-tssupgo='{ts}']"); await o.wait_for_timeout(200)
     asked_reason = "Say why" in await o.inner_text("#tsOtherNote")
@@ -2089,7 +2116,7 @@ async def s69_support_access(b):
     ok = (listed and hidden_before and asked_reason and len(sup) == 1 and sup[0]["body"] == {"teamspace": ts, "reason": "Nassar asked for help with an import"}
           and "support access until" in title and "Margins" in nodes and read_only
           and "morami49" in log and "Nassar asked for help with an import" in log and "open now" in log and not (n.errors + o.errors + n2.errors))
-    return ok, (f"listed by name={listed}, node hidden before={hidden_before}, reason required={asked_reason}, events={[e['body'] for e in sup]}, "
+    return ok, (f"listed by id only={listed}, node hidden before={hidden_before}, reason required={asked_reason}, events={[e['body'] for e in sup]}, "
                 f"title={title[:70]!r}, node readable={'Margins' in nodes}, read only={read_only}, owner's log={log.strip()[:90]!r}, errors={(n.errors + o.errors + n2.errors)[:1]}")
 
 # ---------------------------------------------------------------- BQ-1 step 3: usage meter and free limits
@@ -2458,6 +2485,571 @@ SCENARIOS = [s01_tired_misclick, s02_undo, s03_stable_codes, s04_past_view_lock,
              s70_usage_bars, s71_usage_notice_in_queue, s72_limits_change_is_a_proposal, s73_run_refused_at_limit,
              s74_money_create_invoice, s75_money_ledger_and_nodach_net, s76_money_card_link_test_mode, s77_money_charging_and_recorded_payment,
              s78_money_lost_webhook_found]
+
+# ---------------------------------------------------------------- B-teamspace-graph: Open teamspace → its area of the graph
+async def open_teams_canvas(b, H, login, owner):
+    """open_teams_hub with the canvas bundle served (/studio/vendor/...), as the real hub serves it."""
+    p = await open_teams_hub(b, H, login, owner)
+
+    async def vendor(route):
+        f = VENDOR / route.request.url.split("?")[0].rsplit("/", 1)[-1]
+        if f.exists():
+            return await route.fulfill(body=f.read_bytes(), content_type="text/javascript" if f.suffix == ".js" else "text/css")
+        return await route.fulfill(status=404, body="")
+    await p.ctx.route("http://hub.test/studio/vendor/**", vendor)
+    await p.reload(); await p.wait_for_timeout(1200)
+    await p.wait_for_function("!!window.NodachCanvas", timeout=20000)
+    return p
+
+
+async def canvas_ids(p):
+    return await p.evaluate("[...document.querySelectorAll('#canvas .react-flow__node')].map(n => n.dataset.id)")
+
+
+async def click_node(p, cid):
+    await p.locator(f'.react-flow__node[data-id="{cid}"]').click(); await p.wait_for_timeout(450)
+
+
+async def s82_ids_only_for_others(b):
+    """117b a: Nassar has a teamspace Nowed, the hub owner, isn't in. Under Other teamspaces on this hub Nowed sees its
+    id and not its name, and the name is nowhere on his page; once he opens support access, its name shows."""
+    H = team_hub(); H["filter"] = True
+    n = await open_teams_hub(b, H, "nassar", False)
+    ts = await make_space(n, "Insydr internal")
+    o = await open_teams_hub(b, H, "Morami49", True)
+    await to_spaces(o); await o.wait_for_timeout(300)
+    others = await o.inner_text("#tsOthers")
+    nowhere = await o.evaluate("!document.body.innerText.includes('Insydr internal') && !JSON.stringify(S.tsDir).includes('Insydr internal') && !JSON.stringify(S.events).includes('Insydr internal')")
+    says_ids = "only their ids" in others
+    await o.click(f"[data-tssupport='{ts}']"); await o.fill(f"[data-tssupwhy='{ts}']", "Nassar asked for help"); await o.click(f"[data-tssupgo='{ts}']"); await o.wait_for_timeout(900)
+    await o.click("#tsBack"); await o.wait_for_timeout(300)
+    named = "Insydr internal" in await o.inner_text("#tsOthers")
+    ok = ts in others and "Insydr internal" not in others and nowhere and says_ids and named and not (n.errors + o.errors)
+    return ok, (f"listed={others.strip()[:80]!r}, name nowhere on his page={nowhere}, says ids only={says_ids}, named after support access={named}, errors={(n.errors + o.errors)[:1]}")
+
+
+SCENARIOS += [s82_ids_only_for_others]   # s78-s81 tested the teamspace map of #79, replaced by W1 (s93-s96)
+
+
+# ---------------------------------------------------------------- BQ-slice-home-insydr U2: one map you travel
+async def shot(p, name):
+    """G-review-visible: STUDIO_SHOTS=1 saves a screenshot of this moment to <OUT>/shots/<name>.png for the PR."""
+    if os.environ.get("STUDIO_SHOTS"):
+        (OUT / "shots").mkdir(parents=True, exist_ok=True); await p.screenshot(path=str(OUT / "shots" / f"{name}.png"))
+
+
+async def world_ids(p):
+    """Places on the map: systems, planets and nodes (not cluster frames, not W1b control nodes)."""
+    return sorted(i for i in await canvas_ids(p) if not i.startswith("cl:") and not i.startswith("ctl:"))
+
+
+async def open_ctl(p, cid):
+    """W1b: click a control node so it grows open; returns its text."""
+    await click_node(p, cid); await p.wait_for_timeout(400)
+    return await p.inner_text(f'[data-ctl="{cid}"]')
+
+
+async def act(p, cid, name, wait=700):
+    await p.click(f'[data-ctl="{cid}"] [data-act="{name}"]'); await p.wait_for_timeout(wait)
+
+
+async def s90_galaxy_travel_as_owner(b):
+    """U2 (S1): Nowed opens the map and clicks Galaxy. He sees two systems, Home and his Insydr pilot, each drawn as a
+    cluster of planets. He clicks Insydr and flies in: Members, Money and Ideas around the star. He lands on Ideas,
+    opens Plan (its own panel), and the bar reads Galaxy > Insydr pilot > Ideas > the node. Galaxy in the bar takes
+    him back out. Set to a moment before the teamspace existed, the galaxy has only Home. Nothing is written."""
+    H = team_hub(); p, n, ts, ids = await seeded_space(b, H)
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await nav_open(o); await o.click("#sections [data-s=private]"); await o.wait_for_timeout(300)
+    posts0 = len(H["posts"])
+    await o.click("#worldGo"); await o.wait_for_selector('.react-flow__node[data-id="sys:home"]', timeout=8000); await o.wait_for_timeout(400)
+    galaxy = await world_ids(o)
+    systems = sorted(i for i in galaxy if i.startswith("sys:"))
+    clusters = sorted(i for i in await canvas_ids(o) if i.startswith("cl:"))
+    await shot(o, "s90-1-galaxy")
+    await click_node(o, f"sys:{ts}"); await o.wait_for_timeout(700)
+    system = await world_ids(o)
+    await shot(o, "s90-2-system")
+    await click_node(o, f"pl:{ts}:t:idea"); await o.wait_for_timeout(700)
+    planet = await world_ids(o)
+    await click_node(o, ids["Plan"]); await o.wait_for_timeout(400)
+    crumbs = await o.inner_text("#worldCrumbs")
+    await shot(o, "s90-3-planet-node")
+    panel = await o.evaluate("S.sel")
+    await o.click('#worldCrumbs [data-wgo=""]'); await o.wait_for_timeout(700)
+    back = sorted(i for i in await world_ids(o) if i.startswith("sys:"))
+    await o.evaluate("S.asof = '2000-01-01T00:00:00.000Z'; refresh();"); await o.wait_for_timeout(500)
+    past = sorted(i for i in await world_ids(o) if i.startswith("sys:"))
+    await o.evaluate("S.asof = null; refresh();"); await o.wait_for_timeout(300)
+    whole = await o.evaluate("!document.querySelector('#worldLeave') && !!document.querySelector('#worldBar')")   # no Whole graph (201)
+    ok = (systems == sorted(["sys:home", f"sys:{ts}"]) and clusters == sorted(["cl:home", f"cl:{ts}"])
+          and set(system) == {f"sys:{ts}", f"pl:{ts}:members", f"pl:{ts}:roles", f"pl:{ts}:money", f"pl:{ts}:t:idea"}
+          and set(planet) == {ids["Plan"], ids["Quote"]} and panel == ids["Plan"]
+          and all(x in crumbs for x in ("Galaxy", "Insydr pilot", "Ideas", ids["Plan"])) and back == systems and past == ["sys:home"]
+          and whole and len(H["posts"]) == posts0 and not (p.errors + n.errors + o.errors))
+    return ok, (f"systems={systems}, clusters={clusters}, system={system}, planet={planet}, panel={panel}, crumbs={crumbs!r}, "
+                f"back out={back}, as of 2000={past}, no Whole graph button={whole}, writes={len(H['posts']) - posts0}, errors={(p.errors + n.errors + o.errors)[:1]}")
+
+
+async def s91_insydr_member_sees_only_insydr(b):
+    """U1 + U2 (S2): an Insydr member signs in to a hub that filters reads like the real one. Nowed's home and
+    Nassar's own teamspace exist on the same hub. In the galaxy the member sees one system, Insydr pilot, with its
+    nodes; there is no Home system and the other teamspace's name is nowhere on the page. Nowed, on the same hub, sees
+    Home and Insydr pilot, and not Nassar's teamspace (he isn't in it)."""
+    H = team_hub(); H["strict"] = True; H["filter"] = True
+    p = await open_teams_hub(b, H, "Morami49", True)
+    ts = await make_space(p, "Insydr pilot")
+    await p.fill("#tsNodeTitle", "Plan"); await p.click("#tsAddNode"); await p.wait_for_timeout(350)
+    await p.fill("#tsInvProf", "P-insydr-tester"); await p.select_option("#tsInvRole", "member"); await p.click("#tsInvite"); await p.wait_for_timeout(350)
+    n = await open_teams_hub(b, H, "nassar", False)
+    other = await make_space(n, "Other venture")
+    m = await open_teams_canvas(b, H, "insydr-tester", False)
+    await to_spaces(m); await open_ctl(m, f"ctl:inv:{ts}"); await act(m, f"ctl:inv:{ts}", "join", 900)   # W1b: the invitation is a node on the Galaxy; joining flies in
+    await m.locator('#worldCrumbs [data-wgo=""]').click(); await m.wait_for_selector(f'.react-flow__node[data-id="sys:{ts}"]', timeout=8000); await m.wait_for_timeout(400)
+    seen = sorted(i for i in await world_ids(m) if i.startswith("sys:"))
+    await shot(m, "s91-1-member-galaxy")
+    hidden = await m.evaluate("!document.body.innerText.includes('Other venture') && !JSON.stringify(S.events).includes('Other venture') && ![...F.items.keys()].some(k => k.startsWith('D-'))")
+    await click_node(m, f"sys:{ts}"); await m.wait_for_timeout(600)
+    planets = await world_ids(m)
+    await shot(m, "s91-2-member-system")
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await nav_open(o); await o.click("#sections [data-s=private]"); await o.wait_for_timeout(300)
+    await o.click("#worldGo"); await o.wait_for_selector('.react-flow__node[data-id="sys:home"]', timeout=8000); await o.wait_for_timeout(400)
+    nowed = sorted(i for i in await world_ids(o) if i.startswith("sys:"))
+    await shot(o, "s91-3-owner-galaxy")
+    ok = (seen == [f"sys:{ts}"] and hidden and f"pl:{ts}:t:idea" in planets and f"pl:{ts}:money" in planets
+          and nowed == sorted(["sys:home", f"sys:{ts}"]) and f"sys:{other}" not in nowed and not (p.errors + n.errors + m.errors + o.errors))
+    return ok, (f"member sees={seen}, home and other teamspace hidden={hidden}, member's planets={planets}, Nowed sees={nowed}, "
+                f"errors={(p.errors + n.errors + m.errors + o.errors)[:1]}")
+
+
+SCENARIOS += [s90_galaxy_travel_as_owner, s91_insydr_member_sees_only_insydr]
+
+# ---------------------------------------------------------------- PLAN-world-ui W0: the map is a place you're in
+async def s92_galaxy_is_home_and_places_have_links(b):
+    """W0: with no choice saved, the map opens on the Galaxy. Each place Nowed flies to gets an address (#/system,
+    #/system/planet, #/system/planet/node); Back goes to where he was, reload keeps him there, and a pasted link to a
+    node opens at that node with its panel. An item address (#id) flies to where the node lives. With nothing selected
+    Tab reaches each node on the map and Enter goes there (W1b: no side panel). There is no Whole graph
+    (R-261125-201): Galaxy in the bar goes back out, and a Whole graph choice saved before is ignored."""
+    H = team_hub(); p, n, ts, ids = await seeded_space(b, H)
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await o.evaluate("localStorage.removeItem('studio.test.wholeGraph'); localStorage.setItem('studio.view', 'map')")
+    await o.reload(); await o.wait_for_function("!!window.NodachCanvas", timeout=20000)
+    await o.wait_for_selector('.react-flow__node[data-id="sys:home"]', timeout=10000); await o.wait_for_timeout(500)
+    first = await o.evaluate("({hash: location.hash, bar: !!document.querySelector('#worldBar')})")
+    here = await o.locator(f'.react-flow__node[data-id="sys:{ts}"]').all_text_contents()
+    await shot(o, "s92-1-opens-on-galaxy")
+    await o.locator(f'.react-flow__node[data-id="sys:{ts}"]').focus(); await o.keyboard.press("Enter"); await o.wait_for_timeout(700)
+    by_keys = await o.evaluate("location.hash")
+    await shot(o, "s92-2-keyboard-flies-to-system")
+    await click_node(o, f"pl:{ts}:t:idea"); await o.wait_for_timeout(600)
+    await click_node(o, ids["Plan"]); await o.wait_for_timeout(500)
+    deep = await o.evaluate("location.hash")
+    await shot(o, "s92-3-address-deepens-to-node")
+    await o.go_back(); await o.wait_for_timeout(700)
+    back1 = await o.evaluate("({hash: location.hash, node: S.world && S.world.node, sel: S.sel})")
+    await o.go_back(); await o.wait_for_timeout(700)
+    back2 = await o.evaluate("location.hash")
+    await shot(o, "s92-4-back-twice-to-system")
+    await o.reload(); await o.wait_for_timeout(2600)
+    kept = await o.evaluate("({hash: location.hash, sys: S.world && S.world.sys})")
+    await o.goto(f"http://hub.test/studio#/{ts}/idea/{ids['Plan']}"); await o.wait_for_timeout(2800)
+    pasted = await o.evaluate("({sel: S.sel, crumbs: (document.querySelector('#worldCrumbs') || {}).innerText || ''})")
+    await shot(o, "s92-5-pasted-link-opens-node")
+    await o.locator('#worldCrumbs [data-wgo=""]').click(); await o.wait_for_timeout(600)
+    await o.evaluate(f"location.hash = {json.dumps('#' + ids['Quote'])}"); await o.wait_for_timeout(900)
+    item = await o.evaluate("({sel: S.sel, sys: S.world && S.world.sys, planet: S.world && S.world.planet})")
+    await o.locator('#worldCrumbs [data-wgo=""]').click(); await o.wait_for_timeout(600)
+    again = await o.evaluate("!!S.world && !S.world.sys && location.hash === '#/'")
+    await o.evaluate("localStorage.setItem('studio.map.lens', 'graph')"); await o.reload(); await o.wait_for_timeout(2600)
+    graph = await o.evaluate("!!S.world && !!document.querySelector('#worldBar') && !document.querySelector('#worldLeave')"
+                             " && ![...document.querySelectorAll('button')].some(x => /whole graph/i.test(x.textContent))")
+    await shot(o, "s92-6-no-whole-graph")
+    ok = (first == {"hash": "#/", "bar": True} and any("Insydr pilot" in x for x in here) and by_keys == f"#/{ts}"
+          and deep == f"#/{ts}/idea/{ids['Plan']}" and back1["hash"] == f"#/{ts}/idea" and not back1["node"] and not back1["sel"]
+          and back2 == f"#/{ts}" and kept == {"hash": f"#/{ts}", "sys": ts}
+          and pasted["sel"] == ids["Plan"] and "Ideas" in pasted["crumbs"]
+          and item == {"sel": ids["Quote"], "sys": ts, "planet": "t:idea"} and again and graph and not (p.errors + n.errors + o.errors))
+    return ok, (f"first={first}, here={here[:3]}, keyboard Enter -> {by_keys}, deep={deep}, back={back1}, back again={back2}, reload kept={kept}, "
+                f"pasted link={pasted}, #item={item}, back to galaxy={again}, old Whole graph choice ignored={graph}, errors={(p.errors + n.errors + o.errors)[:1]}")
+
+
+SCENARIOS += [s92_galaxy_is_home_and_places_have_links]
+
+
+# ---------------------------------------------------------------- PLAN-world-ui W1 + W1b: teamspaces are systems, controls are nodes
+async def to_teams_galaxy(p):
+    """Teamspaces in the bar: with the map loaded, that is the Galaxy (W1)."""
+    await nav_open(p); await p.click("#sections [data-s=teams]"); await p.wait_for_timeout(150)
+    await p.click("#subnav [data-sv=spaces]"); await p.wait_for_timeout(800)
+
+
+async def fly_to_system(p, ts):
+    await to_teams_galaxy(p)
+    await click_node(p, f"sys:{ts}"); await p.wait_for_timeout(800)
+
+
+async def no_panel(p):
+    return await p.evaluate("document.querySelector('main').classList.contains('nopanel') && getComputedStyle(document.querySelector('#inspector')).display === 'none'")
+
+
+async def s93_teamspaces_is_the_galaxy(b):
+    """W1 + W1b (205c c): Nowed clicks Teamspaces. The Galaxy opens with Teamspaces lit in the bar, and there is no
+    side panel. A dashed + New teamspace node sits beside the systems; he clicks it, it grows open, he types Insydr
+    pilot and clicks Create. The teamspace and its Money rules node are written as before and he flies to the new
+    system (#/<id>). Dashed + Invite, + Add node and + Share nodes sit beside it. He clicks the star: it grows open
+    with that he is owner, Export teamspace and the support log. Galaxy in the bar shows it next to Home."""
+    H = team_hub(); o = await open_teams_canvas(b, H, "Morami49", True)
+    await to_teams_galaxy(o)
+    first = await o.evaluate("({view: S.view, sys: S.world && S.world.sys, lit: document.querySelector('#subnav [data-sv=spaces]').getAttribute('aria-current'),"
+                             " section: S.section, page: !document.querySelector('#v-spaces').hidden, hash: location.hash})")
+    panel_gone = await no_panel(o)
+    await shot(o, "s93-1-teamspaces-opens-galaxy")
+    card = await open_ctl(o, "ctl:new")
+    await shot(o, "s93-2-new-teamspace-node-open")
+    await o.fill("#wcLabel", "Insydr pilot"); await act(o, "ctl:new", "create", 1300)
+    kinds = [x["event"]["kind"] for x in H["posts"]]
+    ts = next((x["event"]["item"] for x in H["posts"] if x["event"]["kind"] == "teamspace.create"), None)
+    at = await o.evaluate("({sys: S.world && S.world.sys, planet: S.world && S.world.planet, hash: location.hash})")
+    ids = await canvas_ids(o)
+    star = await open_ctl(o, f"sys:{ts}")
+    star_ok = "You are owner here" in star and await o.locator(f'[data-ctl="sys:{ts}"] [data-act="export"]').count() == 1 and "Support access log" in star
+    still_no_panel = await no_panel(o)
+    await shot(o, "s93-3-star-open-with-controls")
+    await o.locator('#worldCrumbs [data-wgo=""]').click(); await o.wait_for_timeout(700)
+    systems = sorted(i for i in await world_ids(o) if i.startswith("sys:"))
+    ok = (first == {"view": "map", "sys": None, "lit": "true", "section": "teams", "page": False, "hash": "#/"} and panel_gone and "Create" in card
+          and kinds == ["teamspace.create", "item.create"] and at == {"sys": ts, "planet": None, "hash": f"#/{ts}"}
+          and {f"sys:{ts}", f"pl:{ts}:members", f"pl:{ts}:money", "ctl:invite", "ctl:node", "ctl:step", "ctl:share"} <= set(ids) and "ctl:money" not in ids
+          and star_ok and still_no_panel and systems == sorted(["sys:home", f"sys:{ts}"]) and not o.errors)
+    return ok, (f"first={first}, no side panel={panel_gone}, new node card={card.strip()[:40]!r}, writes={kinds}, landed at={at}, on map={sorted(ids)}, "
+                f"star controls={star_ok}, still no panel={still_no_panel}, galaxy={systems}, errors={o.errors[:1]}")
+
+
+async def s94_member_roles_on_the_node(b):
+    """W1b: in Insydr pilot Nowed opens + Invite and half types a name; the map redraws and what he typed is still
+    there. He lands on Members and clicks Nassar: the node grows open with Nassar's role (guest) and Change role, and
+    the address names it. He makes him a member; the node now says member. Nassar, a guest, opening his own node
+    sees his role and no controls. Esc closes an open node."""
+    H = team_hub(); p, n, ts, ids = await seeded_space(b, H)
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, ts)
+    await open_ctl(o, "ctl:invite")
+    await o.fill("#wcInvProf", "P-half-typed"); await o.evaluate("refreshView()"); await o.wait_for_timeout(400)
+    kept = await o.input_value("#wcInvProf")
+    await click_node(o, f"pl:{ts}:members"); await o.wait_for_timeout(600)
+    card = await open_ctl(o, "prof:P-nassar")
+    hash_ = await o.evaluate("location.hash")
+    await shot(o, "s94-1-person-node-open")
+    await o.select_option("#wcRole", "member"); await act(o, "prof:P-nassar", "role", 800)
+    role_ev = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "member.role"]
+    now = await o.evaluate(f"TEAMS.roleOf('nassar', {json.dumps(ts)})")
+    shown = await o.inner_text("#wpRoleNow")
+    await o.keyboard.press("Escape"); await o.wait_for_timeout(400)
+    closed = await o.evaluate("S.worldOpen === null") and await o.locator("#wpRoleNow").count() == 0
+    g = await open_teams_canvas(b, H, "nassar", False)
+    await fly_to_system(g, ts)
+    await click_node(g, f"pl:{ts}:members"); await g.wait_for_timeout(600)
+    guest = await open_ctl(g, "prof:P-nassar")
+    guest_none = await g.locator("#wcRole, [data-act=role], [data-act=remove]").count() == 0 and "Only owners change roles" in guest
+    ok = (kept == "P-half-typed" and "PROFILE" in card and "guest" in card and hash_ == f"#/{ts}/members/prof%3AP-nassar"
+          and role_ev == [{"teamspace": ts, "profile": "P-nassar", "role": "member"}] and now == "member" and shown == "member" and closed
+          and guest_none and not (p.errors + n.errors + o.errors + g.errors))
+    return ok, (f"typed kept={kept!r}, card={card.strip()[:60]!r}, address={hash_}, change={role_ev} -> {now} (shown {shown!r}), Esc closed={closed}, "
+                f"guest sees none={guest_none}, errors={(p.errors + n.errors + o.errors + g.errors)[:1]}")
+
+
+async def s95_invite_join_leave_on_the_galaxy(b):
+    """W1b: Nowed creates Insydr pilot, adds Plan with + Add node and invites Nassar with + Invite. Nassar clicks
+    Teamspaces: an invitation node is on his Galaxy. He opens it and clicks Join, and flies to the system, which has
+    Plan (made before he joined). Later he opens the star and clicks Leave teamspace: he is back on the Galaxy and
+    the system is gone from it."""
+    H = team_hub(); o = await open_teams_canvas(b, H, "Morami49", True)
+    await to_teams_galaxy(o); await open_ctl(o, "ctl:new"); await o.fill("#wcLabel", "Insydr pilot"); await act(o, "ctl:new", "create", 1300)
+    ts = await o.evaluate("S.world.sys")
+    await open_ctl(o, "ctl:node"); await o.fill("#wcNodeTitle", "Plan"); await act(o, "ctl:node", "addnode")
+    await open_ctl(o, "ctl:invite"); await o.fill("#wcInvProf", "P-nassar"); await o.select_option("#wcInvRole", "member"); await act(o, "ctl:invite", "invite")
+    n = await open_teams_canvas(b, H, "nassar", False)
+    await to_teams_galaxy(n)
+    before = sorted(i for i in await world_ids(n) if i.startswith("sys:"))
+    inv = await open_ctl(n, f"ctl:inv:{ts}")
+    await shot(n, "s95-1-invitation-node-on-galaxy")
+    await act(n, f"ctl:inv:{ts}", "join", 1300)
+    joined = await n.evaluate("({sys: S.world && S.world.sys, hash: location.hash, role: TEAMS.roleOf('nassar', S.world && S.world.sys)})")
+    plan_seen = await n.evaluate("[...F.items.values()].some(i => i.title === 'Plan')")
+    await shot(n, "s95-2-joined-system")
+    await open_ctl(n, f"sys:{ts}"); await act(n, f"sys:{ts}", "leave", 1100)
+    left = await n.evaluate("({sys: S.world && S.world.sys, hash: location.hash})")
+    after = sorted(i for i in await world_ids(n) if i.startswith("sys:"))
+    writes = [x["event"]["kind"] for x in H["posts"]]
+    ok = (f"sys:{ts}" not in before and "Insydr pilot" in inv and joined == {"sys": ts, "hash": f"#/{ts}", "role": "member"} and plan_seen
+          and left == {"sys": None, "hash": "#/"} and f"sys:{ts}" not in after
+          and writes == ["teamspace.create", "item.create", "item.create", "member.invite", "member.join", "member.remove"] and not (o.errors + n.errors))
+    return ok, (f"before={before}, invitation={inv.strip()[:50]!r}, joined={joined}, Plan seen={plan_seen}, left={left}, after={after}, writes={writes}, "
+                f"errors={(o.errors + n.errors)[:1]}")
+
+
+async def s96_support_access_from_the_galaxy(b):
+    """W1b + 114b a: Nassar has a teamspace Nowed, the hub owner, isn't in. On Nowed's Galaxy it is a dim node named by
+    its id only. He opens it, gives a reason and clicks Open with support access, and flies to its system, read only:
+    the star says support access until when, and there are no + Invite, + Add node or + Share nodes, no Export and no
+    Leave."""
+    H = team_hub(); H["filter"] = True
+    n = await open_teams_hub(b, H, "nassar", False)
+    ts = await make_space(n, "Insydr internal")
+    await n.fill("#tsNodeTitle", "Margins"); await n.click("#tsAddNode"); await n.wait_for_timeout(350)
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await to_teams_galaxy(o); await o.wait_for_timeout(600)
+    card = await open_ctl(o, f"ctl:other:{ts}")
+    listed = ts in card and "Insydr internal" not in await o.evaluate("document.body.innerText")
+    await act(o, f"ctl:other:{ts}", "support", 300)
+    asked = "Say why" in await o.inner_text(f'[data-ctl="ctl:other:{ts}"]')
+    await o.fill(f"#wcWhy-{ts}", "Nassar asked for help with an import"); await act(o, f"ctl:other:{ts}", "support", 1600)
+    sup = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "support.access"]
+    at = await o.evaluate("location.hash")
+    star = await open_ctl(o, f"sys:{ts}")
+    ids = await canvas_ids(o)
+    read_only = (not {"ctl:invite", "ctl:node", "ctl:step", "ctl:share", "ctl:money"} & set(ids) and await o.locator("[data-act=export], [data-act=leave]").count() == 0
+                 and await o.locator("#tsSupportNote").count() == 1)
+    margins = await o.evaluate("[...F.items.values()].some(i => i.title === 'Margins')")
+    await shot(o, "s96-1-support-access-star")
+    ok = (listed and asked and sup == [{"teamspace": ts, "reason": "Nassar asked for help with an import"}] and at == f"#/{ts}"
+          and "Support access until" in star and read_only and margins and not (n.errors + o.errors))
+    return ok, (f"listed by id={listed}, reason asked={asked}, events={sup}, at={at}, star={star.strip()[:70]!r}, read only={read_only}, "
+                f"Margins readable={margins}, errors={(n.errors + o.errors)[:1]}")
+
+
+SCENARIOS += [s93_teamspaces_is_the_galaxy, s94_member_roles_on_the_node, s95_invite_join_leave_on_the_galaxy, s96_support_access_from_the_galaxy]
+
+
+# ---------------------------------------------------------------- Friday onboarding: an email account (F-email-author)
+async def s97_email_account_joins_and_writes(b):
+    """Nassar signs in by email link (his work address isn't a Google account), so the hub names him email:e-<hash>
+    and keys him as github:e-<hash> internally. Nowed invites P-e-<hash> to Insydr pilot. Nassar clicks Teamspaces,
+    sees the invitation node, joins, and adds a node in the teamspace. Every write he makes is authored the way the
+    hub checks (github:<login>), so none is refused."""
+    H = team_hub(); H["authors"] = True
+    nassar = "e-48c506ac9edcd4f7"
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await to_teams_galaxy(o); await open_ctl(o, "ctl:new"); await o.fill("#wcLabel", "Insydr pilot"); await act(o, "ctl:new", "create", 1300)
+    ts = await o.evaluate("S.world.sys")
+    await open_ctl(o, "ctl:invite"); await o.fill("#wcInvProf", f"P-{nassar}"); await o.select_option("#wcInvRole", "member"); await act(o, "ctl:invite", "invite")
+    n = await open_teams_canvas(b, H, nassar, False)
+    await to_teams_galaxy(n)
+    who = await n.evaluate("({me: S.me, login: myLogin()})")
+    seen = await n.locator(f'.react-flow__node[data-id="ctl:inv:{ts}"]').count() == 1
+    await shot(n, "s97-1-email-account-invitation")
+    joined = None
+    if seen:
+        await open_ctl(n, f"ctl:inv:{ts}"); await act(n, f"ctl:inv:{ts}", "join", 1300)
+        joined = await n.evaluate(f"TEAMS.roleOf(myLogin(), {json.dumps(ts)})")
+        if joined:
+            await open_ctl(n, "ctl:node"); await n.fill("#wcNodeTitle", "Insydr intake form"); await act(n, "ctl:node", "addnode")
+    mine = [x["event"] for x in H["posts"] if (x["event"].get("author") or {}).get("id", "").endswith(nassar)]
+    await shot(n, "s97-2-email-account-joined")
+    ok = (who == {"me": f"github:{nassar}", "login": nassar} and seen and joined == "member" and not H["refused"]
+          and [e["kind"] for e in mine] == ["member.join", "item.create"] and all(e["author"]["id"] == f"github:{nassar}" for e in mine)
+          and not (o.errors + n.errors))
+    return ok, (f"who={who}, invitation seen={seen}, joined as={joined}, his writes={[(e['kind'], e['author']['id']) for e in mine]}, refused={H['refused']}, "
+                f"errors={(o.errors + n.errors)[:1]}")
+
+
+SCENARIOS += [s97_email_account_joins_and_writes]
+
+
+
+# ---------------------------------------------------------------- W1c (208b c): map work in a teamspace, detail as a node card
+async def s98_map_a_project_and_plan_a_step(b):
+    """Friday with Nassar: Insydr pilot has its six stages on the Stories planet, linked in order. Nassar (an email
+    account, member) lands on Stories and sees them with their links. He opens + Node, adds 'Order: lighting' as a
+    Lead linked under 4 · Procurement. He drags from 2 · Costing's right dot to 6 · Close-out and picks 'relates to'.
+    He opens + Step, plans 'Fetch from a source: supplier delivery dates' under 4 · Procurement; it lands on a new
+    Automation planet. He clicks 4 · Procurement: its detail opens inside the node (no side panel), he comments there,
+    and Esc closes the card."""
+    H = team_hub(); H["authors"] = True
+    nassar = "e-48c506ac9edcd4f7"
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await to_teams_galaxy(o); await open_ctl(o, "ctl:new"); await o.fill("#wcLabel", "Insydr pilot"); await act(o, "ctl:new", "create", 1300)
+    ts = await o.evaluate("S.world.sys")
+    stages = ["1 · Opportunity", "2 · Costing", "3 · Project won", "4 · Procurement", "5 · Deliver and install", "6 · Close-out"]
+    for i, t in enumerate(stages):
+        nxt = [f"IP-stage-{i + 2}"] if i < 5 else []
+        await o.evaluate(f"write('item.create', null, {{id: 'IP-stage-{i + 1}', type: 'story', title: {json.dumps(t)}, status: 'open', teamspace: {json.dumps(ts)}, refs: {json.dumps(nxt)}}})")
+        await o.wait_for_timeout(120)
+    await open_ctl(o, "ctl:invite"); await o.fill("#wcInvProf", f"P-{nassar}"); await o.select_option("#wcInvRole", "member"); await act(o, "ctl:invite", "invite")
+    n = await open_teams_canvas(b, H, nassar, False)
+    await to_teams_galaxy(n); await open_ctl(n, f"ctl:inv:{ts}"); await act(n, f"ctl:inv:{ts}", "join", 1300)
+    await click_node(n, f"pl:{ts}:t:story"); await n.wait_for_timeout(800)
+    on = await world_ids(n)
+    edges = await n.evaluate("[...document.querySelectorAll('#canvas .react-flow__edge')].length")
+    await shot(n, "s98-1-six-stages")
+    await open_ctl(n, "ctl:node"); await n.fill("#wcNodeTitle", "Order: lighting"); await n.select_option("#wcNodeType", "lead")
+    await n.select_option("#wcNodeLink", "IP-stage-4"); await act(n, "ctl:node", "addnode", 900)
+    made = next((x["event"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("title") == "Order: lighting"), {})
+    # drag to link: from Costing's right dot to Close-out's left dot, then pick the link type
+    src = n.locator('.react-flow__node[data-id="IP-stage-2"] .react-flow__handle-right'); dst = n.locator('.react-flow__node[data-id="IP-stage-6"] .react-flow__handle-left')
+    a, z = await src.bounding_box(), await dst.bounding_box()
+    await n.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); await n.mouse.down()
+    await n.mouse.move(z["x"] + z["width"] / 2, z["y"] + z["height"] / 2, steps=12); await n.mouse.up(); await n.wait_for_timeout(400)
+    picker = await n.locator(".nd-pick").count() == 1
+    if picker: await n.locator(".nd-pick button", has_text="relates to").click(); await n.wait_for_timeout(700)
+    link = [x["event"] for x in H["posts"] if x["event"]["kind"] == "link" and x["event"].get("item") == "IP-stage-2"]
+    await open_ctl(n, "ctl:step"); await n.select_option("#wcStepKind", "fetch"); await n.fill("#wcStepWhat", "supplier delivery dates")
+    await n.select_option("#wcStepLink", "IP-stage-4"); await act(n, "ctl:step", "addstep", 900)
+    step = next((x["event"] for x in H["posts"] if x["event"]["kind"] == "item.create" and (x["event"]["body"].get("meta") or {}).get("step")), {})
+    auto = await n.evaluate(f"!!document.querySelector('.react-flow__node[data-id=\"pl:{ts}:steps\"]') || worldPlanets(worldModel().find(x => x.id === {json.dumps(ts)})).some(p => p.key === 'steps')")
+    await click_node(n, "IP-stage-4"); await n.wait_for_timeout(700)
+    card = await n.evaluate("({inCard: !!document.querySelector('[data-ctl=\"IP-stage-4\"] [data-host] #insp'), panel: getComputedStyle(document.querySelector('#inspector')).display,"
+                            " title: (document.querySelector('[data-ctl=\"IP-stage-4\"] #insp h2') || {}).innerText || ''})")
+    await shot(n, "s98-2-node-card-open")
+    await n.fill("#reply", "Lighting order chased on Tuesday"); await n.click("#sendAnswer"); await n.wait_for_timeout(600)
+    comment = [x["event"] for x in H["posts"] if x["event"]["kind"] == "comment" and x["event"].get("item") == "IP-stage-4"]
+    await n.keyboard.press("Escape"); await n.wait_for_timeout(500)
+    closed = await n.evaluate("S.sel === null && !document.querySelector('[data-ctl=\"IP-stage-4\"]') && document.querySelector('#inspector').contains(document.querySelector('#insp'))")
+    ok = ({f"IP-stage-{i}" for i in range(1, 7)} <= set(on) and edges >= 5
+          and made.get("body", {}).get("type") == "lead" and made["body"].get("refs") == ["IP-stage-4"] and made["body"].get("teamspace") == ts
+          and picker and link and link[-1]["body"] == {"refs": ["IP-stage-6"], "rel": "relates"}
+          and step.get("body", {}).get("meta") == {"step": "fetch", "planned": True} and step["body"].get("refs") == ["IP-stage-4"] and auto
+          and card == {"inCard": True, "panel": "none", "title": "4 · Procurement"} and len(comment) == 1 and closed
+          and not H["refused"] and not (o.errors + n.errors))
+    return ok, (f"stages on planet={sorted(x for x in on if x.startswith('IP-'))}, edges={edges}, new node={made.get('body', {}).get('type')} refs={made.get('body', {}).get('refs')}, "
+                f"picker={picker}, link={link[-1]['body'] if link else None}, step={step.get('body', {}).get('meta')} automation planet={auto}, card={card}, "
+                f"comment={len(comment)}, Esc closed={closed}, refused={H['refused']}, errors={(o.errors + n.errors)[:1]}")
+
+
+SCENARIOS += [s98_map_a_project_and_plan_a_step]
+
+
+# ---------------------------------------------------------------- BQ-access-model step 2: the Roles planet
+async def s99_roles_planet(b):
+    """BQ-access-model step 2: in Insydr pilot Nowed lands on the Roles planet: Owner, Member, Guest and Everyone are
+    nodes, highest first. He opens + Role, names it Steward at place 50 with Invite people and Manage roles, and
+    creates it; he opens Steward and gives it to Nassar (a guest). With + Override he lets Everyone read Plan. Nassar
+    now reads Plan, which he couldn't before; on his Roles planet he can change Guest (below him) but not Steward
+    (his own highest), and he can't give switches he doesn't hold."""
+    H = team_hub(); p, n, ts, ids = await seeded_space(b, H)
+    plan = ids["Plan"]
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, ts)
+    planets = sorted(i for i in await world_ids(o) if i.startswith("pl:"))
+    await click_node(o, f"pl:{ts}:roles"); await o.wait_for_timeout(600)
+    order = [i for i in await canvas_ids(o) if i.startswith("role:")]
+    await shot(o, "s99-1-roles-planet")
+    owner_card = await open_ctl(o, "role:owner")
+    await open_ctl(o, "ctl:role")
+    await o.fill("#wcRoleName", "Steward"); await o.fill("#wcRolePos", "50")
+    await o.check("#wcRoleSw-invite"); await o.check("#wcRoleSw-manage_roles")
+    await o.evaluate("refreshView()"); await o.wait_for_timeout(400)   # what he ticked survives a redraw
+    kept = await o.is_checked("#wcRoleSw-invite") and await o.is_checked("#wcRoleSw-manage_roles") and not await o.is_checked("#wcRoleSw-read")
+    await act(o, "ctl:role", "rolecreate", 900)
+    made = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "role.create"]
+    card = await open_ctl(o, "role:steward")
+    await shot(o, "s99-2-steward-card")
+    await o.select_option("#wcR-steward-give", "P-nassar"); await act(o, "role:steward", "rolegive", 900)
+    given = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "role.assign"]
+    held = await o.evaluate(f"TEAMS.held('nassar', {json.dumps(ts)})")
+    before = await n.evaluate(f"F.items.has({json.dumps(plan)})")
+    await open_ctl(o, "ctl:override")
+    await o.select_option("#wcOvRole", "everyone"); await o.select_option("#wcOvTarget", f"node:{plan}")
+    await o.select_option("#wcOvEffect", "allow"); await o.select_option("#wcOvSwitch", "read")
+    await act(o, "ctl:override", "override", 900)
+    ov = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "override.set"]
+    await o.keyboard.press("Escape"); await o.wait_for_timeout(400)
+    ev_card = await open_ctl(o, "role:everyone")
+    g = await open_teams_canvas(b, H, "nassar", False)
+    reads_plan = await g.evaluate(f"F.items.has({json.dumps(plan)})")
+    await fly_to_system(g, ts); await click_node(g, f"pl:{ts}:roles"); await g.wait_for_timeout(600)
+    g_ids = await canvas_ids(g)
+    st = await open_ctl(g, "role:steward")
+    await g.keyboard.press("Escape"); await g.wait_for_timeout(400)
+    gu = await open_ctl(g, "role:guest")
+    gu_save = await g.locator('[data-ctl="role:guest"] [data-act="rolesave"]').count() == 1
+    no_money = await g.is_disabled("#wcR-guest-money") and not await g.is_disabled("#wcR-guest-invite")
+    await shot(g, "s99-3-nassar-roles")
+    ok = (f"pl:{ts}:roles" in planets and order == ["role:owner", "role:member", "role:guest", "role:everyone"]
+          and "Every switch" in owner_card and kept
+          and made == [{"teamspace": ts, "role": "steward", "name": "Steward", "switches": ["invite", "manage_roles"], "hidden": False, "position": 50}]
+          and "Nobody holds it yet" in card and given == [{"teamspace": ts, "role": "steward", "profile": "P-nassar", "on": True}]
+          and "steward" in held and not before
+          and ov == [{"teamspace": ts, "target": f"node:{plan}", "role": "everyone", "allow": ["read"], "deny": []}]
+          and "allows Read" in ev_card and reads_plan
+          and "ctl:role" in g_ids and "ranked at or above" in st and gu_save and no_money
+          and not (p.errors + n.errors + o.errors + g.errors))
+    return ok, (f"planets={planets}, order={order}, ticks kept={kept}, made={made}, given={given}, held={held}, plan before/after={before}/{reads_plan}, "
+                f"override={ov}, nassar controls={'ctl:role' in g_ids}, steward locked={'ranked at or above' in st}, guest editable={gu_save}, "
+                f"money off={no_money}, errors={(p.errors + n.errors + o.errors + g.errors)[:1]}")
+
+
+SCENARIOS += [s99_roles_planet]
+
+
+# ---------------------------------------------------------------- BQ-in-flight-briefs: Briefs and In flight
+async def s100_brief_in_flight_pause_redirect(b):
+    """BQ-in-flight-briefs: Nowed opens In flight in Foundry and writes a Brief for the agent Sam: goal, done means,
+    may touch scripts/, low risk, a 2-hour budget, a deadline. Sam's session picks it up and reports what it did and
+    why. Nowed sees Sam holding it and the report, redirects it ('only touch smoke_hub.py') and pauses it; the card
+    then says Paused and offers Resume. Nassar, a member without Run agents, sees the Brief but no controls."""
+    H = team_hub(); H["authors"] = True
+    o = await open_teams_hub(b, H, "Morami49", True)
+    ts = await make_space(o, "Foundry")
+    for who in ("sam", "nassar"):
+        await o.fill("#tsInvProf", f"P-{who}"); await o.select_option("#tsInvRole", "member"); await o.click("#tsInvite"); await o.wait_for_timeout(350)
+        m = await open_teams_hub(b, H, who, False)
+        await to_spaces(m); await m.click("#tsInvList [data-tsjoin]"); await m.wait_for_timeout(400)
+    o = await open_teams_hub(b, H, "Morami49", True)
+    await o.evaluate("show('flight')"); await o.wait_for_timeout(200)
+    tab = await o.locator("#subnav [data-sv=flight]").count() == 1
+    empty = "Nothing in flight" in await o.inner_text("#flightList")
+    await o.click("#briefNew summary")
+    await o.fill("#bfTitle", "Fix the deploy check"); await o.fill("#bfGoal", "The deploy check goes green")
+    await o.fill("#bfDone", "RUNS-hub-deploy shows a pass"); await o.fill("#bfTouch", "scripts/")
+    await o.fill("#bfHolder", "agent:sam"); await o.fill("#bfBudget", "2 hours"); await o.fill("#bfDeadline", "2026-11-28")
+    await o.select_option("#bfSpace", ts)
+    await shot(o, "s100-1-new-brief")
+    await o.click("#bfCreate"); await o.wait_for_timeout(500)
+    made = next((x["event"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("type") == "brief"), {})
+    bid = made.get("body", {}).get("id", "")
+    # Sam's session picks it up (begin_answer with brief) and reports under it
+    s = await open_teams_hub(b, H, "sam", False)
+    await s.evaluate(f"write('session.claim', null, {{session: 'S-sam00000001', role: 'builder', items: [], fingerprint: 'f', branch: 'main', brief: {json.dumps(bid)}, until_ms: Date.now() + 15 * 60000}})")
+    await s.wait_for_timeout(200)
+    await s.evaluate(f"write('comment', {json.dumps(bid)}, {{text: 'Ran the smoke test: it fails on the staging host', report: {{did: 'ran scripts/smoke_hub.py', why: 'baseline before changing it'}}}})")
+    await s.wait_for_timeout(300)
+    o = await open_teams_hub(b, H, "Morami49", True)
+    await o.evaluate("show('flight')"); await o.wait_for_timeout(300)
+    card = o.locator(f'#flightList [data-brief="{bid}"]')
+    held = await card.locator("[data-bclaims]").inner_text()
+    report = await card.locator("[data-breport]").inner_text()
+    await shot(o, "s100-2-in-flight-held-and-reported")
+    await card.locator("[data-bredir]").fill("Only touch smoke_hub.py"); await card.locator("[data-bredirgo]").click(); await o.wait_for_timeout(400)
+    await o.locator(f'#flightList [data-brief="{bid}"] [data-bsteer="paused"]').click(); await o.wait_for_timeout(400)
+    card = o.locator(f'#flightList [data-brief="{bid}"]')
+    state = await card.locator("[data-bstate]").inner_text()
+    resume = await card.locator('[data-bsteer="running"]').count() == 1
+    redirect_shown = "Only touch smoke_hub.py" in await card.locator("[data-bredirect]").inner_text()
+    await shot(o, "s100-3-redirected-and-paused")
+    steer = [x["event"] for x in H["posts"] if x["event"].get("item") == bid and x["event"]["kind"] in ("status", "comment")]
+    n = await open_teams_hub(b, H, "nassar", False)
+    await n.evaluate("show('flight')"); await n.wait_for_timeout(300)
+    n_card = n.locator(f'#flightList [data-brief="{bid}"]')
+    n_sees = await n_card.count() == 1
+    n_no_controls = n_sees and await n_card.locator("[data-bsteer]").count() == 0 and await n_card.locator("[data-bnosteer]").count() == 1
+    await shot(n, "s100-4-member-sees-no-controls")
+    meta = made.get("body", {}).get("meta", {})
+    ok = (tab and empty and bid.startswith("BRIEF-") and made["body"].get("teamspace") == ts
+          and meta == {"goal": "The deploy check goes green", "done_means": "RUNS-hub-deploy shows a pass", "limits": {"touch": ["scripts/"], "risk": "low"},
+                       "holder": "agent:sam", "budget": "2 hours", "deadline": "2026-11-28"}
+          and "sam" in held and "S-sam00000001" in held and "ran scripts/smoke_hub.py" in report and "baseline" in report
+          and [(e["kind"], e["body"].get("redirect"), e["body"].get("status")) for e in steer][-2:] == [("comment", True, None), ("status", None, "paused")]
+          and state == "Paused" and resume and redirect_shown and n_no_controls
+          and not H["refused"] and not (o.errors + s.errors + n.errors))
+    return ok, (f"tab={tab}, empty first={empty}, brief={bid} in {made.get('body', {}).get('teamspace')}, meta={meta}, held={held!r}, report={report[:60]!r}, "
+                f"steer={[(e['kind'], e['body'].get('redirect'), e['body'].get('status')) for e in steer]}, state={state}, resume offered={resume}, "
+                f"redirect shown={redirect_shown}, member sees/no controls={n_sees}/{n_no_controls}, refused={H['refused']}, errors={(o.errors + s.errors + n.errors)[:1]}")
+
+
+SCENARIOS += [s100_brief_in_flight_pause_redirect]
 
 
 async def main():

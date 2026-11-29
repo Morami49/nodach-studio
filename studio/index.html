@@ -9,7 +9,7 @@
 :root{
   --bg:#eef0ee; --surface:#f8f9f7; --raise:#ffffff; --ink:#18201f; --mute:#5c6966; --line:#d5dbd8;
   --accent:#1f5f8b; --accent-ink:#ffffff;
-  --t-decision:#1f5f8b; --t-question:#b5651d; --t-term:#2b7a6b; --t-story:#7b4b94; --t-asset:#4a5553; --t-idea:#3f7d2f; --t-finding:#a8332a; --t-lead:#8a6d00; --t-setting:#5b4fa8; --t-change:#0f766e;
+  --t-decision:#1f5f8b; --t-question:#b5651d; --t-term:#2b7a6b; --t-story:#7b4b94; --t-asset:#4a5553; --t-idea:#3f7d2f; --t-finding:#a8332a; --t-lead:#8a6d00; --t-setting:#5b4fa8; --t-change:#0f766e; --t-brief:#9c3d6b;
   --ok:#2e7d4f; --warn:#9a5212; --bad:#b03a2e; --band:#fff4e0; --band-ink:#5b3a10;
   --display:"Bricolage Grotesque", "IBM Plex Sans", system-ui, sans-serif;
   --body:"IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -18,12 +18,12 @@
 @media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
   --bg:#111615; --surface:#171d1c; --raise:#1d2423; --ink:#e5ebe8; --mute:#93a19d; --line:#2b3533;
   --accent:#6fb0de; --accent-ink:#0d1517;
-  --t-decision:#6fb0de; --t-question:#e3a15f; --t-term:#5fc2ad; --t-story:#c39ad8; --t-asset:#a5b2af; --t-idea:#8fcf75; --t-finding:#ec7f72; --t-lead:#e2c45a; --t-setting:#a99cf0; --t-change:#4fd1c5;
+  --t-decision:#6fb0de; --t-question:#e3a15f; --t-term:#5fc2ad; --t-story:#c39ad8; --t-asset:#a5b2af; --t-idea:#8fcf75; --t-finding:#ec7f72; --t-lead:#e2c45a; --t-setting:#a99cf0; --t-change:#4fd1c5; --t-brief:#e48bb5;
   --ok:#6cc08d; --warn:#e3a15f; --bad:#ec7f72; --band:#2e2416; --band-ink:#f0d2a6; color-scheme:dark }}
 :root[data-theme="dark"]{
   --bg:#111615; --surface:#171d1c; --raise:#1d2423; --ink:#e5ebe8; --mute:#93a19d; --line:#2b3533;
   --accent:#6fb0de; --accent-ink:#0d1517;
-  --t-decision:#6fb0de; --t-question:#e3a15f; --t-term:#5fc2ad; --t-story:#c39ad8; --t-asset:#a5b2af; --t-idea:#8fcf75; --t-finding:#ec7f72; --t-lead:#e2c45a; --t-setting:#a99cf0; --t-change:#4fd1c5;
+  --t-decision:#6fb0de; --t-question:#e3a15f; --t-term:#5fc2ad; --t-story:#c39ad8; --t-asset:#a5b2af; --t-idea:#8fcf75; --t-finding:#ec7f72; --t-lead:#e2c45a; --t-setting:#a99cf0; --t-change:#4fd1c5; --t-brief:#e48bb5;
   --ok:#6cc08d; --warn:#e3a15f; --bad:#ec7f72; --band:#2e2416; --band-ink:#f0d2a6; color-scheme:dark }
 /* Brand tokens, mirrored from design/tokens.css (the hub embeds this one file, so it can't link that sheet). Only names
    that don't collide with Studio's own palette are copied; --nb-brand is the lockup colour: green, cream in the dark theme. */
@@ -181,6 +181,20 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 380px}
 .nd-item.nd-dim{opacity:.15!important}
 .nd-code{font:500 10px var(--mono,"IBM Plex Mono",monospace);opacity:.85}
 .nd-title{margin-top:2px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+/* W1b (205c c): controls are nodes. An action node (dashed) adds something; a node grown open changes it, in place. */
+.nd-ctl.open{width:300px;cursor:default}
+.nd-ctl-body{margin-top:8px;padding:8px;border-radius:6px;background:var(--raise);color:var(--ink);display:grid;gap:6px;font-size:12px;white-space:normal}
+.nd-ctl-body p{margin:0}
+.nd-ctl-body .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.nd-ctl-body input,.nd-ctl-body select{min-width:0;flex:1 1 120px;font-size:12px}
+.nd-ctl-body h4{margin:4px 0 0;font-size:12px}
+.nd-ctl-body .log{max-height:160px;overflow:auto}
+.nd-ctl.open.wide{width:460px}
+.nd-host{max-height:62vh;overflow:auto;margin:-8px;padding:8px}
+.nd-host #insp{display:flex;flex-direction:column;gap:8px}
+.nd-host #insp h2{font-size:16px;margin:0}
+main.nopanel{grid-template-columns:minmax(0,1fr)}
+main.nopanel > aside{display:none}
 .nd-frame{width:100%;height:100%;border:1.5px dashed var(--mute);border-radius:12px;background:color-mix(in srgb,var(--accent) 6%,transparent)}
 .nd-frame.sel{border-color:var(--accent)}
 .nd-frame-title{position:absolute;top:-22px;left:4px;font:600 12px var(--sans,system-ui);color:var(--mute);cursor:text;white-space:nowrap}
@@ -286,7 +300,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
   </div>
   <div id="subnav" data-nodach-part="studio.subnav">
     <div class="sub" data-sub="private" role="toolbar" aria-label="Private">
-      <button data-sv="map">ActionMap</button><button data-sv="list">List</button><button data-sv="tree">Version tree</button><button data-sv="queue">My queue</button><button data-sv="ask">Ask</button><button data-sv="capture">Capture</button><button data-sv="pack">Pack</button>
+      <button data-sv="map">ActionMap</button><button data-sv="list">List</button><button data-sv="tree">Version tree</button><button data-sv="queue">My queue</button><button data-sv="flight">In flight</button><button data-sv="ask">Ask</button><button data-sv="capture">Capture</button><button data-sv="pack">Pack</button>
     </div>
     <div class="sub" data-sub="teams" role="toolbar" aria-label="Teamspaces" hidden>
       <button data-sv="spaces">Teamspaces</button><button data-sv="builders">Builders</button><button data-sv="money">Money</button><button data-sv="hub">Hub</button><span data-slot="live"></span><span data-slot="show"></span>
@@ -310,6 +324,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
     <button data-v="list">List</button>
     <button data-v="ask">Ask<span class="badge" id="askBadge" hidden></span></button>
     <button data-v="queue">My queue<span class="badge" id="queueBadge" hidden></span></button>
+    <button data-v="flight">In flight</button>
     <button data-v="capture">Capture</button>
     <button data-v="tree">Tree</button>
     <button data-v="pack">Pack</button>
@@ -383,6 +398,34 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
       <h2>My queue</h2>
       <p class="mute" style="margin:0">Only what waits on you, oldest first (G-async-lanes, AS3). Each is one sitting and can be done in any order. Answer with its code; anything Claude can decide alone never lands here.</p>
       <ol class="stack" id="queueList" style="padding-left:0;list-style:none"></ol>
+    </div>
+  </section>
+
+  <section class="view" id="v-flight" hidden data-nodach-part="studio.flight">
+    <div class="stack" style="max-width:860px">
+      <h2>In flight</h2>
+      <p class="mute" style="margin:0">Work handed to a person or an agent (Briefs), who holds each one now, and its last report. Whoever holds <b>Run agents</b> where a Brief lives can pause, stop, resume or redirect it; an agent stops at its next step.</p>
+      <details id="briefNew" class="card">
+        <summary><b>+ Brief</b> <span class="mute">hand a piece of work to a person or an agent</span></summary>
+        <div class="stack" style="margin-top:8px">
+          <label>Title <input id="bfTitle" placeholder="Fix the deploy check"></label>
+          <label>Goal <textarea id="bfGoal" rows="2" placeholder="What this work is for"></textarea></label>
+          <label>Done means <textarea id="bfDone" rows="2" placeholder="How anyone can tell it's finished"></textarea></label>
+          <div class="row" style="flex-wrap:wrap;gap:8px">
+            <label>May touch <input id="bfTouch" placeholder="scripts/, studio/index.html"></label>
+            <label>Risk <select id="bfRisk"><option value="low">low</option><option value="high">high (waits for a person's click)</option></select></label>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:8px">
+            <label>Who <input id="bfHolder" placeholder="a login, or agent:claude-code"></label>
+            <label>Budget <input id="bfBudget" placeholder="2 hours, or 20% of today's usage"></label>
+            <label>Deadline <input id="bfDeadline" type="date"></label>
+            <label>Where <select id="bfSpace"></select></label>
+          </div>
+          <div class="row"><span class="mute" id="bfNote"></span><span class="spacer"></span><button id="bfCreate" class="primary">Create Brief</button></div>
+        </div>
+      </details>
+      <ol class="stack" id="flightList" style="padding-left:0;list-style:none"></ol>
+      <p class="mute" id="flightDone"></p>
     </div>
   </section>
 
@@ -579,7 +622,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
 
 <script>
 const VERSION = "v1.1";
-const TYPES = {decision:"Decision", question:"Question", term:"Term", story:"Story", asset:"Asset", idea:"Idea", finding:"Finding", lead:"Lead", setting:"Setting", change:"Change"};
+const TYPES = {decision:"Decision", question:"Question", term:"Term", story:"Story", asset:"Asset", idea:"Idea", finding:"Finding", lead:"Lead", setting:"Setting", change:"Change", brief:"Brief"};
 const BUILTIN_TYPES = new Set(Object.keys(TYPES));
 const PLURAL = {story:"Stories"};
 const OPEN = new Set(["proposed","open","default","challenged"]);
@@ -676,16 +719,33 @@ let F = {items:new Map(), evs:[], bs:{}};
    The same rules as hub_core::teamspaces, folded from the events this page holds. The hub is the one that enforces
    them (403 with the rule in words); this copy decides what to show and which buttons to offer. Roles are held by
    profiles; a person's role is the strongest one any of their profiles holds. */
-const TEAM_KINDS = ["teamspace.create","member.invite","member.join","member.role","member.remove","node.share"];
+const ROLE_KINDS = ["role.create","role.edit","role.assign","override.set","agent.allow"];   // BQ-access-model
+const TEAM_KINDS = ["teamspace.create","member.invite","member.join","member.role","member.remove","node.share", ...ROLE_KINDS];
 const ROLE_RANK = {guest:1, member:2, owner:3}, LEVEL_RANK = {viewer:1, commenter:2, editor:3};
+/* BQ-access-model (D-access-model): the same switches, built-in roles and order as hub_core::roles. Owner has every
+   switch and sits at 1000; roles anyone makes sit at 1-999; Member 20, Guest 10, Everyone 0. */
+const SWITCHES = ["read","comment","add_nodes","link_move","invite","manage_roles","run_agents","merge_low","merge_high","money","legal","change_rules","hand_on"];
+const SWITCH_LABEL = {read:"Read", comment:"Comment", add_nodes:"Add and change nodes", link_move:"Link and move nodes", invite:"Invite people",
+  manage_roles:"Manage roles", run_agents:"Run agents", merge_low:"Merge low-risk changes", merge_high:"Merge high-risk changes", money:"Money",
+  legal:"Terms and legal", change_rules:"Change rules", hand_on:"Hand on ownership"};
+// stored and shown, but nothing in Nodach does these yet (they move in with safe rule changes, 226.6); run_agents
+// steers Briefs (BQ-in-flight-briefs)
+const SWITCH_LATER = new Set(["merge_low","merge_high","money","legal","change_rules","hand_on"]);
+const BUILT_IN_ROLES = ["owner","member","guest","everyone"], OWNER_POS = 1000, AGENT_LIMITED = ["merge_high","hand_on"];
+const SHARE_SWITCHES = {viewer:["read"], commenter:["read","comment"], editor:["read","comment","add_nodes","link_move"]};
+const isAgentLogin = l => /^agent:/.test(String(l || "").trim().toLowerCase()) || String(l || "").trim().toLowerCase() === "service:deploy-check";
+const builtInRoles = () => new Map([["owner", "Owner", SWITCHES, OWNER_POS], ["member", "Member", ["read","comment","add_nodes","link_move"], 20],
+  ["guest", "Guest", [], 10], ["everyone", "Everyone", [], 0]].map(([id, name, sw, position]) => [id, {id, name, switches:new Set(sw), position, hidden:false, holders:new Set()}]));
+const switchList = v => { if (v == null) return []; if (!Array.isArray(v)) return null; const out = [];
+  for (const x of v){ if (!SWITCHES.includes(x)) return null; if (!out.includes(x)) out.push(x); } return out; };
 const SUPPORT_MS = 24 * 60 * 60 * 1000;   // 114b a: one support access opens a teamspace to the hub owner for 24 hours
-const loginOf = id => String(id || "").replace(/^github:/, "").trim().toLowerCase();
+const loginOf = id => String(id || "").replace(/^(github|email):/, "").trim().toLowerCase();
 const myLogin = () => loginOf(S.me);
 const personalOf = login => "P-" + String(login || "").toLowerCase();
 const myProfile = () => (S.profile && S.profile.id) || personalOf(myLogin());
 let TEAMS = null;
 function foldTeams(evs){
-  const T = {spaces:new Map(), itemSpace:new Map(), itemAuthor:new Map(), shares:new Map(), profOwner:new Map(), findings:[], support:[]};
+  const T = {spaces:new Map(), itemSpace:new Map(), itemAuthor:new Map(), itemType:new Map(), shares:new Map(), profOwner:new Map(), findings:[], support:[]};
   let mine = []; try { mine = NodachProfile.list(); } catch {}
   for (const p of mine) T.profOwner.set(p.id, myLogin());
   for (const e of evs) if (e.author?.profile && !T.profOwner.has(e.author.profile)) T.profOwner.set(e.author.profile, loginOf(e.author.id));
@@ -697,12 +757,38 @@ function foldTeams(evs){
   T.invitedAs = (login, ts) => { const t = T.spaces.get(ts); if (!t) return null; const hit = [...t.invites].find(([p]) => acctOf(p) === login); return hit ? {profile:hit[0], role:hit[1]} : null; };
   T.levelOf = (login, node) => { const m = T.shares.get(node); if (!m) return null;
     return best([...m].filter(([to]) => T.spaces.has(to) ? !!T.roleOf(login, to) : acctOf(to) === login).map(([, l]) => l), LEVEL_RANK); };
+  // BQ-access-model: the roles an account holds in a teamspace (Everyone, its base role, roles given to its profiles),
+  // its rank, and its switches at a planet (node type) or node: roles, then planet and node overrides, then shares.
+  T.held = (login, ts) => { const v = ["everyone"], t = T.spaces.get(ts), r = t && T.roleOf(login, ts); if (!r) return v; v.push(r);
+    for (const ro of t.roles.values()) if (!BUILT_IN_ROLES.includes(ro.id) && [...ro.holders].some(p => t.members.has(p) && acctOf(p) === login)) v.push(ro.id);
+    return v; };
+  T.highest = (login, ts) => { const t = T.spaces.get(ts); return t ? Math.max(0, ...T.held(login, ts).map(r => t.roles.get(r)?.position ?? 0)) : 0; };
+  T.rankOfProfile = (pid, ts) => { const a = acctOf(pid); return a ? T.highest(a, ts) : 0; };
+  const scoped = (t, scope, held, p) => {
+    const ev = t.overrides.get(scope + "\n" + "everyone"); if (ev){ for (const x of ev.deny) p.delete(x); for (const x of ev.allow) p.add(x); }
+    const allow = new Set(), deny = new Set();
+    for (const r of held) if (r !== "everyone"){ const o = t.overrides.get(scope + "\n" + r); if (o){ o.allow.forEach(x => allow.add(x)); o.deny.forEach(x => deny.add(x)); } }
+    for (const x of deny) p.delete(x); for (const x of allow) p.add(x); return p; };
+  T.switchesAt = (login, ts, planet, node) => { const t = T.spaces.get(ts); if (!t) return new Set();
+    const held = T.held(login, ts); let p;
+    if (held.includes("owner")) p = new Set(SWITCHES);
+    else { p = new Set(); for (const r of held) for (const x of t.roles.get(r)?.switches || []) p.add(x);
+      const pl = planet || (node && T.itemType.get(node));
+      if (pl) p = scoped(t, "planet:" + pl, held, p);
+      if (node) p = scoped(t, "node:" + node, held, p); }
+    const l = node && T.levelOf(login, node); if (l) for (const x of SHARE_SWITCHES[l]) p.add(x);
+    if (isAgentLogin(login)){ const ok = t.agentAllow.get(login) || new Set(); for (const x of AGENT_LIMITED) if (!ok.has(x)) p.delete(x); }
+    return p; };
+  T.switches = (login, ts) => T.switchesAt(login, ts, null, null);
   T.canRead = (login, node) => { const ts = T.itemSpace.get(node);
-    if (ts){ const r = T.roleOf(login, ts); return r === "owner" || r === "member" || !!T.levelOf(login, node); }
+    if (ts) return T.switchesAt(login, ts, null, node).has("read");
     return T.levelOf(login, node) ? true : null; };
   T.supportOpen = (login, ts, now = Date.now()) => T.support.filter(x => x.teamspace === ts && x.by === login && Date.parse(x.at) <= now && now < x.until).reduce((a, x) => Math.max(a, x.until), 0) || null;
-  T.canWriteNode = (login, node, kind) => { const ts = T.itemSpace.get(node), r = ts && T.roleOf(login, ts), l = T.levelOf(login, node);
-    return r === "owner" || r === "member" || l === "editor" || (kind === "comment" && LEVEL_RANK[l] >= 2); };
+  // BQ-in-flight-briefs: pausing, stopping, resuming or redirecting a Brief needs run_agents where it lives
+  T.canSteer = (login, node) => { const ts = T.itemSpace.get(node); return ts ? T.switchesAt(login, ts, null, node).has("run_agents") : !!S.owner; };
+  T.canWriteNode = (login, node, kind) => { const ts = T.itemSpace.get(node), l = T.levelOf(login, node);
+    const need = kind === "comment" || kind === "retract" ? "comment" : kind === "link" || kind === "node.move" ? "link_move" : "add_nodes";
+    return ts ? T.switchesAt(login, ts, null, node).has(need) : l === "editor" || (need === "comment" && LEVEL_RANK[l] >= 2); };
   const owners = t => [...t.members.values()].filter(r => r === "owner").length;
   function apply(e){
     const b = e.body || {}, login = loginOf(e.author?.id), acting = e.author?.profile || personalOf(login);
@@ -710,7 +796,8 @@ function foldTeams(evs){
     if (e.kind === "teamspace.create"){
       if (!tsId || T.spaces.has(tsId)) return "exists";
       const owner = b.profile || acting; if (acctOf(owner) !== login) return "not your profile";
-      T.spaces.set(tsId, {id:tsId, label:String(b.label || tsId).slice(0, 80), created:e.ts, by:e.author, members:new Map([[owner, "owner"]]), invites:new Map()}); return null;
+      T.spaces.set(tsId, {id:tsId, label:String(b.label || tsId).slice(0, 80), created:e.ts, by:e.author, members:new Map([[owner, "owner"]]), invites:new Map(),
+        roles:builtInRoles(), overrides:new Map(), agentAllow:new Map()}); return null;
     }
     if (e.kind === "node.share"){
       const node = b.node || e.item, to = b.profile || b.teamspace, space = T.itemSpace.get(node);
@@ -725,13 +812,50 @@ function foldTeams(evs){
     if (e.kind === "member.join"){ if (!own || !t.invites.has(target)) return "join"; t.members.set(target, t.invites.get(target)); t.invites.delete(target); return null; }
     if (e.kind === "member.role"){ const cur = t.members.get(target); if (!isOwner || !cur || !ROLE_RANK[b.role] || (cur === "owner" && b.role !== "owner" && owners(t) === 1)) return "role";
       t.members.set(target, b.role); return null; }
+    if (ROLE_KINDS.includes(e.kind)) return applyRole(e.kind, login, t, b, isOwner);
     if (e.kind === "member.remove"){ if (!isOwner && !own) return "remove"; if (!t.members.has(target)){ return t.invites.delete(target) ? null : "remove"; }
       if (t.members.get(target) === "owner" && owners(t) === 1) return "last owner"; t.members.delete(target); return null; }
     return null;
   }
+  // BQ-access-model: role.create, role.edit, role.assign, override.set, agent.allow, judged as hub_core does
+  function applyRole(kind, login, t, b, isOwner){
+    const mine = T.switches(login, t.id), rank = T.highest(login, t.id);
+    if (kind === "agent.allow"){ const sw = switchList(b.switches), agent = String(b.login || "").trim().toLowerCase();
+      if (!isOwner || !isAgentLogin(agent) || !sw || sw.some(x => !AGENT_LIMITED.includes(x))) return "agent.allow";
+      if (sw.length) t.agentAllow.set(agent, new Set(sw)); else t.agentAllow.delete(agent); return null; }
+    if (!mine.has("manage_roles")) return "manage roles";
+    const rid = String(b.role || "").trim().toLowerCase(); if (rid === "owner") return "owner role";
+    const grantable = sw => sw.every(x => mine.has(x));
+    const posOk = p => Number.isInteger(p) && p >= 1 && p <= 999 && p < rank;
+    const r = t.roles.get(rid); if (r && r.position >= rank) return "ranked above";
+    if (kind === "role.create"){ const sw = switchList(b.switches);
+      if (!/^[A-Za-z0-9_.:-]{1,40}$/.test(rid) || r || !sw || !grantable(sw)) return "role.create";
+      const position = b.position != null ? b.position : Math.min(999, Math.max(1, rank - 1)); if (!posOk(position)) return "position";
+      t.roles.set(rid, {id:rid, name:String(b.name || "").trim().slice(0, 60) || rid, switches:new Set(sw), position, hidden:!!b.hidden, holders:new Set()}); return null; }
+    if (!r) return "no role";
+    if (kind === "role.edit"){ const next = {...r};
+      if (b.switches != null){ const sw = switchList(b.switches); if (!sw) return "switches";
+        if (!grantable(SWITCHES.filter(x => sw.includes(x) !== r.switches.has(x)))) return "grant"; next.switches = new Set(sw); }
+      if (b.position != null){ if (BUILT_IN_ROLES.includes(rid) || !posOk(b.position)) return "position"; next.position = b.position; }
+      if (String(b.name || "").trim()) next.name = String(b.name).trim().slice(0, 60);
+      if (typeof b.hidden === "boolean") next.hidden = b.hidden;
+      t.roles.set(rid, next); return null; }
+    if (kind === "role.assign"){ const target = String(b.profile || "").trim();
+      if (BUILT_IN_ROLES.includes(rid) || !t.members.has(target)) return "role.assign";
+      if (!isOwner && acctOf(target) !== login && T.rankOfProfile(target, t.id) >= rank) return "ranked above";
+      if (b.on === false) r.holders.delete(target); else r.holders.add(target); return null; }
+    if (kind === "override.set"){ const target = String(b.target || "").trim(), [k, v] = [target.split(":")[0], target.slice(target.indexOf(":") + 1)];
+      if (!(k === "planet" && /^[A-Za-z0-9_.:-]{1,80}$/.test(v)) && !(k === "node" && T.itemSpace.get(v) === t.id)) return "target";
+      const allow = switchList(b.allow), deny = switchList(b.deny);
+      if (!allow || !deny || allow.some(x => deny.includes(x)) || !grantable([...allow, ...deny])) return "override.set";
+      const key = target + "\n" + rid;
+      if (!allow.length && !deny.length) t.overrides.delete(key); else t.overrides.set(key, {target, role:rid, allow:new Set(allow), deny:new Set(deny)}); return null; }
+    return null;
+  }
   for (const e of [...evs].sort(byTsThenId)){
     if (e.kind === "item.create" && e.body?.id && !T.itemAuthor.has(e.body.id)){
-      T.itemAuthor.set(e.body.id, loginOf(e.author?.id)); if (e.body.teamspace) T.itemSpace.set(e.body.id, e.body.teamspace); continue; }
+      T.itemAuthor.set(e.body.id, loginOf(e.author?.id)); if (e.body.type) T.itemType.set(e.body.id, String(e.body.type));
+      if (e.body.teamspace) T.itemSpace.set(e.body.id, e.body.teamspace); continue; }
     if (e.kind === "support.access"){   // 114b a: the hub owner's logged, 24-hour read access to one teamspace
       const at = Date.parse(e.ts), b = e.body || {};
       if (b.teamspace && !isNaN(at)) T.support.push({id:e._id, teamspace:b.teamspace, by:loginOf(e.author?.id), reason:String(b.reason || ""), at:e.ts, until:at + SUPPORT_MS});
@@ -811,13 +935,21 @@ const typeKey = t => t in TYPES ? t : "idea";
 function typeColor(t){ return css("--t-"+typeKey(t)); }
 function buildFilters(){
   $("#filters").innerHTML = Object.entries(TYPES).map(([k,v]) => `<span class="chip" role="button" tabindex="0" aria-pressed="${S.filters.has(k)}" data-f="${k}"><i class="dot" style="background:var(--t-${k})"></i>${PLURAL[k]||v+"s"} <span class="mono mute">${[...F.items.values()].filter(i=>typeKey(i.type)===k).length}</span></span>`).join("")
-    + `<input id="search" placeholder="Find…" style="padding:3px 10px;border-radius:999px;font-size:12px;width:130px" aria-label="Find on the map">`;
+    + `<input id="search" placeholder="Find…" style="padding:3px 10px;border-radius:999px;font-size:12px;width:130px" aria-label="Find on the map">`
+    + (tsCanvasOk() ? `<button id="worldGo" title="Every system you can reach on one map: Home and your teamspaces">Galaxy</button>` : "");
   $("#filters").querySelectorAll("[data-f]").forEach(c => c.onclick = c.onkeydown = ev => { if (ev.type==="keydown" && ev.key!=="Enter" && ev.key!==" ") return; ev.preventDefault?.();
     const f=c.dataset.f; S.filters.has(f)?S.filters.delete(f):S.filters.add(f); renderMap(true); buildFilters(); });
+  const wg = $("#worldGo"); if (wg) wg.onclick = enterWorld;
   $("#search").oninput = e => { const q=e.target.value.toLowerCase(); S.mapQ = q; if (window.NodachCanvas){ renderMap(false); return; } if (!cy) return;
     cy.nodes().forEach(n => n.style("opacity", !q || (n.data("label")+" "+n.id()).toLowerCase().includes(q) ? 1 : .15)); };
 }
 function renderMap(relayout){
+  if (S.world && !tsCanvasOk()) S.world = null, $("#worldBar")?.remove(), $("#filters").hidden = false;   // the galaxy needs the canvas
+  /* W0 (PLAN-world-ui): the map is always the Galaxy. Whole graph is gone from the interface (R-261125-201: every node
+     open at once is a desktop with every file open). The old renderer below only serves the scenarios written for it,
+     behind a test-only switch no person sets, until the W steps move them; a saved "map.lens" from before is ignored. */
+  if (!S.world && tsCanvasOk() && store.get("test.wholeGraph") !== "1") S.world = parseWorld(location.hash) || {sys:null, planet:null, node:null};
+  if (S.world) return renderWorld(relayout);
   if (window.NodachCanvas && !S.classicMap) return renderCanvas(relayout);
   $("#canvas").hidden = true; $("#cy").hidden = false;
   if (!window.cytoscape){ $("#cy").innerHTML = '<p class="empty" style="padding:60px 16px">The map couldn\'t load. Use the List view; everything is there.</p>'; return; }
@@ -921,7 +1053,7 @@ async function canvasConnect(src, dst, rel){
   if ((F.items.get(src)?.refs||[]).includes(dst) && canvasLayout().rels[src+">"+dst]===rel){ toast("That link is already there."); return; }
   const id = await write("link", src, {refs:[dst], rel}); if (id) toast(`Linked ${src} ${REL_LABEL[rel]} ${dst}.`);
 }
-addEventListener("nodach-canvas-ready", () => { if (S.view==="map") renderMap(true); });
+addEventListener("nodach-canvas-ready", () => { if (F.items.size) buildFilters(); if (S.view==="map") renderMap(true); if (S.view==="spaces") teamsWorld(S.ts); });   // W1: Teamspaces is the Galaxy once the map can draw   // buildFilters: the Galaxy button needs the canvas
 /* ---------------------------------------------------------------- runnable steps (D-174 C2, Q30 A)
  * flow.node / flow.wire events describe the flow; the hub reads them from its record and runs them (hub_core::flows).
  * Filters and sums are written as plain lines and stored as data, never as code. */
@@ -1073,6 +1205,8 @@ $("#listQ").oninput = renderList; $("#listT").onchange = renderList;
 
 /* ---------------------------------------------------------------- inspector */
 function select(id){
+  if (S.world && S.world.node !== id){ const at = worldPlaceOf(id);   // W0: a node opened from a list, search or link: fly to where it lives
+    if (at){ S.world = {sys:at.sys, planet:at.planet, node:id}; S.worldFly = true; } }
   S.sel = id; S.selStep = null; $("#inspector").classList.remove("closed"); renderInspector();
   if (cy){ cy.nodes().unselect(); const n=cy.getElementById(id); if (n.length) n.select(); }
   if (window.NodachCanvas && !S.classicMap && S.view==="map") renderMap(false);
@@ -1162,7 +1296,10 @@ function stepWords(st){
 }
 function renderInspector(){
   const it = F.items.get(S.sel);
-  $("#inspEmpty").hidden = !!it; $("#insp").hidden = !it; if (!it) return;
+  $("#inspEmpty").hidden = !!it; $("#insp").hidden = !it;
+  document.querySelector("main").classList.toggle("nopanel", !!S.world && S.view === "map" && !S.selStep && (!it || !!S.worldShown?.has(it.id)));   // W1b/W1c: no side panel on the map; controls and detail are nodes
+  if (!it) $("#inspEmpty").textContent = "Select anything on the map or in the list to see its history, links and answers.";
+  if (!it) return;
   const back = [...F.items.values()].filter(x => (x.refs||[]).includes(it.id)).map(x=>x.id);
   const code = codeOf(it.id), isQ = it.type==="question";
   const draft = store.get("reply."+it.id) || "";
@@ -1197,7 +1334,7 @@ function renderInspector(){
   $("#copyAddr").onclick = async () => { const a = `studio/${it.id}@${it.history.length-1}`;
     try { await navigator.clipboard.writeText(a); toast("Copied "+a); } catch { toast(a); } };
   if (S.line){ const el = document.getElementById("L-"+S.line); if (el){ el.classList.add("hit"); el.scrollIntoView({block:"center"}); } S.line = null; }
-  $("#closeInsp").onclick = () => { $("#inspector").classList.add("closed"); S.sel=null; };
+  $("#closeInsp").onclick = () => { if (S.world && S.view === "map") return worldCloseCard(); $("#inspector").classList.add("closed"); S.sel=null; };
   $("#insp").querySelectorAll("[data-go]").forEach(b => b.onclick = () => select(b.dataset.go));
   $("#insp").querySelectorAll("[data-revert]").forEach(b => b.onclick = async () => { if (await revert(b.dataset.revert)) toast("Done. The original stays in history."); });
   $("#reply").oninput = e => store.set("reply."+it.id, e.target.value);
@@ -1241,6 +1378,89 @@ function renderAsk(){
     if (id){ toast("Recorded "+codeOf(it.id), [id]); if (/^(ok|yes|agreed?)$/i.test(inp.value.trim()) && it.type!=="question" && editor()) await write("status", it.id, {status:"agreed"}); } });
   $("#askList").querySelectorAll("[data-open]").forEach(b => b.onclick = () => select(b.dataset.open));
 }
+/* ---------------------------------------------------------------- In flight (BQ-in-flight-briefs; 215b a, 215c c, 221c a)
+   A Brief is an item of type brief: goal, done means, limits (may touch, risk), who, budget, deadline in its meta.
+   Pause, stop and resume are status events; a redirect and an agent's report are comments ({redirect:true},
+   {report:{did, why}}). The hub refuses a session tied to a paused or stopped Brief (hub_core::briefs); this page shows
+   the state and offers the controls only to whoever holds Run agents where the Brief lives. */
+const BRIEF_FINISHED = new Set(["done","stopped","withdrawn"]);
+const BRIEF_STATE = {open:"Open, not picked up", running:"Running", paused:"Paused", stopped:"Stopped", done:"Done"};
+function briefNotes(i){
+  const live = i.comments.filter(h => !h.gone && !h.reverted);
+  return {redirect: live.filter(h => h.body?.redirect === true).pop() || null, report: live.filter(h => h.body?.report).pop() || null,
+          reports: live.filter(h => h.body?.report).length};
+}
+// sessions working on a Brief now: claims that name it (begin_answer brief) or claim it, not released, not expired
+function briefClaims(id, now = Date.now()){
+  const released = new Set(S.events.filter(e => e.kind === "session.release").map(e => e.body?.session));
+  return S.events.filter(e => e.kind === "session.claim" && (e.body?.brief === id || (e.body?.items || []).includes(id))
+    && !released.has(e.body?.session) && Number(e.body?.until_ms || 0) > now);
+}
+const briefs = () => [...F.items.values()].filter(i => i.type === "brief");
+const briefWho = a => { const w = who(a); return w === "A member" || w === "Someone" ? (loginOf(a?.id) || w) : w; };
+function briefCard(i){
+  const m = i.meta || {}, n = briefNotes(i), claims = briefClaims(i.id), steer = TEAMS.canSteer(myLogin(), i.id) && S.canWrite !== false;
+  const lim = m.limits || {}, touch = Array.isArray(lim.touch) ? lim.touch.join(", ") : (lim.touch || "");
+  const holder = claims.length ? claims.map(c => `${esc(loginOf(c.author?.id))} <span class="mono mute">${esc(c.body.session)} · ${esc(c.body.role || "")} · since ${esc((c.ts || "").slice(11, 16))}</span>`).join("<br>")
+    : `<span class="mute">nobody right now</span>`;
+  const rep = n.report ? `<b>${esc(briefWho(n.report.author))}</b> <span class="mute mono">${esc((n.report.ts || "").slice(0, 16).replace("T", " "))}</span>: ${esc(n.report.body.text || "")}`
+    + (n.report.body.report?.did ? `<br><span class="mute">did:</span> ${esc(n.report.body.report.did)}` : "") + (n.report.body.report?.why ? ` <span class="mute">· why:</span> ${esc(n.report.body.report.why)}` : "")
+    : `<span class="mute">no report yet</span>`;
+  const st = i.status, paused = st === "paused";
+  return `<li class="card${S.sel === i.id ? " sel" : ""}" data-brief="${esc(i.id)}">
+    <div class="row"><span class="pill" data-bstate="${esc(st)}" style="color:${paused ? "var(--warn)" : st === "running" ? "var(--ok)" : "var(--mute)"}">${esc(BRIEF_STATE[st] || st)}</span>
+      <span class="eyebrow">Brief · ${esc(i.id)}${TEAMS.itemSpace.get(i.id) ? " · " + esc(TEAMS.spaces.get(TEAMS.itemSpace.get(i.id))?.label || TEAMS.itemSpace.get(i.id)) : ""}</span><span class="spacer"></span>
+      <span class="mute mono">${m.deadline ? "due " + esc(m.deadline) : ""}</span></div>
+    <h3>${esc(i.title)}</h3>
+    <dl class="kv" style="font-size:13px;display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:0">
+      <dt class="mute">Goal</dt><dd>${esc(m.goal || i.body || "")}</dd>
+      <dt class="mute">Done means</dt><dd>${esc(m.done_means || "")}</dd>
+      <dt class="mute">Limits</dt><dd>${touch ? "may touch " + esc(touch) : "no limit set"} · risk ${esc(lim.risk || "not set")}</dd>
+      <dt class="mute">Who</dt><dd>${esc(m.holder || "anyone")}${m.budget ? " · budget " + esc(m.budget) : ""}</dd>
+      <dt class="mute">Holding it now</dt><dd data-bclaims>${holder}</dd>
+      <dt class="mute">Last report</dt><dd data-breport>${rep}${n.reports > 1 ? ` <span class="mute">(${n.reports} reports)</span>` : ""}</dd>
+      ${n.redirect ? `<dt class="mute">Redirected</dt><dd data-bredirect>${esc(n.redirect.body.text || "")} <span class="mute">· ${esc(briefWho(n.redirect.author))}, ${esc((n.redirect.ts || "").slice(0, 16).replace("T", " "))}</span></dd>` : ""}
+    </dl>
+    <div class="row" style="flex-wrap:wrap;gap:6px">
+      ${steer ? `${paused ? `<button data-bsteer="running">Resume</button>` : `<button data-bsteer="paused">Pause</button>`}<button data-bsteer="stopped">Stop</button><button data-bsteer="done">Mark done</button>
+        <input data-bredir placeholder="Redirect: the new direction" style="flex:1;min-width:180px"><button data-bredirgo>Redirect</button>`
+        : `<span class="mute" data-bnosteer>Pausing, stopping or redirecting needs Run agents here.</span>`}
+      <span class="spacer"></span><button data-bopen>Open</button>
+    </div></li>`;
+}
+function renderFlight(){
+  const all = briefs(), open = all.filter(i => !BRIEF_FINISHED.has(i.status)).reverse(), done = all.length - open.length;
+  $("#flightList").innerHTML = open.length ? open.map(briefCard).join("") : '<li class="empty">Nothing in flight. Write a Brief to hand work to a person or an agent.</li>';
+  $("#flightDone").textContent = done ? `${done} finished or stopped Brief${done > 1 ? "s" : ""} (List view, type Brief).` : "";
+  // where a new Brief may live: Home (owners) and every teamspace where I may add Briefs
+  const opts = [...TEAMS.spaces.values()].filter(t => TEAMS.switchesAt(myLogin(), t.id, "brief", null).has("add_nodes")).map(t => [t.id, t.label]);
+  if (S.owner) opts.unshift(["", "Home"]);
+  const sel = $("#bfSpace"), cur = sel.value; sel.innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+  if (opts.some(([v]) => v === cur)) sel.value = cur; else if (S.ts && opts.some(([v]) => v === S.ts)) sel.value = S.ts;
+  $("#flightList").querySelectorAll("[data-brief]").forEach(li => {
+    const id = li.dataset.brief;
+    li.querySelector("[data-bopen]").onclick = () => select(id);
+    li.querySelectorAll("[data-bsteer]").forEach(b => b.onclick = async () => { const to = b.dataset.bsteer;
+      const w = await write("status", id, {status: to}); if (w){ toast({paused:"Paused: the agent stops at its next step.", running:"Resumed.", stopped:"Stopped: it won't resume.", done:"Marked done."}[to], [w]); refreshView(); } });
+    const go = li.querySelector("[data-bredirgo]");
+    if (go) go.onclick = async () => { const inp = li.querySelector("[data-bredir]"), text = inp.value.trim(); if (!text){ inp.focus(); return; }
+      const w = await write("comment", id, {text, redirect: true}); if (w){ toast("Redirected: the agent reads it at its next step.", [w]); refreshView(); } };
+  });
+}
+$("#bfCreate").onclick = async () => {
+  const title = $("#bfTitle").value.trim(), goal = $("#bfGoal").value.trim();
+  if (!title || !goal){ $("#bfNote").textContent = "A Brief needs a title and a goal."; return; }
+  const d = new Date(), stamp = d.toISOString().slice(2, 10).replaceAll("-", "") + "-" + Math.random().toString(36).slice(2, 6);
+  const id = "BRIEF-" + stamp, ts = $("#bfSpace").value;
+  const touch = $("#bfTouch").value.split(",").map(x => x.trim()).filter(Boolean);
+  const meta = {goal, done_means: $("#bfDone").value.trim(), limits: {touch, risk: $("#bfRisk").value}, holder: $("#bfHolder").value.trim(),
+                budget: $("#bfBudget").value.trim(), deadline: $("#bfDeadline").value};
+  const body = {id, type: "brief", title, body: goal, status: "open", refs: [], meta}; if (ts) body.teamspace = ts;
+  const w = await write("item.create", null, body);
+  if (w){ for (const k of ["#bfTitle","#bfGoal","#bfDone","#bfTouch","#bfHolder","#bfBudget","#bfDeadline"]) $(k).value = "";
+    $("#bfNote").textContent = `Created ${id}. An agent starts it with: begin_answer … brief: "${id}".`; toast(`Brief ${id} created`, [w]); refreshView(); }
+};
+
 /* ---------------------------------------------------------------- my queue (AS3) */
 // Waiting on Nowed: open questions and decision packs (Q-, Q-PACK-) and anything whose lane is "nowed", that have no
 // answer since they were last asked or edited. Settled statuses drop out. Read-only: it never writes.
@@ -1984,12 +2204,12 @@ $("#tyAdd").onclick = async () => {
   if (id){ for (const k of ["#tyKey","#tyLabel"]) $(k).value = ""; $("#tyNote").textContent = proposed ? `Proposed as ${proposed}. It applies only on staging.` : `Added ${label}.`; toast(proposed ? `Type ${label} proposed` : `Type ${label} added`, [id]); } };
 
 /* ---------------------------------------------------------------- views + time */
-const VIEWS = ["map","command","list","ask","queue","capture","tree","pack","money","hub","runs","builders","self","explore","spaces","usage"];
+const VIEWS = ["map","command","list","ask","queue","flight","capture","tree","pack","money","hub","runs","builders","self","explore","spaces","usage"];
 /* NAV-2: sections are saved filters over one graph. Private is home and reaches everything; each view has one section. */
-const SECTIONS = {private:["map","list","tree","queue","ask","capture","pack"], teams:["spaces","builders","money","hub"], settings:["runs","usage","self"],
+const SECTIONS = {private:["map","list","tree","queue","flight","ask","capture","pack"], teams:["spaces","builders","money","hub"], settings:["runs","usage","self"],
   search:["command"], explore:["explore"]};
 const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).flatMap(([k, vs]) => vs.map(v => [v, k])));
-function show(v){ if (!VIEWS.includes(v)) v = "map"; S.view=v; document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-current", b.dataset.v===v));
+function show(v){ if (!VIEWS.includes(v)) v = "map"; if (v === "spaces" && tsCanvasOk()) return teamsWorld(S.ts); S.view=v; document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-current", b.dataset.v===v));
   for (const x of VIEWS) $("#v-"+x).hidden = x!==v;
   navSection(SECTION_OF[v], v);
   if (v==="map" && cy) cy.resize(); if (v==="capture") sizePad(); refreshView(); store.set("view", v); }
@@ -2172,7 +2392,7 @@ $("#asof").oninput = e => { const evs=[...S.events].sort(byTsThenId); const v=+e
   S.asof = v>=evs.length ? null : (v===0 ? "0" : evs[v-1].ts); refresh(); };
 $("#theme").onclick = () => { const r=document.documentElement, dark=matchMedia("(prefers-color-scheme: dark)").matches;
   r.dataset.theme = (r.dataset.theme || (dark?"dark":"light"))==="dark" ? "light" : "dark"; renderMap(false); if (S.view==="tree") renderTree(); if (S.view==="capture") redraw(); };
-function refreshView(){ if (S.view==="map") renderMap(false); if (S.view==="list") renderList(); if (S.view==="ask") renderAsk(); if (S.view==="queue") renderQueue(); if (S.view==="tree") renderTree(); if (S.view==="pack") renderPack(); if (S.view==="money") renderMoney(); if (S.view==="hub") renderHub(); if (S.view==="runs") renderRuns(); if (S.view==="builders") renderBuilders(); if (S.view==="self") renderSelf(); if (S.view==="command") renderCommands(); if (S.view==="spaces") renderSpaces(); if (S.view==="usage") renderUsage(); }
+function refreshView(){ if (S.view==="map") renderMap(false); if (S.view==="list") renderList(); if (S.view==="ask") renderAsk(); if (S.view==="queue") renderQueue(); if (S.view==="flight") renderFlight(); if (S.view==="tree") renderTree(); if (S.view==="pack") renderPack(); if (S.view==="money") renderMoney(); if (S.view==="hub") renderHub(); if (S.view==="runs") renderRuns(); if (S.view==="builders") renderBuilders(); if (S.view==="self") renderSelf(); if (S.view==="command") renderCommands(); if (S.view==="spaces") renderSpaces(); if (S.view==="usage") renderUsage(); }
 function refresh(){
   if (S.bulk) return;   // a bulk action redraws once at the end
   CODES = stableCodes(); F = fold();
@@ -2231,7 +2451,7 @@ $("#goForm").onsubmit = e => { e.preventDefault(); const raw = $("#goAddr").valu
   if (openAddress(raw)) $("#goAddr").value = ""; };
 $("#goAddr").addEventListener("focus", () => { if (!$("#hdr").classList.contains("classic")) navSection("search"); });
 $("#goAddr").addEventListener("blur", () => setTimeout(() => { if (S.section === "search" && SECTION_OF[S.view] !== "search") navSection(SECTION_OF[S.view]); }, 200));
-addEventListener("hashchange", () => { const h = location.hash.slice(1); if (h && F.items.has(h)) select(h); });
+addEventListener("hashchange", () => { if (/^#\//.test(location.hash)) return worldFromHash(); const h = location.hash.slice(1); if (h && F.items.has(h)) select(h); });
 
 /* ---------------------------------------------------------------- money rules (D-078–D-084): same arithmetic as engine/crates/exchange-core */
 const SETTING_DEFAULTS = {"SET-cut-community":300,"SET-cut-small":500,"SET-cut-large":800,"SET-tier-threshold":5000000,
@@ -2493,7 +2713,7 @@ function supportLog(T, t){
       `<span class="${Date.now() < x.until ? "" : "mute"}">${Date.now() < x.until ? "open now" : "ended"}</span><br><span class="mute">Reason:</span> ${esc(x.reason)}</span></li>`).join("")
       : `<li><span class="n"></span><span class="mute">No support access so far.</span></li>`}</ul>`;
 }
-function renderOneSpace(T, t, me, can){
+function renderOneSpace(T, t, me, can, panel){
   const role = T.roleOf(me, t.id), owner = role === "owner", member = owner || role === "member", support = !role && T.supportOpen(me, t.id);
   const reading = member || !!support;
   const opt = (vals, cur) => vals.map(v => `<option value="${v}"${v === cur ? " selected" : ""}>${v}</option>`).join("");
@@ -2509,8 +2729,8 @@ function renderOneSpace(T, t, me, can){
   const lvl = n => { const m = T.shares.get(n); return m ? [...m].map(([to, l]) => `${to === t.id ? "this teamspace" : to}: ${l}`).join(", ") : ""; };
   const row = (it, i, extra) => `<li data-node="${esc(it.id)}"><span class="n">${i + 1}</span><span><b>${esc(it.title || it.id)}</b> <span class="mute mono">${esc(codeOf(it.id) || it.id)}</span>${extra || ""} <button data-tsgo="${esc(it.id)}">Open</button></span></li>`;
   const shareable = inTs.filter(n => owner || T.itemAuthor.get(n) === me);
-  return `<div class="row"><button id="tsBack">← All teamspaces</button></div>
-  <div class="card" data-teamspace="${esc(t.id)}">
+  return `${panel ? "" : `<div class="row"><button id="tsBack">← All teamspaces</button></div>`}
+  <div class="card" data-teamspace="${esc(t.id)}" ${panel ? 'data-nodach-part="map.world.teamspace"' : ""}>
     <h3 id="tsTitle" tabindex="-1">${esc(t.label)} <span class="mute mono" style="font-size:12px">${esc(t.id)} · ${role ? `you are ${esc(role)}` : `support access until ${esc(tsTime(support))}, read only`}</span></h3>
     ${support ? `<p class="mute" style="margin:0" id="tsSupportNote">You are reading this teamspace through a logged support access. Its owners see it in their Support access log. It closes by itself after 24 hours; you can't change anything here.</p>` : ""}
     <h4 style="margin:10px 0 4px">Members and roles</h4><ul class="log" id="tsMembers">${members}${invites}</ul>
@@ -2533,7 +2753,18 @@ function renderOneSpace(T, t, me, can){
       ${can && role ? `<button id="tsLeave">Leave teamspace</button>` : ""}<span class="mute" id="tsOneNote" role="status"></span></div>
   </div>`;
 }
-function openSpace(id){ S.ts = id; S.tsJump = true; renderSpaces(); }
+function openSpace(id){
+  // W1: a teamspace is a system on the Galaxy; this page only where the map can't draw
+  if (tsCanvasOk() && (TEAMS || foldTeams(S.events)).spaces.has(id)) return teamsWorld(id);
+  S.ts = id; S.tsJump = true; if (S.view !== "spaces") show("spaces"); else renderSpaces(); }
+/* W1: Teamspaces opens the Galaxy (or flies to one teamspace's system) with Teamspaces lit in the bar */
+function teamsWorld(sys){
+  S.ts = null; for (const k of ["#tsOne", "#tsInvites", "#v-spaces #tsOthers"]){ const el = $(k); if (el) el.innerHTML = ""; }
+  S.world = {sys:sys || null, planet:null, node:null}; S.worldOpen = null; S.sel = null; S.worldFly = true;
+  if (S.view !== "map") show("map");
+  navSection("teams", "spaces"); $("#subnav [data-sv=spaces]")?.setAttribute("aria-current", "true");
+  renderMap(true);
+}
 async function loadTsDir(force){
   // 114b a: the hub tells its owner which other teamspaces exist (id and name only) and any support access he has open
   if (!S.owner || !tsHere()) { S.tsDir = null; return; }
@@ -2547,15 +2778,15 @@ async function requestSupport(ts, reason){
   try { await window.__nodach?.resync?.(); } catch {}
   await loadTsDir(true); refresh(); openSpace(ts); return ts;
 }
-function renderOthers(T, me, can){
-  const el = $("#tsOthers"); if (!el) return;
+function renderOthers(T, me, can, el){
+  el = el || $("#tsOthers"); if (!el) return;
   if (!S.owner || !tsHere()){ el.innerHTML = ""; return; }
-  if (!S.tsDir){ el.innerHTML = ""; loadTsDir().then(() => { if (S.view === "spaces" && S.tsDir && !S.ts) renderOthers(TEAMS || foldTeams(S.events), myLogin(), tsHere() && writable()); }); return; }
+  if (!S.tsDir){ el.innerHTML = ""; loadTsDir().then(() => { if (S.tsDir) refreshView(); }); return; }
   const others = S.tsDir.others.filter(o => !T.roleOf(me, o.id));
   el.innerHTML = `<div class="card"><h3>Other teamspaces on this hub</h3>
-    <p class="mute" style="margin:0;font-size:12px">As the hub owner you see only their names. To read one, request support access: it is logged, shown to that teamspace's owners and closes by itself after 24 hours. It never lets you change anything there.</p>
+    <p class="mute" style="margin:0;font-size:12px">As the hub owner you see only their ids, not their names (117b a). To read one, request support access: it is logged, shown to that teamspace's owners and closes by itself after 24 hours. It never lets you change anything there.</p>
     <ul class="log" id="tsOtherList">${others.length ? others.map((o, i) => { const open = T.supportOpen(me, o.id) || (o.support_until && Date.parse(o.support_until));
-      return `<li data-other="${esc(o.id)}"><span class="n">${i + 1}</span><span><b>${esc(o.label || o.id)}</b> <span class="mute mono">${esc(o.id)}</span> ` +
+      return `<li data-other="${esc(o.id)}"><span class="n">${i + 1}</span><span>${open && o.label ? `<b>${esc(o.label)}</b> ` : ""}<b class="mono">${esc(o.id)}</b> ` +
         (open ? `<span class="mute">support access until ${esc(tsTime(open))}</span> <button data-tsopen="${esc(o.id)}">Open</button>`
           : `<button data-tssupport="${esc(o.id)}" ${can ? "" : "disabled"}>Request support access</button>
              <span class="row" data-tssupform="${esc(o.id)}" hidden style="margin-top:6px"><label for="tsSupWhy-${esc(o.id)}">Reason</label>
@@ -2567,7 +2798,7 @@ function renderOthers(T, me, can){
   el.querySelectorAll("[data-tssupport]").forEach(b => b.onclick = () => { const f = el.querySelector(`[data-tssupform="${CSS.escape(b.dataset.tssupport)}"]`); f.hidden = false; b.hidden = true; f.querySelector("input").focus(); });
   el.querySelectorAll("[data-tssupgo]").forEach(b => b.onclick = async () => {
     const ts = b.dataset.tssupgo, why = el.querySelector(`[data-tssupwhy="${CSS.escape(ts)}"]`).value.trim();
-    if (why.length < 3){ $("#tsOtherNote").textContent = "Say why you need support access: the teamspace's owners will read it."; return; }
+    if (why.length < 3){ el.querySelector("#tsOtherNote").textContent = "Say why you need support access: the teamspace's owners will read it."; return; }
     b.disabled = true; if (!await requestSupport(ts, why)) b.disabled = false; });
 }
 function renderSpaces(){
@@ -2587,15 +2818,16 @@ function renderSpaces(){
   if (!S.ts) renderOthers(T, me, can);
   $("#tsOne").innerHTML = S.ts ? renderOneSpace(T, T.spaces.get(S.ts), me, can) : "";
   if (S.ts && S.tsJump){ S.tsJump = false; const h = $("#tsTitle"); if (h){ $("#v-spaces").scrollIntoView?.({block:"start"}); window.scrollTo?.(0, 0); h.focus({preventScroll:true}); } }
-  const note = m => { const n = $("#tsOneNote"); if (n) n.textContent = m; };
-  const after = id => { if (id) refreshView(); return id; };
   $("#tsList").querySelectorAll("[data-tsopen]").forEach(b => b.onclick = () => openSpace(b.dataset.tsopen));
   const back = $("#tsBack"); if (back) back.onclick = () => { S.ts = null; renderSpaces(); window.scrollTo?.(0, 0); };
+  bindJoins(T);
+  if (S.ts) bindOneSpace(S.ts, T, me, () => { S.ts = null; refreshView(); });
+}
+/* The teamspace's controls, on its page or in the map's side panel (W1): the same buttons, the same writes. */
+function bindOneSpace(ts, T, me, onLeft){
+  const note = m => { const n = $("#tsOneNote"); if (n) n.textContent = m; };
+  const after = id => { if (id) refreshView(); return id; };
   document.querySelectorAll("[data-tsgo]").forEach(b => b.onclick = () => { show("map"); select(b.dataset.tsgo); });
-  document.querySelectorAll("[data-tsjoin]").forEach(b => b.onclick = async () => {
-    const ts = b.dataset.tsjoin; if (await write("member.join", ts, {teamspace:ts, profile:b.dataset.prof})){ toast(`You joined ${T.spaces.get(ts)?.label || ts}.`); refresh(); openSpace(ts); } });
-  if (!S.ts) return;
-  const ts = S.ts;
   document.querySelectorAll("[data-tsrole]").forEach(b => b.onclick = async () => {
     const pid = b.dataset.tsrole, r = document.querySelector(`[data-tsrolesel="${CSS.escape(pid)}"]`).value;
     if (after(await write("member.role", ts, {teamspace:ts, profile:pid, role:r}))) toast(`${pid} is now ${r}.`); });
@@ -2626,19 +2858,277 @@ function renderSpaces(){
   const lv = $("#tsLeave"); if (lv) lv.onclick = async () => {
     const mine = [...T.spaces.get(ts).members.keys()].find(p => T.acctOf(p) === me);
     if (T.roleOf(me, ts) === "owner") note("Export first if you want a copy: owners take everything members created with them.");
-    if (await write("member.remove", ts, {teamspace:ts, profile:mine})){ S.ts = null; toast("You left the teamspace."); refreshView(); } };
+    if (await write("member.remove", ts, {teamspace:ts, profile:mine})){ toast("You left the teamspace."); onLeft(); } };
 }
 function addMoneyNode(ts, label){
   return write("item.create", null, {id:"MR-" + Date.now().toString(36), type:"setting", title:`Money rules · ${label || ts}`, status:"open", teamspace:ts, meta:{money_rules:true},
     body:"This teamspace's own notes on money, kept as versions. Its ledger, invoices and fees are in the Money view (hub_core::money)."});
 }
-$("#tsCreate").onclick = async () => {
-  const label = $("#tsLabel").value.trim(); if (!label){ $("#tsNote").textContent = "Give the teamspace a name."; return; }
+function bindJoins(T){ document.querySelectorAll("[data-tsjoin]").forEach(b => b.onclick = () => joinSpace(b.dataset.tsjoin, b.dataset.prof, T)); }
+async function joinSpace(ts, prof, T){
+  if (!await write("member.join", ts, {teamspace:ts, profile:prof})) return null;
+  toast(`You joined ${T.spaces.get(ts)?.label || ts}.`);
+  try { await window.__nodach?.resync?.(); } catch {}   // U1: nodes made before you joined sit before the read cursor; read them now, not after a reload
+  refresh(); openSpace(ts); return ts;
+}
+async function createSpace(input, noteEl){
+  const label = input.value.trim(); if (!label){ noteEl.textContent = "Give the teamspace a name."; return null; }
   const id = "TS-" + Date.now().toString(36);
-  if (!await write("teamspace.create", id, {id, label})) return;
+  if (!await write("teamspace.create", id, {id, label})) return null;
   await addMoneyNode(id, label);
-  $("#tsLabel").value = ""; $("#tsNote").textContent = `Created ${label}. You are its owner.`; toast(`Teamspace ${label} created.`); refresh(); openSpace(id);
-};
+  input.value = ""; noteEl.textContent = `Created ${label}. You are its owner.`; toast(`Teamspace ${label} created.`); refresh(); openSpace(id);   // W1: a new system; you fly to it
+  return id;
+}
+$("#tsCreate").onclick = () => createSpace($("#tsLabel"), $("#tsNote"));
+
+/* W1b (205c c): teamspace controls are nodes on the map, with no side panel. Adding something is a dashed action
+   node beside what it acts on: + New teamspace, an invitation (Join), a teamspace you reach only through support
+   access, + Invite, + Add node, + Share, + Money rules. Changing something opens the node itself: the star (Export,
+   Leave, support log) or a person on Members (their role). Enter opens the focused node, Esc closes it, and what you
+   type survives a redraw. The teamspace page (#v-spaces) stays only where the map can't draw. */
+S.worldOpen = null; S.worldOpenKey = 0; S.ctlTyped = {}; S.ctlNote = {};
+const STEP_KINDS = [["fetch", "Fetch from a source"], ["filter", "Filter"], ["calc", "Calculate"], ["ai", "Ask AI"], ["post", "Post to a node"]];
+const STEP_ICON_W = {fetch:"⇣", filter:"⧩", calc:"Σ", ai:"✦", post:"⇢"};
+function worldCloseCard(){ const id = S.sel; restoreInsp(); S.sel = null; if (S.world) S.world.node = null; renderMap(false); renderInspector();
+  setTimeout(() => document.querySelector(`.react-flow__node[data-id="${CSS.escape(id || "")}"]`)?.focus(), 150); }
+function worldOpen(id){
+  S.worldOpen = id; S.worldOpenKey++;
+  const w = S.world; if (w && w.planet === "members") w.node = id && id.startsWith("prof:") ? id : null;
+  if (w && w.planet === "roles") w.node = id && id.startsWith("role:") ? id : null;
+  renderMap(false);
+  if (id) setTimeout(() => document.querySelector(`[data-ctl="${CSS.escape(id)}"] .nd-ctl-body`)
+    ?.querySelector("input:not([disabled]),select:not([disabled]),button:not([disabled])")?.focus({preventScroll:true}), 150);
+}
+const ctlTyped = (id, dflt) => S.ctlTyped[id] ?? dflt ?? "";
+const ctlIn = (id, ph, o = {}) => `<input id="${esc(id)}" aria-label="${esc(o.label || ph)}" placeholder="${esc(ph)}" maxlength="${o.max || 200}" value="${esc(ctlTyped(id, o.val))}"${o.dis ? " disabled" : ""}${o.mono ? ' class="mono"' : ""}>`;
+const ctlSel = (id, vals, dflt, label) => `<select id="${esc(id)}" aria-label="${esc(label)}">${vals.map(v => { const [k, l] = Array.isArray(v) ? v : [v, v];
+  return `<option value="${esc(k)}"${k === ctlTyped(id, dflt) ? " selected" : ""}>${esc(l)}</option>`; }).join("")}</select>`;
+const ctlNoteHtml = id => `<span class="mute" role="status" data-note>${esc(S.ctlNote[id] || "")}</span>`;
+function worldGalaxyControls(ctl, x0){
+  const T = TEAMS || foldTeams(S.events), me = myLogin(), here = tsHere(), can = here && writable();
+  ctl("ctl:new", x0, 24, "idea", "+ NEW TEAMSPACE", "A new system, shared with the people you invite", {action:true, body:() =>
+    `<p class="mute">A new system on this map, shared only with the people you invite. You are its owner.</p>
+     <div class="row">${ctlIn("wcLabel", "Name, e.g. Insydr pilot", {max:80, dis:!can, label:"Teamspace name"})}<button class="primary" data-act="create" ${can ? "" : "disabled"}>Create</button></div>
+     ${here ? "" : `<p class="mute">Teamspaces are shared through the hub: open Studio at staging.nodach.com/studio to create or join one.</p>`}${ctlNoteHtml("ctl:new")}`});
+  const invites = [...T.spaces.values()].map(t => ({t, inv:T.invitedAs(me, t.id)})).filter(x => x.inv && !T.roleOf(me, x.t.id));
+  invites.forEach(({t, inv}, i) => { const id = "ctl:inv:" + t.id;
+    ctl(id, x0, 124 + i * 100, "question", "INVITATION · as " + inv.role, t.label, {action:true, body:() =>
+      `<p><b>${esc(t.label)}</b> invites you as <b>${esc(inv.role)}</b> (${esc(inv.profile)}). Joining adds its system to your Galaxy.</p>
+       <div class="row"><button class="primary" data-act="join" data-ts="${esc(t.id)}" data-prof="${esc(inv.profile)}" ${can ? "" : "disabled"}>Join</button></div>${ctlNoteHtml(id)}`}); });
+  // 114b a, 117b a: the hub owner sees the other teamspaces on this hub by id only; support access opens one, read only, logged, for 24 hours
+  if (!S.owner || !here) return;
+  if (!S.tsDir) loadTsDir().then(() => { if (S.tsDir && S.view === "map" && S.world) renderMap(false); });
+  (S.tsDir?.others || []).filter(o => !T.roleOf(me, o.id) && !T.supportOpen(me, o.id)).forEach((o, i) => { const id = "ctl:other:" + o.id;
+    ctl(id, x0 + 260, 24 + i * 100, "setting", "SYSTEM · " + o.id, "Not yours · support access only", {action:true, dim:true, body:() =>
+      `<p class="mute">As the hub owner you see only its id (117b a). Support access is logged, shown to its owners, read only, and closes by itself after 24 hours.</p>
+       ${ctlIn("wcWhy-" + o.id, "Why, e.g. Nassar asked for help with an import", {max:500, label:"Reason for support access"})}
+       <div class="row"><button class="primary" data-act="support" data-ts="${esc(o.id)}" ${can ? "" : "disabled"}>Open with support access</button></div>${ctlNoteHtml(id)}`}); });
+}
+function worldSystemControls(ctl, s, x, y, only, pl){
+  const T = TEAMS || foldTeams(S.events), me = myLogin(), can = tsHere() && writable(), t = s.t;
+  const role = T.roleOf(me, t.id), owner = role === "owner", member = owner || role === "member", want = k => !only || only.includes(k);
+  const inTs = [...T.itemSpace].filter(([, sp]) => sp === t.id).map(([n]) => n).filter(n => F.items.has(n));
+  const money = inTs.some(n => F.items.get(n).meta?.money_rules), shareable = inTs.filter(n => owner || T.itemAuthor.get(n) === me);
+  const acts = [];
+  if (want("invite") && owner && can) acts.push(["ctl:invite", "story", "+ INVITE", "Someone to " + t.label, () =>
+    `<div class="row">${ctlIn("wcInvProf", "P-their-login", {max:80, mono:true, label:"Profile to invite"})}${ctlSel("wcInvRole", ["member","guest","owner"], "member", "Role")}</div>
+     <div class="row"><button class="primary" data-act="invite">Invite</button></div>
+     <p class="mute">Everyone has a Personal profile named P- and their GitHub login (P-nassar). They see the invitation on their Galaxy and click Join. Someone new signs in first through Invite on the Hub page.</p>${ctlNoteHtml("ctl:invite")}`]);
+  // W1c (208b c): + Node of any type, + Step (a planned automation step), each optionally linked to a node already here
+  const linkOpts = [["", "— no link —"], ...inTs.filter(n => !F.items.get(n).meta?.money_rules).map(n => [n, (F.items.get(n).title || n).slice(0, 60)])];
+  const plType = pl && pl.key.startsWith("t:") ? pl.key.slice(2) : "idea";
+  if (want("node") && member && can) acts.push(["ctl:node", plType, "+ NODE", "A new node in " + t.label, () =>
+    `${ctlIn("wcNodeTitle", "Title, e.g. Order: lighting from supplier", {label:"New node title"})}
+     <div class="row">${ctlSel("wcNodeType", Object.entries(TYPES).map(([k, v]) => [k, v]), plType, "Type")}${ctlSel("wcNodeLink", linkOpts, "", "Link to")}</div>
+     <div class="row"><button class="primary" data-act="addnode">Add</button></div>
+     <p class="mute">Linked to a node, it sits under it (part of). Drag between dots on a planet to link more.</p>${ctlNoteHtml("ctl:node")}`]);
+  if (want("step") && member && can) acts.push(["ctl:step", "change", "+ STEP", "A planned automation step", () =>
+    `${ctlSel("wcStepKind", STEP_KINDS.map(([k, l]) => [k, l]), "fetch", "Kind of step")}
+     ${ctlIn("wcStepWhat", "What should it do? e.g. pull new supplier quotes from email", {label:"What the step does"})}
+     ${ctlSel("wcStepLink", linkOpts, "", "Link to")}
+     <div class="row"><button class="primary" data-act="addstep">Add step</button></div>
+     <p class="mute">A planned step sits on the Automation planet. It doesn't run yet; Nowed turns it into a running flow once the source it needs is connected.</p>${ctlNoteHtml("ctl:step")}`]);
+  if (want("share") && can && role && shareable.length) acts.push(["ctl:share", "asset", "+ SHARE", "A node with someone, or everyone here", () =>
+    `${ctlSel("wcShareNode", shareable.map(n => [n, F.items.get(n)?.title || n]), shareable[0], "Node to share")}
+     ${ctlIn("wcShareTo", "P-their-login (blank: everyone here)", {max:80, mono:true, label:"Share with"})}
+     <div class="row">${ctlSel("wcShareLevel", [...LEVEL_OPTS, "none"], "viewer", "Level")}<button class="primary" data-act="share">Share</button></div>${ctlNoteHtml("ctl:share")}`]);
+  if (want("money") && owner && can && !money) acts.push(["ctl:money", "setting", "+ MONEY RULES", "This teamspace's money rules node", () =>
+    `<p class="mute">A placeholder node where this teamspace's own money rules live, as versions. No payments are taken yet.</p>
+     <div class="row"><button class="primary" data-act="money">Add the Money rules node</button></div>${ctlNoteHtml("ctl:money")}`]);
+  acts.forEach(([id, type, label, title, body], i) => ctl(id, x, y + i * 100, type, label, title, {action:true, body}));
+}
+function starBody(s){
+  const T = TEAMS || foldTeams(S.events), me = myLogin(), t = s.t, role = T.roleOf(me, t.id), owner = role === "owner", can = tsHere() && writable();
+  const support = !role && T.supportOpen(me, t.id);
+  return `<p>${role ? `You are <b>${esc(role)}</b> here.` : `Support access until ${esc(tsTime(support))}, read only.`} ${t.members.size} member${t.members.size === 1 ? "" : "s"}${t.invites.size ? `, ${t.invites.size} invited` : ""}.</p>
+    ${support ? `<p class="mute" id="tsSupportNote">You are reading this teamspace through a logged support access. Its owners see it in their Support access log. It closes by itself after 24 hours; you can't change anything here.</p>` : ""}
+    <div class="row">${owner ? `<button class="primary" data-act="export" title="Everything members created here, with full history; files as references; nodes shared in as links">Export teamspace</button>` : ""}
+      ${can && role ? `<button data-act="leave">Leave teamspace</button>` : ""}</div>
+    ${owner ? supportLog(T, t) : ""}${ctlNoteHtml("sys:" + t.id)}`;
+}
+function profileBody(s, pid){
+  const T = TEAMS || foldTeams(S.events), me = myLogin(), t = s.t, can = tsHere() && writable();
+  const r = t.members.get(pid), inv = t.invites.get(pid), mine = T.acctOf(pid) === me, owner = T.roleOf(me, t.id) === "owner";
+  const made = [...T.itemSpace].filter(([n, sp]) => sp === t.id && T.itemAuthor.get(n) === T.acctOf(pid) && F.items.has(n)).length;
+  const extra = [...t.roles.values()].filter(x => !BUILT_IN_ROLES.includes(x.id) && x.holders.has(pid) && (!x.hidden || T.switches(me, t.id).has("manage_roles"))).map(x => x.name);
+  return `<p>Role in ${esc(t.label)}: <b id="wpRoleNow">${r ? esc(r) : `invited as ${esc(inv || "")}, not joined yet`}</b>${mine ? " (you)" : ""} · created ${made} node${made === 1 ? "" : "s"} you can read here.</p>
+    ${extra.length ? `<p id="wpRolesHeld">Also holds: ${extra.map(esc).join(", ")} (Roles planet).</p>` : ""}
+    ${owner && can ? (r ? `<div class="row">${ctlSel("wcRole", ROLE_OPTS, r, "Role")}<button class="primary" data-act="role" data-pid="${esc(pid)}">Change role</button></div>` : "") +
+        (!mine || !r ? `<div class="row"><button data-act="remove" data-pid="${esc(pid)}">${r ? "Remove from teamspace" : "Cancel invite"}</button></div>` : "")
+      : `<p class="mute">Only owners change roles.</p>`}${ctlNoteHtml("prof:" + pid)}`;
+}
+/* BQ-access-model step 2 (D-access-model): the Roles planet. A role is a node; open, it shows its place in the order,
+   its switches (ticked), who holds it and its overrides. Whoever has Manage roles changes roles ranked below their own
+   highest, and only with switches they hold themselves; everyone else reads. The hub judges every change the same way. */
+function roleHolders(t, r){
+  if (r.id === "everyone") return null;
+  if (BUILT_IN_ROLES.includes(r.id)) return [...t.members].filter(([, x]) => x === r.id).map(([p]) => p);
+  return [...r.holders].filter(p => t.members.has(p));
+}
+function roleNote(t, r){
+  const h = roleHolders(t, r), n = r.switches.size;
+  return `${n} switch${n === 1 ? "" : "es"} · ${h ? `${h.length} holder${h.length === 1 ? "" : "s"}` : "every signed-in account"}`;
+}
+const roleSlug = (t, name) => { const base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "role";
+  let id = base, i = 2; while (t.roles.has(id)) id = base + "-" + i++; return id; };
+const swBox = (id, sw, on, dis) => `<label class="sw" style="display:block;font-size:13px"><input type="checkbox" id="${esc(id)}" data-sw="${esc(sw)}"${ctlTyped(id, on ? "1" : "0") === "1" ? " checked" : ""}${dis ? " disabled" : ""}> ${esc(SWITCH_LABEL[sw])}${SWITCH_LATER.has(sw) ? ' <span class="mute">· not used yet</span>' : ""}</label>`;
+const ovText = o => [o.allow.size ? "allows " + [...o.allow].map(x => SWITCH_LABEL[x]).join(", ") : "", o.deny.size ? "denies " + [...o.deny].map(x => SWITCH_LABEL[x]).join(", ") : ""].filter(Boolean).join("; ");
+function ovTarget(target){ const [k, v] = [target.split(":")[0], target.slice(target.indexOf(":") + 1)];
+  return k === "planet" ? `planet ${PLURAL[v] || (TYPES[v] ? TYPES[v] + "s" : v)}` : `node ${F.items.get(v)?.title || v}`; }
+function roleBody(s, rid){
+  const T = TEAMS || foldTeams(S.events), me = myLogin(), t = s.t, r = t.roles.get(rid), can = tsHere() && writable();
+  if (!r) return `<p class="mute">This role isn't here any more.</p>`;
+  const mine = T.switches(me, t.id), rank = T.highest(me, t.id), isOwner = T.roleOf(me, t.id) === "owner";
+  const edit = can && mine.has("manage_roles") && rid !== "owner" && r.position < rank, k = "wcR-" + rid + "-";
+  const holders = roleHolders(t, r), custom = !BUILT_IN_ROLES.includes(rid);
+  const who = holders == null ? "Everyone: every account signed in to Nodach holds it." : holders.length ? `Held by ${holders.map(esc).join(", ")}.` : "Nobody holds it yet.";
+  const how = rid === "owner" ? "Every switch. It can't be changed; make someone an owner on the Members planet."
+    : rid === "member" || rid === "guest" ? "Comes with membership: change who holds it on the Members planet."
+    : rid === "everyone" ? "The base everyone starts from (no switches unless you add some)." : "";
+  const ovs = [...t.overrides.values()].filter(o => o.role === rid);
+  const people = [...t.members.keys()].filter(p => !r.holders.has(p) && t.members.get(p) !== "owner" && (isOwner || T.acctOf(p) === me || T.rankOfProfile(p, t.id) < rank));
+  return `<p>${esc(r.name)} · place <b>${r.position}</b> in the order${r.hidden ? " · hidden: only people who manage roles see it" : ""}. ${who}${how ? " " + esc(how) : ""}</p>
+    <fieldset style="border:0;padding:0;margin:4px 0" aria-label="Switches of ${esc(r.name)}"><legend class="mute" style="font-size:12px">Switches</legend>
+      ${SWITCHES.map(sw => swBox(k + sw, sw, r.switches.has(sw), !edit || !mine.has(sw))).join("")}</fieldset>
+    ${edit ? `<div class="row">${ctlIn(k + "name", "Name", {max:60, label:"Role name", val:r.name})}${custom ? ctlIn(k + "pos", "Place 1-" + (rank - 1), {max:3, label:"Place in the order", val:String(r.position)}) : ""}</div>
+      <label style="font-size:13px"><input type="checkbox" id="${esc(k + "hidden")}"${ctlTyped(k + "hidden", r.hidden ? "1" : "0") === "1" ? " checked" : ""}> Hidden: only people who manage roles see this role and who holds it</label>
+      <div class="row"><button class="primary" data-act="rolesave" data-role="${esc(rid)}">Save role</button></div>`
+      : `<p class="mute">${rid === "owner" ? "" : mine.has("manage_roles") ? "This role is ranked at or above your own highest, so you can't change it." : "Only people with Manage roles change roles."}</p>`}
+    ${edit && custom ? `<h4 style="margin:8px 0 2px;font-size:13px">Who holds it</h4>
+      ${holders.map(p => `<div class="row"><span class="mono">${esc(p)}</span><button data-act="roletake" data-role="${esc(rid)}" data-pid="${esc(p)}">Take away</button></div>`).join("")}
+      ${people.length ? `<div class="row">${ctlSel(k + "give", people, people[0], "Member to give this role")}<button data-act="rolegive" data-role="${esc(rid)}">Give role</button></div>` : ""}` : ""}
+    ${ovs.length ? `<h4 style="margin:8px 0 2px;font-size:13px">Overrides</h4>${ovs.map(o => `<div class="row" data-ov="${esc(o.target)}"><span>On ${esc(ovTarget(o.target))}: ${esc(ovText(o))}</span>${edit ? `<button data-act="ovclear" data-role="${esc(rid)}" data-target="${esc(o.target)}">Remove</button>` : ""}</div>`).join("")}` : ""}
+    ${ctlNoteHtml("role:" + rid)}`;
+}
+function worldRoleControls(ctl, s, x, y){
+  const T = TEAMS || foldTeams(S.events), me = myLogin(), t = s.t, can = tsHere() && writable();
+  const mine = T.switches(me, t.id), rank = T.highest(me, t.id);
+  if (!can || !mine.has("manage_roles")) return;
+  const below = [...t.roles.values()].filter(r => r.id !== "owner" && r.position < rank).sort((a, b) => b.position - a.position);
+  ctl("ctl:role", x, y, "setting", "+ ROLE", "A named set of switches", {action:true, body:() =>
+    `<div class="row">${ctlIn("wcRoleName", "Name, e.g. Steward", {max:60, label:"Role name"})}${ctlIn("wcRolePos", "Place 1-" + (rank - 1), {max:3, label:"Place in the order"})}</div>
+     <fieldset style="border:0;padding:0;margin:4px 0" aria-label="Switches of the new role"><legend class="mute" style="font-size:12px">Switches (you can give only ones you hold)</legend>
+       ${SWITCHES.map(sw => swBox("wcRoleSw-" + sw, sw, false, !mine.has(sw))).join("")}</fieldset>
+     <label style="font-size:13px"><input type="checkbox" id="wcRoleHidden"${ctlTyped("wcRoleHidden", "0") === "1" ? " checked" : ""}> Hidden</label>
+     <div class="row"><button class="primary" data-act="rolecreate">Create role</button></div>
+     <p class="mute">Higher places outrank lower ones: you manage only roles and people below your own highest (${rank}).</p>${ctlNoteHtml("ctl:role")}`});
+  const nodes = [...T.itemSpace].filter(([, sp]) => sp === t.id).map(([n]) => n).filter(n => F.items.has(n));
+  const targets = [...Object.keys(TYPES).map(k => ["planet:" + k, "Planet · " + (PLURAL[k] || TYPES[k] + "s")]), ...nodes.map(n => ["node:" + n, "Node · " + (F.items.get(n).title || n).slice(0, 50)])];
+  ctl("ctl:override", x, y + 100, "setting", "+ OVERRIDE", "Allow or deny a switch for a role on one planet or node", {action:true, body:() =>
+    `${ctlSel("wcOvRole", below.map(r => [r.id, r.name]), "everyone", "Role")}
+     ${ctlSel("wcOvTarget", targets, targets[0]?.[0], "Planet or node")}
+     <div class="row">${ctlSel("wcOvEffect", [["allow", "Allow"], ["deny", "Deny"], ["clear", "Back to the role's own"]], "allow", "Allow or deny")}${ctlSel("wcOvSwitch", SWITCHES.filter(sw => mine.has(sw)).map(sw => [sw, SWITCH_LABEL[sw]]), "read", "Switch")}</div>
+     <div class="row"><button class="primary" data-act="override">Set override</button></div>
+     <p class="mute">e.g. Everyone · Planet Questions · Allow · Add and change nodes: anyone signed in can post there and read nothing else.</p>${ctlNoteHtml("ctl:override")}`});
+}
+async function worldAct(act, card, b){
+  const id = card.dataset.ctl, ts = b.dataset.ts || S.world?.sys, T = TEAMS || foldTeams(S.events), me = myLogin();
+  const val = k => (card.querySelector("#" + CSS.escape(k))?.value || "").trim();
+  const note = m => { S.ctlNote[id] = m; const n = card.querySelector("[data-note]"); if (n) n.textContent = m; return null; };
+  const done = (keys, msg) => { for (const k of keys) delete S.ctlTyped[k]; delete S.ctlNote[id]; toast(msg); S.worldOpen = null; refresh(); };
+  const PROF = /^[A-Za-z0-9_.:-]{1,80}$/;
+  b.disabled = true;
+  try {
+    if (act === "create"){ if (!val("wcLabel")) return note("Give the teamspace a name.");
+      if (await createSpace(card.querySelector("#wcLabel"), card.querySelector("[data-note]"))){ delete S.ctlTyped.wcLabel; delete S.ctlNote[id]; } return; }
+    if (act === "join") return joinSpace(b.dataset.ts, b.dataset.prof, T);
+    if (act === "support"){ const why = val("wcWhy-" + ts);
+      if (why.length < 3) return note("Say why you need support access: the teamspace's owners will read it.");
+      if (await requestSupport(ts, why)) delete S.ctlTyped["wcWhy-" + ts]; return; }
+    if (act === "invite"){ const pid = val("wcInvProf"), r = val("wcInvRole") || "member";
+      if (!PROF.test(pid)) return note("Name the profile to invite, e.g. P-nassar.");
+      if (await write("member.invite", ts, {teamspace:ts, profile:pid, role:r})) done(["wcInvProf", "wcInvRole"], `${pid} invited as ${r}.`); return; }
+    if (act === "addnode"){ const title = val("wcNodeTitle"), type = val("wcNodeType") || "idea", to = val("wcNodeLink"); if (!title) return note("Give the node a title.");
+      const nid = "TN-" + Date.now().toString(36);
+      if (await write("item.create", null, {id:nid, type, title, body:"", status:"open", teamspace:ts, ...(to ? {refs:[to]} : {})})){
+        if (to) await write("link", nid, {refs:[to], rel:"part_of"});
+        done(["wcNodeTitle", "wcNodeType", "wcNodeLink"], `Added ${title}${to ? " under " + (F.items.get(to)?.title || to) : ""}.`); } return; }
+    if (act === "addstep"){ const kind = val("wcStepKind") || "fetch", what = val("wcStepWhat"), to = val("wcStepLink"); if (!what) return note("Say what the step should do.");
+      const k = STEP_KINDS.find(x => x[0] === kind) || STEP_KINDS[0], nid = "TN-" + Date.now().toString(36);
+      if (await write("item.create", null, {id:nid, type:"change", title:`${STEP_ICON_W[kind] || "•"} ${k[1]}: ${what}`.slice(0, 200), status:"open", teamspace:ts,
+          meta:{step:kind, planned:true}, ...(to ? {refs:[to]} : {}),
+          body:`Planned automation step (${k[1].toLowerCase()}). It doesn't run yet: it marks where a running step goes. To run, it needs its source connected (a key saved for that service), then it becomes a flow step.`})){
+        if (to) await write("link", nid, {refs:[to], rel:"part_of"});
+        done(["wcStepKind", "wcStepWhat", "wcStepLink"], "Step planned on the Automation planet."); } return; }
+    if (act === "share"){ const node = val("wcShareNode"), to = val("wcShareTo"), level = val("wcShareLevel") || "viewer";
+      if (to && !PROF.test(to)) return note("Share with a profile id like P-nassar, or leave it blank for everyone here.");
+      if (await write("node.share", node, to ? {node, profile:to, level} : {node, teamspace:ts, level})) done(["wcShareNode", "wcShareTo", "wcShareLevel"], level === "none" ? "Unshared." : `Shared as ${level}.`); return; }
+    if (act === "money"){ if (await addMoneyNode(ts, T.spaces.get(ts)?.label)) done([], "Money rules node added."); return; }
+    if (act === "export") return downloadTeamspace(ts);
+    if (act === "leave"){ const mine = [...T.spaces.get(ts).members.keys()].find(p => T.acctOf(p) === me);
+      if (T.roleOf(me, ts) === "owner") note("Export first if you want a copy: owners take everything members created with them.");
+      if (await write("member.remove", ts, {teamspace:ts, profile:mine})){ toast("You left the teamspace."); refresh(); worldGo(null); } return; }
+    if (act === "role"){ const pid = b.dataset.pid, r = val("wcRole");
+      if (await write("member.role", ts, {teamspace:ts, profile:pid, role:r})){ delete S.ctlTyped.wcRole; toast(`${pid} is now ${r}.`); refresh(); } return; }
+    if (act === "rolecreate"){ const t = T.spaces.get(ts), name = val("wcRoleName"), pos = val("wcRolePos");
+      if (!name) return note("Give the role a name.");
+      const sw = SWITCHES.filter(x => card.querySelector("#" + CSS.escape("wcRoleSw-" + x))?.checked), role = roleSlug(t, name);
+      const body = {teamspace:ts, role, name, switches:sw, hidden:!!card.querySelector("#wcRoleHidden")?.checked};
+      if (pos){ if (!/^\d{1,3}$/.test(pos)) return note("The place is a number, 1 to 999."); body.position = +pos; }
+      if (await write("role.create", ts, body)) done(["wcRoleName", "wcRolePos", "wcRoleHidden", ...SWITCHES.map(x => "wcRoleSw-" + x)], `Role ${name} created.`); return; }
+    if (act === "rolesave"){ const rid = b.dataset.role, r = T.spaces.get(ts)?.roles.get(rid), k = "wcR-" + rid + "-"; if (!r) return;
+      const sw = SWITCHES.filter(x => card.querySelector("#" + CSS.escape(k + x))?.checked), name = val(k + "name"), pos = val(k + "pos");
+      const hidden = !!card.querySelector("#" + CSS.escape(k + "hidden"))?.checked, body = {teamspace:ts, role:rid};
+      if (SWITCHES.some(x => sw.includes(x) !== r.switches.has(x))) body.switches = sw;
+      if (name && name !== r.name) body.name = name;
+      if (pos){ if (!/^\d{1,3}$/.test(pos)) return note("The place is a number, 1 to 999."); if (+pos !== r.position) body.position = +pos; }
+      if (hidden !== r.hidden) body.hidden = hidden;
+      if (Object.keys(body).length === 2) return note("Nothing changed.");
+      if (await write("role.edit", ts, body)) done([k + "name", k + "pos", k + "hidden", ...SWITCHES.map(x => k + x)], `${r.name} saved.`); return; }
+    if (act === "rolegive" || act === "roletake"){ const rid = b.dataset.role, pid = act === "rolegive" ? val("wcR-" + rid + "-give") : b.dataset.pid;
+      if (!pid) return note("Pick a member.");
+      if (await write("role.assign", ts, {teamspace:ts, role:rid, profile:pid, on:act === "rolegive"})){
+        delete S.ctlTyped["wcR-" + rid + "-give"]; delete S.ctlNote[id]; toast(act === "rolegive" ? `${pid} now holds ${rid}.` : `${rid} taken from ${pid}.`); refresh(); } return; }
+    if (act === "override" || act === "ovclear"){ const t = T.spaces.get(ts);
+      const rid = act === "ovclear" ? b.dataset.role : val("wcOvRole"), target = act === "ovclear" ? b.dataset.target : val("wcOvTarget");
+      const cur = t?.overrides.get(target + "\n" + rid), allow = new Set(cur?.allow || []), deny = new Set(cur?.deny || []);
+      if (act === "override"){ const sw = val("wcOvSwitch"), eff = val("wcOvEffect") || "allow"; if (!rid || !target || !sw) return note("Pick a role, a place and a switch.");
+        allow.delete(sw); deny.delete(sw); if (eff === "allow") allow.add(sw); if (eff === "deny") deny.add(sw); }
+      else { allow.clear(); deny.clear(); }
+      if (await write("override.set", ts, {teamspace:ts, target, role:rid, allow:[...allow], deny:[...deny]})){
+        if (act === "override") done(["wcOvRole", "wcOvTarget", "wcOvEffect", "wcOvSwitch"], `Override set on ${ovTarget(target)}.`);
+        else { toast("Override removed."); refresh(); } } return; }
+    if (act === "remove"){ const pid = b.dataset.pid;
+      if (await write("member.remove", ts, {teamspace:ts, profile:pid})){ toast(`${pid} removed. Their history stays.`); refresh(); worldOpen(null); } return; }
+  } finally { if (b.isConnected) b.disabled = false; }
+}
+(() => {
+  const cv = $("#canvas"), keep = e => { if (e.target.closest?.(".nd-ctl-body") && e.target.id) S.ctlTyped[e.target.id] = e.target.type === "checkbox" ? (e.target.checked ? "1" : "0") : e.target.value; };
+  cv.addEventListener("click", e => { const b = e.target.closest?.("[data-act]"), card = b?.closest("[data-ctl]"); if (card && S.world) worldAct(b.dataset.act, card, b); });
+  cv.addEventListener("input", keep); cv.addEventListener("change", keep);
+  // Esc closes the open node from anywhere on the page (an action can redraw the card the focus was in)
+  document.addEventListener("keydown", e => { if (e.key !== "Escape" || !S.world || S.view !== "map") return;
+    if (!S.worldOpen){ if (S.sel && S.worldShown?.has(S.sel)){ e.preventDefault(); worldCloseCard(); } return; }
+    const id = S.worldOpen; e.preventDefault(); worldOpen(null);
+    setTimeout(() => document.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"]`)?.focus(), 150); });
+  cv.addEventListener("keydown", e => {
+    if (!S.world) return;
+    const node = e.target.closest?.(".react-flow__node");
+    if (e.key === "Enter" && node && e.target === node){ e.preventDefault(); worldSelect(node.dataset.id); return; }
+    if (e.key === "Enter" && e.target.matches?.(".nd-ctl-body input")){ e.preventDefault(); e.target.closest(".nd-ctl-body").querySelector("button.primary")?.click(); }
+  });
+})();
+
 
 /* Export on leaving: everything members created in the teamspace, with full history (every event, retracted ones
    included), files as references (never their bytes), and nodes shared in by others as links only. Codes and
@@ -2677,6 +3167,225 @@ async function downloadTeamspace(id){
   return data;
 }
 
+/* ---------------------------------------------------------------- teamspaces on the map (W1, PLAN-world-ui)
+   Each teamspace is a system on the Galaxy. Its controls (members and roles, invite, money rules, nodes, sharing,
+   export, leave, support log) live in the side panel when you stand at its system; a profile on its Members planet
+   shows that person's role there. The Galaxy's panel holds New teamspace, your invitations and, for the hub owner, the
+   other teamspaces on this hub. The teamspace page (#v-spaces) is only the fallback where the map can't load.
+   (The separate teamspace map of B-teamspace-graph, #79, is gone: 154c b, each old view goes when its map version lands.) */
+const tsCanvasOk = () => !!window.NodachCanvas && !S.classicMap;
+function tsItemData(it){ const c = codeOf(it.id); return {label:(c && c !== it.id ? c + " · " : "") + it.id, title:(it.title || "").slice(0, 90), type:typeKey(it.type)}; }
+/* ---------------------------------------------------------------- one map you travel (BQ-slice-home-insydr U2, CON-world-model 176c a)
+   Galaxy > system > planet > node, drawn from what this page may read (the hub filters per person, U1; F and TEAMS
+   here). Systems: Home (every node you can read outside teamspaces) and each teamspace you are in or have support
+   access to. Planets: a teamspace's Members and Money (where the invoice-to-fee base lands, U3), then one planet per
+   node type, then nodes shared in. Clicking a system flies in; clicking a planet lands on its nodes; a node opens in
+   the detail panel. Nothing here writes. The as-of slider works as everywhere: F is folded as of that point and
+   systems created later aren't drawn yet. */
+S.world = null;   // {sys: system id or null (galaxy), planet: planet key or null, node: canvas id or null}
+const WORLD_ORDER = ["decision","question","finding","lead","story","term","asset","idea","setting","change"];
+function worldModel(){
+  const T = TEAMS || foldTeams(S.events), me = myLogin(), spaces = new Set(T.spaces.keys()), out = [];
+  const home = [...F.items.values()].filter(i => !T.itemSpace.has(i.id) && !spaces.has(i.id));
+  if (home.length) out.push({id:"home", label:"Home", kind:"home", items:home, shared:[]});
+  for (const t of T.spaces.values()){
+    if (S.asof && t.created > S.asof) continue;
+    const role = T.roleOf(me, t.id), support = !role && T.supportOpen(me, t.id);
+    if (!role && !support) continue;
+    const items = [...F.items.values()].filter(i => T.itemSpace.get(i.id) === t.id);
+    const shared = [...T.shares].filter(([n, m]) => m.has(t.id) && T.itemSpace.get(n) !== t.id && F.items.has(n)).map(([n]) => F.items.get(n));
+    out.push({id:t.id, label:t.label, kind:"teamspace", role:role || "support access", t, items, shared});
+  }
+  return out;
+}
+function worldPlanets(s){
+  const pl = [];
+  if (s.kind === "teamspace"){
+    pl.push({key:"members", label:"Members", type:"story", profiles:[...s.t.members].map(([p, r]) => ({pid:p, role:r})).concat([...s.t.invites].map(([p, r]) => ({pid:p, role:"invited as " + r})))});
+    // BQ-access-model step 2: the teamspace's roles, highest first; a hidden role shows only to those who manage roles
+    const T = TEAMS || foldTeams(S.events), manage = T.switches(myLogin(), s.t.id).has("manage_roles");
+    pl.push({key:"roles", label:"Roles", type:"setting", roles:[...s.t.roles.values()].filter(r => manage || !r.hidden)
+      .sort((a, b) => b.position - a.position || a.id.localeCompare(b.id))});
+    pl.push({key:"money", label:"Money", type:"setting", items:s.items.filter(i => i.meta?.money_rules)});
+  }
+  const steps = s.items.filter(i => i.meta?.step && !i.meta?.money_rules);   // W1c: planned automation steps get their own planet
+  const rest = s.items.filter(i => !i.meta?.money_rules && !i.meta?.step);
+  for (const t of WORLD_ORDER){ const xs = rest.filter(i => typeKey(i.type) === t); if (xs.length) pl.push({key:"t:" + t, label:PLURAL[t] || TYPES[t] + "s", type:t, items:xs}); }
+  if (steps.length) pl.push({key:"steps", label:"Automation", type:"change", items:steps});
+  if (s.shared.length) pl.push({key:"shared", label:"Shared in", type:"asset", items:s.shared});
+  for (const p of pl) p.count = (p.profiles || p.roles || p.items).length;
+  return pl;
+}
+const worldNodes = s => s.items.length + s.shared.length;
+const planetCount = p => `${p.count} ${p.profiles ? "profile" : p.roles ? "role" : "node"}${p.count === 1 ? "" : "s"}`;
+const openable = id => /^(sys|ctl|prof|role):/.test(id || "");
+function enterWorld(){ S.world = {sys:null, planet:null, node:null}; S.sel = null; S.worldFly = false; if (S.view !== "map") show("map"); renderMap(true); }
+function worldGo(sys, planet){ S.world = {sys, planet:planet || null, node:null}; S.worldOpen = null; S.sel = null; S.worldFly = true; renderMap(true); }
+/* W0: every place has an address, #/<system>/<planet>/<node> (#/ alone is the Galaxy), so Back, reload and pasted links
+   land on the same place. Item addresses (#D-001) keep working: they fly to the node's place. */
+const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => ["members","roles","money","shared","steps"].includes(slug) ? slug : "t:" + slug;
+function worldAddress(w){ return "#/" + [w.sys, w.sys && w.planet && planetSlug(w.planet), w.sys && w.planet && w.node].filter(Boolean).map(encodeURIComponent).join("/"); }
+function parseWorld(hash){
+  if (!/^#\//.test(hash || "")) return null;
+  const [sys, pl, node] = hash.slice(2).split("/").filter(Boolean).map(decodeURIComponent);
+  return {sys:sys || null, planet:sys && pl ? planetKey(pl) : null, node:sys && pl && node || null};
+}
+S.worldFromHistory = false;
+function worldHash(){
+  try {
+    const want = S.world && S.view === "map" ? worldAddress(S.world) : "";
+    if (!S.world && /^#\//.test(location.hash)) return history.replaceState(history.state, "", location.pathname + location.search);
+    if (!want || want === location.hash) return;
+    if (S.worldFromHistory || !/^#\//.test(location.hash)) history.replaceState(history.state, "", want); else history.pushState(history.state, "", want);
+  } catch {} finally { S.worldFromHistory = false; }
+}
+function worldFromHash(){
+  const w = parseWorld(location.hash); if (!w || !tsCanvasOk()) return false;
+  S.worldFromHistory = true; S.world = w; S.worldOpen = openable(w.node) ? w.node : null; S.worldFly = true; S.sel = null;
+  if (S.view !== "map") show("map"); else renderMap(true);
+  if (w.node && !openable(w.node)){ if (F.items.has(w.node)) select(w.node); else S.worldPendingSel = w.node; }   // not loaded yet: open it once it is
+  return true;
+}
+addEventListener("popstate", () => { if (/^#\//.test(location.hash)) worldFromHash(); });
+// the place a node lives: its teamspace (or Home), then its planet
+function worldPlaceOf(id){
+  const it = F.items.get(id); if (!it) return null;
+  const T = TEAMS || foldTeams(S.events), ts = T.itemSpace.get(id);
+  const sys = worldModel().find(s => ts ? s.id === ts : s.kind === "home" && s.items.some(i => i.id === id))
+    || worldModel().find(s => s.shared.some(i => i.id === id));
+  if (!sys) return null;
+  const pl = worldPlanets(sys).find(p => (p.items || []).some(i => i.id === id));
+  return pl ? {sys:sys.id, planet:pl.key} : null;
+}
+function worldBar(s, pl){
+  let bar = $("#worldBar");
+  if (!bar){ bar = document.createElement("div"); bar.id = "worldBar"; bar.className = "mapbar"; bar.setAttribute("role", "navigation");
+    bar.setAttribute("aria-label", "Where you are on the map"); bar.dataset.nodachPart = "map.world"; $("#v-map").prepend(bar); }
+  $("#filters").hidden = true;
+  const w = S.world, crumbs = [`<button data-wgo="" ${!s ? 'aria-current="location"' : ""}>Galaxy</button>`];
+  if (s) crumbs.push(`<button data-wgo="${esc(s.id)}" ${!pl ? 'aria-current="location"' : ""}>${esc(s.label)}</button>`);
+  if (pl) crumbs.push(`<button data-wgo="${esc(s.id)}" data-wpl="${esc(pl.key)}" ${!w.node ? 'aria-current="location"' : ""}>${esc(pl.label)}</button>`);
+  if (w.node) crumbs.push(`<span class="chip" aria-current="location"><span class="mono">${esc(w.node.replace(/^(prof|role):/, ""))}</span></span>`);
+  const sys = worldModel();
+  const where = !s ? `${sys.length} system${sys.length === 1 ? "" : "s"}` : !pl ? `${worldPlanets(s).length} planets · ${worldNodes(s)} nodes${s.kind === "teamspace" ? " · you: " + esc(s.role) : ""}` : `${pl.count} here`;
+  bar.innerHTML = `<span class="chip" id="worldCrumbs">${crumbs.join(" › ")}</span><span class="chip mute" id="worldWhere">${where}</span>`;
+  bar.querySelectorAll("[data-wgo]").forEach(b => b.onclick = () => worldGo(b.dataset.wgo || null, b.dataset.wpl));
+}
+function renderWorld(relayout){
+  const w = S.world, sys = worldModel();
+  // a place not here (not loaded yet, not at this as-of, or not readable) shows the level above; its address is kept
+  const s = w.sys ? sys.find(x => x.id === w.sys) || null : null;
+  const planets = s ? worldPlanets(s) : [];
+  const pl = s && w.planet ? planets.find(p => p.key === w.planet) || null : null;
+  const missing = (w.sys && !s) || (w.planet && !pl);
+  const el = $("#canvas"); el.hidden = false; $("#cy").hidden = true;
+  restoreInsp();   // the node card borrows #insp; give it back before React redraws the card
+  worldBar(s, pl);
+  const nodes = [], edges = [];
+  const mk = (id, x, y, type, label, title, filled, extra) => nodes.push({id, type:"item", position:{x, y}, selected:id === w.node,
+    data:{type, label, title, n:filled ? 1 : 0, open:false, closed:false, priv:false, dim:false, ...(extra || {})}});
+  const edge = (a, b, label) => edges.push({id:a + ">" + b, source:a, target:b, label, style:{stroke:"var(--mute)", strokeWidth:1, strokeDasharray:"2 4"},
+    labelStyle:{fontSize:10, fill:"var(--ink)"}, labelBgStyle:{fill:"var(--surface)"}});
+  // W1b: a control node; open (S.worldOpen), it grows into its controls
+  const ctl = (id, x, y, type, label, title, o) => { const open = S.worldOpen === id;
+    nodes.push({id, type:"control", position:{x, y}, zIndex:open ? 20 : 1, selected:open,
+      data:{type, label, title, filled:!!o.filled, action:!!o.action, dim:!!o.dim, open, html:open ? o.body() : ""}}); };
+  let hint;
+  if (!s){
+    hint = sys.length ? "Click a system to fly in · a planet to land on it" : "Nothing to show yet: no nodes you can read";
+    let x0 = 0;
+    for (const sy of sys){
+      const ps = worldPlanets(sy), cols = 2, rows = Math.max(1, Math.ceil(ps.length / cols)), W = cols * 240 + 40, H = 130 + rows * 84;
+      nodes.push({id:"cl:" + sy.id, type:"frame", position:{x:x0, y:0}, style:{width:W, height:H}, zIndex:-1, selectable:false, draggable:false,
+        data:{title:sy.kind === "home" ? "Home system" : "System · " + sy.id, can:false, onFrame:() => {}}});
+      mk("sys:" + sy.id, x0 + (W - 210) / 2, 24, "lead", "SYSTEM · " + (sy.kind === "home" ? "home" : sy.id), `${sy.label} · ${ps.length} planets · ${worldNodes(sy)} nodes`, true);
+      ps.forEach((p, i) => { const id = "pl:" + sy.id + ":" + p.key;
+        mk(id, x0 + 20 + (i % cols) * 240, 110 + Math.floor(i / cols) * 84, p.type, "PLANET · " + p.label, planetCount(p), false);
+        edge("sys:" + sy.id, id); });
+      x0 += W + 120;
+    }
+    worldGalaxyControls(ctl, x0);
+  } else if (!pl){
+    hint = "Click a planet to land · Galaxy in the bar to fly out";
+    if (s.kind === "teamspace"){ hint = "Click the star for this teamspace's controls · a dashed node adds something · a planet to land";
+      ctl("sys:" + s.id, 0, 0, "lead", "SYSTEM · " + s.id, `${s.label} · ${worldNodes(s)} nodes · you: ${s.role}`, {filled:true, body:() => starBody(s)}); }
+    else mk("sys:" + s.id, 0, 0, "lead", "SYSTEM · home", `${s.label} · ${worldNodes(s)} nodes`, true);
+    const R = Math.max(300, planets.length * 60);
+    if (s.kind === "teamspace") worldSystemControls(ctl, s, -Math.round(R * 1.4) - 420, -R);
+    planets.forEach((p, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / planets.length, id = "pl:" + s.id + ":" + p.key;
+      mk(id, Math.round(R * 1.4 * Math.cos(a)), Math.round(R * Math.sin(a)), p.type, "PLANET · " + p.label, planetCount(p), false);
+      edge("sys:" + s.id, id); });
+  } else {
+    hint = pl.count ? "Click a node to open it · the bar takes you back up" : "Nothing on this planet yet";
+    const ROWS = 8;
+    if (pl.profiles){
+      hint = "Click a person to see or change their role · + Invite adds someone";
+      pl.profiles.forEach((p, i) => ctl("prof:" + p.pid, Math.floor(i / ROWS) * 330, (i % ROWS) * 84, "story", "PROFILE · " + p.pid, p.role, {body:() => profileBody(s, p.pid)}));
+      worldSystemControls(ctl, s, -420, 0, ["invite"]);
+    }
+    else if (pl.roles){   // BQ-access-model step 2: each role is a node; open, it shows its switches and who holds it
+      const T = TEAMS || foldTeams(S.events), mine = T.switches(myLogin(), s.id);
+      hint = `Click a role to see its switches and who holds it · you hold ${mine.size} of ${SWITCHES.length} switches here`;
+      pl.roles.forEach((r, i) => ctl("role:" + r.id, Math.floor(i / ROWS) * 330, (i % ROWS) * 84, "setting",
+        "ROLE · " + r.position + (r.hidden ? " · hidden" : ""), `${r.name} · ${roleNote(s.t, r)}`, {filled:r.id === "owner", body:() => roleBody(s, r.id)}));
+      worldRoleControls(ctl, s, -420, 0);
+    }
+    else {
+      const ids = new Set(pl.items.map(i => i.id)), rels = canvasLayout().rels;
+      pl.items.forEach((it, i) => { const d = tsItemData(it), x = Math.floor(i / ROWS) * 300, y = (i % ROWS) * 84;
+        if (S.sel === it.id)   // W1c (205b b): the node's own detail opens in the node itself, not in a side panel
+          nodes.push({id:it.id, type:"control", position:{x, y}, zIndex:20, selected:true,
+            data:{type:d.type, label:(it.private ? "🔒 " : "") + d.label, title:d.title, open:true, wide:true, html:'<div class="nd-host" data-host></div>'}});
+        else mk(it.id, x, y, d.type, (it.private ? "🔒 " : "") + d.label, d.title, it.answers.length + it.comments.length > 0,
+          {open:OPEN.has(it.status), closed:["withdrawn","closed"].includes(it.status)}); });
+      for (const it of pl.items) for (const r of it.refs || []) if (ids.has(r)){ const rel = rels[it.id + ">" + r];
+        edges.push({id:it.id + ">" + r, source:it.id, target:r, label:rel ? REL_LABEL[rel] : undefined, markerEnd:{type:"arrowclosed"},
+          style:{stroke:rel ? "var(--accent)" : "var(--mute)", strokeWidth:rel ? 1.5 : 1}, labelStyle:{fontSize:10, fill:"var(--ink)"}, labelBgStyle:{fill:"var(--surface)"}}); }
+      if (s.kind === "teamspace"){
+        hint = (pl.count ? "Click a node to open it · drag from a node's right dot to another's left dot to link them" : "Nothing here yet") + " · a dashed node adds something";
+        worldSystemControls(ctl, s, -420, 0, pl.key === "steps" ? ["step"] : ["node", "step"], pl);
+      }
+    }
+  }
+  if (relayout) canvasFitKey++;
+  if (!missing) worldHash();
+  S.worldHere = !s ? sys.map(x => ({id:"sys:" + x.id, label:x.label, note:`${worldPlanets(x).length} planets · ${worldNodes(x)} nodes`}))
+    : !pl ? planets.map(p => ({id:"pl:" + s.id + ":" + p.key, label:p.label, note:planetCount(p)}))
+    : pl.profiles ? pl.profiles.map(p => ({id:"prof:" + p.pid, label:p.pid, note:p.role}))
+    : pl.roles ? pl.roles.map(r => ({id:"role:" + r.id, label:r.name, note:roleNote(s.t, r)})) : pl.items.map(i => ({id:i.id, label:i.title || i.id, note:i.id}));
+  if (!S.sel && S.view === "map") renderInspector();
+  const none = () => {}, fly = S.worldFly; S.worldFly = false;
+  if (S.worldOpen && !nodes.some(n => n.id === S.worldOpen)) S.worldOpen = null;   // its node isn't here any more
+  S.worldShown = new Set(nodes.map(n => n.id));
+  document.querySelector("main").classList.toggle("nopanel", !S.selStep && (!S.sel || S.worldShown.has(S.sel)));
+  if (S.worldPendingSel && F.items.has(S.worldPendingSel)){ const id = S.worldPendingSel; S.worldPendingSel = null; setTimeout(() => select(id)); }   // a pasted link that came before the data
+  const T0 = TEAMS || foldTeams(S.events), r0 = s?.kind === "teamspace" ? T0.roleOf(myLogin(), s.id) : null;
+  const linkable = !!pl && !pl.profiles && !pl.roles && s?.kind === "teamspace" && (r0 === "owner" || r0 === "member") && writable();
+  window.NodachCanvas.render(el, {nodes, edges, sel:S.worldOpen || w.node, can:linkable, connect:linkable, focus:hint, dark:document.documentElement.dataset.theme === "dark",
+    fit:!!relayout, fitKey:canvasFitKey, flyMs:fly ? 600 : 0, onSelect:worldSelect, focusNode:S.worldOpen || (S.sel && S.worldShown.has(S.sel) ? S.sel : null),
+    focusKey:S.worldOpenKey + ":" + (S.sel || ""), onMove:none, onConnect:canvasConnect, onFrame:none, isStep:() => false,
+    onWire:none, onMixed:none, onStep:none, onAddStep:none, onTemplate:none, onStepMove:none});
+  if (S.sel) mountInsp();
+}
+/* W1c: the node card shows the same detail the side panel did (text, links, respond, history), so it borrows #insp */
+function restoreInsp(){ const i = $("#insp"), a = $("#inspector"); if (i && a && i.parentElement !== a) a.appendChild(i); }
+function mountInsp(tries = 0){
+  const host = document.querySelector(`[data-ctl="${CSS.escape(S.sel || "")}"] [data-host]`), i = $("#insp");
+  if (!S.sel || !i) return;
+  if (!host){ if (tries < 30) setTimeout(() => mountInsp(tries + 1), 25); return; }
+  if (i.parentElement !== host){ host.appendChild(i); i.hidden = false; }
+}
+function worldSelect(id){
+  const w = S.world; if (!w) return;
+  if (!id){ if (S.worldOpen) worldOpen(null); return; }   // a click on empty space closes an open control
+  if (id.startsWith("sys:") && !(w.sys === id.slice(4) && !w.planet)) return worldGo(id.slice(4), null);
+  if (id.startsWith("pl:")){ const rest = id.slice(3), cut = rest.indexOf(":"); return worldGo(rest.slice(0, cut), rest.slice(cut + 1)); }
+  if (openable(id)) return worldOpen(S.worldOpen === id ? null : id);
+  if (S.sel === id) return worldCloseCard();   // a click on an open card's header closes it
+  w.node = id;
+  select(id);   // the node's own history, links and answers
+}
+
 /* ---------------------------------------------------------------- account (served by the hub only)
    Who is signed in (login · owner/member, never an email address) and a way out: the hub's /studio/logout clears
    the session cookie, then the sign-in page opens, where another account (GitHub or a linked email) can sign in. */
@@ -2699,7 +3408,7 @@ async function signOut(){
 /* ---------------------------------------------------------------- boot */
 (async function boot(){
   show(store.get("view") || (innerWidth < 600 ? "capture" : "map"));
-  setTimeout(() => { const h = location.hash.slice(1); if (h && F.items.has(h)) select(h); }, 1500);
+  setTimeout(() => { if (worldFromHash()) return; const h = location.hash.slice(1); if (h && F.items.has(h)) select(h); }, 1500);
   refresh();
   const timer = setTimeout(() => { $("#conn").textContent = "can't reach the store yet"; }, 10000);
   if (!window.claude?.use){ clearTimeout(timer); $("#conn").textContent = "offline preview"; return; }
@@ -2708,7 +3417,10 @@ async function signOut(){
   if (!db){ clearTimeout(timer); $("#conn").textContent = "sign in to load"; return; }
   S.db = db; S.user = user;
   if (user){
-    try { S.me = await user.id(); } catch {}
+    // F-email-author: the hub keys every account, email ones included, as github:<login> (hub_core::authorship), while
+    // /studio/api/me names an email account email:<login>. Writes signed with that id were refused, so someone signed in
+    // by email link couldn't write anything. The page works with the hub's own form.
+    try { S.me = String(await user.id() || "").replace(/^email:/, "github:") || null; } catch {}
     try { S.owner = !!(await user.isOwner()); } catch {}
     try { S.canEdit = await user.canEdit(); } catch {}
     try { S.canWrite = await user.can("data.write"); } catch {}
@@ -3572,7 +4284,20 @@ function StepNode({ data, selected }) {
     r ? h("div", { className: "nd-run " + (r.ok ? "ok" : r.skipped ? "" : "bad") }, r.skipped ? "skipped" : r.ok ? `${r.count} item(s)` : "failed") : null,
     h(Handle, { type: "source", position: Position.Right }));
 }
-const nodeTypes = { item: ItemNode, frame: FrameNode, step: StepNode };
+/* W1b: a control node. Closed it reads like any node; open (data.open) it shows its controls, as HTML the page
+   builds. Buttons carry data-act; the page handles them from one listener on the canvas, so this never writes. */
+function ControlNode({ id, data, selected }) {
+  const col = `var(--t-${data.type})`, hot = selected || data.open;
+  return h("div", { className: "nd-item nd-ctl" + (data.open ? " open nodrag nopan nowheel" : "") + (data.wide ? " wide" : "") + (data.action ? " nd-action" : ""), "data-ctl": id, title: data.title,
+      style: { borderColor: hot ? "var(--accent)" : col, borderWidth: data.open ? 3 : 2, borderStyle: data.action ? "dashed" : "solid",
+               background: data.filled ? col : "var(--raise)", color: data.filled ? "var(--surface)" : "var(--ink)", opacity: data.dim ? .6 : 1 } },
+    h(Handle, { type: "target", position: Position.Left }),
+    h("div", { className: "nd-code" }, data.label),
+    h("div", { className: "nd-title" }, data.title),
+    data.open ? h("div", { className: "nd-ctl-body", dangerouslySetInnerHTML: { __html: data.html || "" } }) : null,
+    h(Handle, { type: "source", position: Position.Right }));
+}
+const nodeTypes = { item: ItemNode, frame: FrameNode, step: StepNode, control: ControlNode };
 
 function Inner(p) {
   const [nodes, setNodes] = useState(p.nodes);
@@ -3582,7 +4307,8 @@ function Inner(p) {
   useEffect(() => { setNodes(prev => {
       const sel = new Set(prev.filter(n => n.selected).map(n => n.id));
       return p.nodes.map(n => ({ ...n, selected: n.selected || n.id === p.sel || sel.has(n.id) })); }); }, [p.nodes, p.sel]);
-  useEffect(() => { if (p.fit) setTimeout(() => rf.fitView({ padding: .15 }), 30); }, [p.fitKey]);
+  useEffect(() => { if (p.fit) setTimeout(() => rf.fitView({ padding: .15, duration: p.flyMs || 0 }), 30); }, [p.fitKey]);   // flyMs: the galaxy's fly-in
+  useEffect(() => { if (p.focusNode) setTimeout(() => rf.fitView({ nodes: [{ id: p.focusNode }], padding: .5, maxZoom: 1.1, duration: 300 }), 140); }, [p.focusKey]);   // W1b: a control grown open comes into view
   const onNodesChange = useCallback(ch => setNodes(ns => applyNodeChanges(ch, ns)), []);
   const onNodeDragStop = useCallback((_, __, dragged) => {
     if (!p.can) return;
@@ -3604,20 +4330,21 @@ function Inner(p) {
     p.onFrame({ id: "FR-" + Date.now().toString(36), title: "Group", x: Math.round(c.x), y: Math.round(c.y), w: 320, h: 200, created: true }); };
   return h("div", { style: { position: "absolute", inset: 0 } },
     h(ReactFlow, { nodes, edges: p.edges, nodeTypes, onNodesChange, onNodeDragStop, onConnect,
-        onNodeClick: (_, n) => { if (n.type === "item") p.onSelect(n.id); if (n.type === "step") p.onStep(n.id); },
+        onNodeClick: (e, n) => { if (n.type === "item") p.onSelect(n.id); if (n.type === "step") p.onStep(n.id);
+          if (n.type === "control" && !e.target.closest(".nd-ctl-body")) p.onSelect(n.id); },
         onPaneClick: () => p.onSelect(null),
-        nodesDraggable: true, nodesConnectable: p.can, elementsSelectable: true, selectionOnDrag: false, panOnScroll: false,
+        nodesDraggable: true, nodesConnectable: p.can && (!p.focus || !!p.connect), elementsSelectable: true, selectionOnDrag: false, panOnScroll: false,
         minZoom: .1, maxZoom: 2.5, fitView: true, proOptions: { hideAttribution: false }, colorMode: p.dark ? "dark" : "light" },
       h(Background, { gap: 24, size: 1 }),
       h(MiniMap, { pannable: true, zoomable: true, nodeColor: n => n.type === "frame" ? "transparent" : getComputedStyle(document.documentElement).getPropertyValue("--t-" + n.data.type).trim(), nodeStrokeWidth: 2 }),
       h(Controls, { showInteractive: false })),
     h("div", { className: "nd-tools" },
-      p.can ? h("button", { onClick: addGroup, title: "Draw a frame to group items" }, "+ Group") : null,
-      p.can ? h("button", { onClick: () => setMenu(!menu), title: "Add a step that runs", "aria-expanded": menu }, "+ Step") : null,
+      p.can && !p.focus ? h("button", { onClick: addGroup, title: "Draw a frame to group items" }, "+ Group") : null,
+      p.can && !p.focus ? h("button", { onClick: () => setMenu(!menu), title: "Add a step that runs", "aria-expanded": menu }, "+ Step") : null,
       menu ? h("span", { className: "nd-menu" }, ...["fetch", "filter", "calc", "ai", "post"].map(k =>
         h("button", { key: k, onClick: () => { setMenu(false); const c = rf.screenToFlowPosition({ x: innerWidth / 2 - 120, y: innerHeight / 2 }); p.onAddStep(k, Math.round(c.x), Math.round(c.y)); } }, (STEP_ICON[k] || "") + " " + k)),
         h("button", { onClick: () => { setMenu(false); const c = rf.screenToFlowPosition({ x: innerWidth / 2 - 500, y: innerHeight / 2 }); p.onTemplate(Math.round(c.x), Math.round(c.y)); } }, "Shift Scout (5 steps)")) : null,
-      h("span", { className: "mute" }, p.can ? "Drag to arrange · drag from a dot to link" : "View only")),
+      h("span", { className: "mute" }, p.focus ? p.focus : p.can ? "Drag to arrange · drag from a dot to link" : "View only")),
     pending ? h("div", { className: "nd-pick", role: "dialog", "aria-label": "Link type" },
       h("div", null, h("b", null, pending.source), " → ", h("b", null, pending.target)),
       h("div", { className: "row" }, ...Object.entries(RELS).map(([k, v]) =>
