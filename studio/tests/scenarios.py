@@ -2253,7 +2253,7 @@ async def s73_run_refused_at_limit(b):
 
 # ---------------------------------------------------------------- BQ-1 step 4: money v1
 NO_KEY = "Stripe test mode isn't set up yet (NODE_SECRET_STRIPE_TEST): invoices, recorded payments and the ledger still work; card links don't."
-FEE_DEFAULT = {"nodach_bps": 450, "co_vendor_bps": 0, "own_provider_bps": 100, "plans": {"free": 0}, "default_plan": "free", "stripe_estimate_bps": 150,
+FEE_DEFAULT = {"nodach_bps": 450, "min_fee": 30, "co_vendor_bps": 0, "own_provider_bps": 100, "plans": {"free": 0}, "default_plan": "free", "stripe_estimate_bps": 150,
                "stripe_estimate_fixed": 20, "overrides": {}, "placeholders": ["own_provider_bps", "plans"], "node": None, "version": 0}
 MONEY_KINDS = ("invoice.create", "invoice.checkout", "payment.received", "fee.charged", "refund", "money.charging", "money.account")
 
@@ -3053,31 +3053,31 @@ async def s100_brief_in_flight_pause_redirect(b):
 SCENARIOS += [s100_brief_in_flight_pause_redirect]
 
 
-async def s101_money_seller_pays_stripe(b):
-    """D-seller-liability (255a a, 286b a): Insydr pilot has its own Stripe account, so a £100.00 card payment is a
-    direct charge on it. The ledger says Stripe's £1.70 was paid by the seller (passed through), Nodach keeps its whole
-    £4.50, and the seller keeps £93.80. The fee rules say the seller is the merchant."""
+async def s101_money_all_in_fee(b):
+    """288a a and 288b a: Insydr pilot has its own Stripe account and the seller is the merchant, but Nodach's fee is
+    all in: on a £100.00 card payment Nodach's £4.50 pays Stripe's £1.70 (Nodach's own ledger line), so Nodach keeps
+    £2.80 and the seller keeps £95.50. The fee rules say 'at least £0.30' and 'the seller is the merchant'."""
     H = money_hub()
     H["docs"].append({"doc_id": "d-acct", "event": tev("Morami49", "money.account", "TS-pilot", {"teamspace": "TS-pilot", "provider": "stripe", "account": "acct_1TestPilot"}, 9)})
     H["docs"].append({"doc_id": "d-inv", "event": tev("nassar", "invoice.create", "INV-1", {"id": "INV-1", "teamspace": "TS-pilot", "client": "Acme Offices", "currency": "GBP",
                       "lines": [{"desc": "Desk chairs", "qty": 4, "unit": 2500}], "total": 10000}, 10)})
     H["docs"].append({"doc_id": "d-ch", "event": tev("Morami49", "money.charging", "TS-pilot", {"teamspace": "TS-pilot", "on": True, "note": "first test passed"}, 11)})
     H["docs"].append(runner_doc("payment.received", "INV-1", {"id": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "amount": 10000, "method": "card", "provider_ref": "pi_test_1"}, 20))
-    H["docs"].append(runner_doc("fee.charged", "INV-1", {"payment": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "line": "platform_fee", "rate_bps": 450, "amount": 450, "payer": "vendor", "basis": "through Nodach (Stripe's own fee passed through to the seller)"}, 21))
-    H["docs"].append(runner_doc("fee.charged", "INV-1", {"payment": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "line": "provider_cost", "rate_bps": 0, "amount": 170, "payer": "vendor", "basis": "Stripe's processing fee, paid by the seller (passed through)", "estimated": False}, 22))
+    H["docs"].append(runner_doc("fee.charged", "INV-1", {"payment": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "line": "platform_fee", "rate_bps": 450, "amount": 450, "payer": "vendor", "basis": "through Nodach, all in (Nodach pays Stripe's fee out of it)"}, 21))
+    H["docs"].append(runner_doc("fee.charged", "INV-1", {"payment": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "line": "provider_cost", "rate_bps": 0, "amount": 170, "payer": "nodach", "basis": "Stripe's processing fee, paid by Nodach out of its fee", "estimated": False}, 22))
     H["stripe_ready"] = True
     p = await open_teams_hub(b, H, "Morami49", True)
     await to_money(p)
     led = await p.inner_text("#monLedger")
     t = await p.evaluate("Object.fromEntries([...document.querySelectorAll('#monTotals [data-t]')].map(x => [x.dataset.t, x.textContent]))")
     rules = await p.inner_text("#monRules")
-    await shot(p, "s101-1-seller-pays-stripe")
-    ok = ("Stripe's fee £1.70, paid by the seller (passed through)" in led and t.get("nodach_net") == "£4.50" and t.get("seller_provider_costs") == "£1.70"
-          and t.get("vendor_net") == "£93.80" and "The seller is the merchant" in rules and not p.errors)
-    return ok, f"totals={t}, ledger says seller pays={'paid by the seller' in led}, rules say merchant={'The seller is the merchant' in rules}, errors={p.errors[:1]}"
+    await shot(p, "s101-1-all-in-fee")
+    ok = ("Stripe's fee £1.70, paid by Nodach" in led and t.get("nodach_net") == "£2.80" and t.get("vendor_net") == "£95.50"
+          and "seller_provider_costs" not in t and "at least £0.30" in rules and "The seller is the merchant" in rules and not p.errors)
+    return ok, f"totals={t}, Nodach pays Stripe={'paid by Nodach' in led}, rules minimum={'at least £0.30' in rules}, merchant={'The seller is the merchant' in rules}, errors={p.errors[:1]}"
 
 
-SCENARIOS += [s101_money_seller_pays_stripe]
+SCENARIOS += [s101_money_all_in_fee]
 
 
 async def main():

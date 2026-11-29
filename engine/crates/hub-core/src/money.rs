@@ -22,11 +22,12 @@
 //!
 //! Fee rules are a node, `FEE-rules` (type setting, `value` JSON), versioned like PLAN-limits: only a hub owner's edits
 //! count. Defaults (Nowed's decisions, Q-take-rate):
-//!   - through Nodach (card, bank via Stripe): 4.5% of each payment, no cap, taken on top as Stripe's application fee.
-//!     Payments are Stripe direct charges on the seller's connected account, so the seller is the merchant and carries
-//!     refunds, chargebacks and Stripe's own fee (D-seller-liability, 255a a). Stripe's fee is passed through: its own
-//!     ledger line (`line: provider_cost`, payer vendor), shown to the seller (252c a, 286b a). A test charge with no
-//!     connected account yet stays on Nodach's account, so there Nodach pays it (payer nodach);
+//!   - through Nodach (card, bank via Stripe): 4.5% of each payment, at least 30p (288b a), no cap, taken as Stripe's
+//!     application fee. Payments are Stripe direct charges on the seller's connected account, so the seller is the
+//!     merchant and carries refunds and chargebacks (D-seller-liability, 255a a). Nodach pays Stripe's own fee out of
+//!     its 4.5% (288a a): connected accounts are created with Nodach as Stripe's fee payer
+//!     (`controller.fees.payer = application`), so sellers see one all-in rate. Stripe's cost is Nodach's own ledger
+//!     line (`line: provider_cost`, payer nodach), so Nodach's net shows;
 //!   - co-vendor sales: no processing fee;
 //!   - teamspace overrides (e.g. a managed-service contract): `overrides.<teamspace>.rate_bps` and/or `.plan`;
 //!   - own payment provider: a surcharge, PLACEHOLDER 1.00% for Nowed to set;
@@ -102,6 +103,8 @@ pub struct Override {
 pub struct FeeRules {
     /// through Nodach: 450 = 4.5% (Nodach pays Stripe's fee out of it). No cap.
     pub nodach_bps: u32,
+    /// the least Nodach's fee through Nodach can be, in pence (288b a: 30p), never more than the payment itself
+    pub min_fee: i64,
     /// co-vendor sales: 0 = no processing fee
     pub co_vendor_bps: u32,
     /// own payment provider surcharge (PLACEHOLDER)
@@ -124,7 +127,7 @@ pub struct FeeRules {
 
 impl Default for FeeRules {
     fn default() -> Self {
-        FeeRules { nodach_bps: 450, co_vendor_bps: 0, own_provider_bps: 100, plans: BTreeMap::from([("free".to_string(), 0)]),
+        FeeRules { nodach_bps: 450, min_fee: 30, co_vendor_bps: 0, own_provider_bps: 100, plans: BTreeMap::from([("free".to_string(), 0)]),
                    default_plan: "free".into(), stripe_estimate_bps: 150, stripe_estimate_fixed: 20, overrides: BTreeMap::new(),
                    placeholders: vec!["own_provider_bps".into(), "plans".into()], node: None, version: 0, updated: None, doc_id: None }
     }
@@ -133,7 +136,7 @@ impl Default for FeeRules {
 impl FeeRules {
     /// The value a new FEE-rules node starts with (the defaults, placeholders marked).
     pub fn default_value() -> Value {
-        json!({"nodach_bps": 450, "co_vendor_bps": 0, "own_provider_bps": 100, "plans": {"free": 0}, "default_plan": "free",
+        json!({"nodach_bps": 450, "min_fee": 30, "co_vendor_bps": 0, "own_provider_bps": 100, "plans": {"free": 0}, "default_plan": "free",
                "stripe_estimate_bps": 150, "stripe_estimate_fixed": 20, "overrides": {}, "placeholders": ["own_provider_bps", "plans"]})
     }
 
@@ -156,6 +159,9 @@ impl FeeRules {
             stripe_estimate_bps: bps("stripe_estimate_bps", prev.stripe_estimate_bps)?,
             ..prev.clone()
         };
+        if let Some(x) = obj.get("min_fee").filter(|x| !x.is_null()) {
+            r.min_fee = x.as_i64().filter(|n| (0..=10_000).contains(n)).ok_or("min_fee must be pence, 0 to 10000")?;
+        }
         if let Some(x) = obj.get("stripe_estimate_fixed").filter(|x| !x.is_null()) {
             r.stripe_estimate_fixed = x.as_i64().filter(|n| (0..=1000).contains(n)).ok_or("stripe_estimate_fixed must be pence, 0 to 1000")?;
         }
@@ -241,8 +247,8 @@ pub fn quote_for(rules: &FeeRules, teamspace: &str, method: Method, amount: i64,
         match method {
             Method::Card | Method::Bank => match ov.and_then(|o| o.rate_bps) {
                 Some(r) => (r, format!("teamspace override{}", ov.map(|o| if o.note.is_empty() { String::new() } else { format!(": {}", o.note) }).unwrap_or_default())),
-                None => (rules.nodach_bps, if seller_pays_provider { "through Nodach (Stripe's own fee passed through to the seller)".to_string() }
-                    else { "through Nodach (test charge on Nodach's account: Nodach pays Stripe's fee)".to_string() }),
+                None => (rules.nodach_bps, if seller_pays_provider { "through Nodach (Stripe's own fee passed through to the seller, by contract)".to_string() }
+                    else { "through Nodach, all in (Nodach pays Stripe's fee out of it)".to_string() }),
             },
             Method::OwnProvider => (rules.own_provider_bps, format!("own payment provider surcharge{}", if rules.placeholders.iter().any(|p| p == "own_provider_bps") { " (placeholder rate)" } else { "" })),
             Method::RecordedBankTransfer => {
@@ -251,7 +257,8 @@ pub fn quote_for(rules: &FeeRules, teamspace: &str, method: Method, amount: i64,
             }
         }
     };
-    let full = pct_of(amount, rate_bps);
+    // 288b a: through Nodach a payment pays at least the minimum fee (never more than the payment); co-vendor sales stay free
+    let full = if method.through_nodach() && !co_vendor && rate_bps > 0 { pct_of(amount, rate_bps).max(rules.min_fee.min(amount)) } else { pct_of(amount, rate_bps) };
     let (platform_fee, waived) = if charging_on { (full, None) } else { (0, Some(WAIVED.to_string())) };
     let (provider_cost, est) = if method.through_nodach() {
         match provider_cost { Some(c) => (c, false), None => (stripe_estimate(rules, amount), true) }
@@ -608,7 +615,7 @@ impl State {
         if amount <= 0 { return Err("a payment is more than £0".into()); }
         if provider_ref.trim().is_empty() { return Err("a payment needs its provider reference".into()); }
         let pid = payment_id(provider_ref);
-        let q = quote_for(&self.rules, &inv.teamspace, method, amount, inv.co_vendor, self.charging_on(&inv.teamspace), provider_cost, inv.account.is_some());
+        let q = quote_for(&self.rules, &inv.teamspace, method, amount, inv.co_vendor, self.charging_on(&inv.teamspace), provider_cost, false);
         let mut pay = json!({"id": pid, "invoice": inv.id, "teamspace": inv.teamspace, "amount": amount, "currency": CURRENCY, "method": method.key(), "provider_ref": provider_ref});
         if let Some(r) = recorded_by { pay["recorded_by"] = json!(r); }
         let mut fee = json!({"payment": pid, "invoice": inv.id, "teamspace": inv.teamspace, "line": "platform_fee", "rate_bps": q.rate_bps, "amount": q.platform_fee,
@@ -618,7 +625,7 @@ impl State {
         if method.through_nodach() {
             out.push(("fee.charged".into(), inv.id.clone(), json!({"payment": pid, "invoice": inv.id, "teamspace": inv.teamspace, "line": "provider_cost",
                 "rate_bps": 0, "amount": q.provider_cost, "payer": if q.seller_pays_provider { "vendor" } else { "nodach" },
-                "basis": if q.seller_pays_provider { "Stripe's processing fee, paid by the seller (passed through)" } else { "Stripe's processing fee, paid by Nodach (test charge on Nodach's account)" },
+                "basis": if q.seller_pays_provider { "Stripe's processing fee, paid by the seller (passed through)" } else { "Stripe's processing fee, paid by Nodach out of its fee" },
                 "estimated": q.provider_cost_estimated})));
         }
         Ok(out)
@@ -640,14 +647,15 @@ impl State {
 
     /// Stripe Checkout Session parameters (form fields) for an invoice, as a direct charge (D-seller-liability): the
     /// session is created on the teamspace's connected account (the caller sends it as the `Stripe-Account` header, see
-    /// `checkout_account`), so the seller is the merchant, Stripe's fee comes off the seller's balance and refunds and
-    /// chargebacks are the seller's; Nodach takes `application_fee_amount` (4.5% by default) on top. With no connected
-    /// account yet (test mode only) the charge stays on Nodach's account with no application fee.
+    /// `checkout_account`), so the seller is the merchant and refunds and chargebacks are the seller's; Nodach takes
+    /// `application_fee_amount` (4.5%, at least 30p) and, with the account created with Nodach as Stripe's fee payer,
+    /// Stripe bills its fee to Nodach (288a a). With no connected account yet (test mode only) the charge stays on
+    /// Nodach's account with no application fee.
     pub fn checkout_form(&self, invoice: &str, base_url: &str) -> Result<(Vec<(String, String)>, Quote), String> {
         let inv = self.invoices.get(invoice).ok_or_else(|| format!("invoice {invoice} isn't on the record"))?;
         let due = inv.total - (inv.paid - inv.refunded);
         if due <= 0 { return Err(format!("{invoice} is already paid")); }
-        let q = quote_for(&self.rules, &inv.teamspace, Method::Card, due, inv.co_vendor, self.charging_on(&inv.teamspace), None, self.accounts.contains_key(&inv.teamspace));
+        let q = quote_for(&self.rules, &inv.teamspace, Method::Card, due, inv.co_vendor, self.charging_on(&inv.teamspace), None, false);
         let mut f: Vec<(String, String)> = vec![
             ("mode".into(), "payment".into()),
             ("client_reference_id".into(), inv.id.clone()),
@@ -807,6 +815,16 @@ mod tests {
     fn r() -> FeeRules { FeeRules::default() }
 
     #[test]
+    fn the_minimum_fee_is_30p_but_never_more_than_the_payment() {
+        // 288b a: £5 at 4.5% would be 23p; the minimum makes it 30p. A 20p payment pays 20p. Co-vendor sales stay free.
+        assert_eq!(quote(&r(), "TS-a", Method::Card, 500, false, true, Some(28)).platform_fee, 30);
+        assert_eq!(quote(&r(), "TS-a", Method::Card, 20, false, true, Some(20)).platform_fee, 20);
+        assert_eq!(quote(&r(), "TS-a", Method::Card, 10_000, false, true, Some(170)).platform_fee, 450);
+        assert_eq!(quote(&r(), "TS-a", Method::Card, 500, true, true, Some(28)).platform_fee, 0);
+        assert_eq!(quote(&r(), "TS-a", Method::RecordedBankTransfer, 500, false, true, None).platform_fee, 0);
+    }
+
+    #[test]
     fn on_a_direct_charge_the_seller_pays_stripes_fee_and_nodach_keeps_its_whole_fee() {
         // D-seller-liability (255a a) and 252c a: £100 through Nodach on the seller's own account, Stripe's fee £1.70
         let q = quote_for(&r(), "TS-a", Method::Card, 10_000, false, true, Some(170), true);
@@ -827,9 +845,9 @@ mod tests {
         assert_eq!((q.provider_cost, q.provider_cost_estimated, q.nodach_net), (170, true, 280));
         // no cap: £1,000,000 pays 4.5% too
         assert_eq!(quote(&r(), "TS-a", Method::Bank, 100_000_000, false, true, Some(0)).platform_fee, 4_500_000);
-        // and no minimum: on £1.00 Nodach's net is negative, which the ledger shows rather than hides
+        // the 30p minimum (288b a): on £1.00 the fee is 30p, so Nodach no longer loses money on small payments
         let q = quote(&r(), "TS-a", Method::Card, 100, false, true, None);
-        assert_eq!((q.platform_fee, q.provider_cost, q.nodach_net), (5, 22, -17));
+        assert_eq!((q.platform_fee, q.provider_cost, q.nodach_net), (30, 22, 8));
     }
 
     #[test]

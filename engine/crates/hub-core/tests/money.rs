@@ -131,7 +131,7 @@ fn checkout_is_a_destination_charge_with_the_fee_as_application_fee() {
     assert_eq!(get("payment_intent_data[transfer_data][destination]"), None);
     assert_eq!(get("payment_intent_data[on_behalf_of]"), None);
     assert_eq!(h.money().checkout_account("INV-9").as_deref(), Some("acct_1TestPilot"));
-    assert!(q.seller_pays_provider && q.nodach_net == 500, "Stripe's fee is the seller's: {q:?}");
+    assert!(!q.seller_pays_provider, "288a a: Nodach pays Stripe's fee out of its fee: {q:?}");
     assert_eq!(get("metadata[invoice]"), Some("INV-9"));
     assert_eq!(get("line_items[1][price_data][unit_amount]"), Some("1100"));
     assert!(money::form(&f).contains("metadata%5Binvoice%5D=INV-9"));
