@@ -2544,6 +2544,9 @@ async function renderMoneyLedger(){
   if (!M){ St.textContent = ""; B.innerHTML = `<div class="card"><p class="bad" style="margin:0">Couldn't read this teamspace's money from the hub. Nothing was changed.</p></div>`; return; }
   St.innerHTML = M.stripe?.ready ? `<span class="ok" id="monStripeLine">Stripe test mode is set up${M.stripe.webhook_ready ? "" : " (the webhook signing secret isn't, so payments won't be recorded yet)"}. Pay with the test card 4242 4242 4242 4242.</span>`
     : `<span id="monStripeLine">${esc(M.stripe?.note || "Stripe test mode isn't set up yet.")}</span>`;
+  // 307a a: the hub checks the set-up itself (Stripe's webhook list, its own secrets, this teamspace's account)
+  if (M.setup?.steps) St.innerHTML += `<details id="monSetup" style="margin-top:6px"${M.setup.done < M.setup.of ? " open" : ""}><summary>Set-up: ${M.setup.done} of ${M.setup.of} done (checked by the hub just now)</summary>
+    <ul class="log" style="font-size:13px">${M.setup.steps.map(x => `<li data-setup="${esc(x.id)}" data-state="${esc(x.state)}"><span class="n" style="color:${x.state === "done" ? "var(--ok)" : x.state === "missing" ? "var(--bad)" : "var(--warn)"}">${x.state === "done" ? "✓" : x.state === "missing" ? "✗" : "?"}</span><span>${esc(x.label)}${x.note ? ` <span class="mute">· ${esc(x.note)}</span>` : ""}</span></li>`).join("")}</ul></details>`;
   const t = M.totals, R = M.rules, can = writable(), ex = M.example_100;
   const ph = k => (R.placeholders || []).includes(k) ? ` <span class="pill" style="color:var(--warn)">placeholder</span>` : "";
   const ov = M.override ? ` · this teamspace: <b>${M.override.rate_bps != null ? pctTxt(M.override.rate_bps) : "default rate"}</b>${M.override.plan ? `, plan ${esc(M.override.plan)}` : ""}${M.override.note ? ` (${esc(M.override.note)})` : ""}` : "";

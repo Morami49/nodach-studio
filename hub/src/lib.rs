@@ -1252,8 +1252,19 @@ impl Record {
                         match v {
                             Some(mut v) => {
                                 let ready = self.stripe_key();
-                                v["stripe"] = serde_json::json!({"ready": ready.is_ok(), "note": ready.err(), "mode": "test",
-                                    "webhook_ready": self.secret_opt(hub_core::money::STRIPE_WEBHOOK_SECRET).is_some(), "webhook_url": format!("{}/stripe/webhook", cfg.issuer)});
+                                let webhook_ready = self.secret_opt(hub_core::money::STRIPE_WEBHOOK_SECRET).is_some();
+                                v["stripe"] = serde_json::json!({"ready": ready.is_ok(), "note": ready.clone().err(), "mode": "test",
+                                    "webhook_ready": webhook_ready, "webhook_url": format!("{}/stripe/webhook", cfg.issuer)});
+                                // 307a a: the setup list, checked by the hub itself (Stripe's webhook list, its own secrets, the account)
+                                let (eps, acct_obj) = if ready.is_ok() {
+                                    let acct = self.hub.borrow().as_ref().unwrap().money().accounts.get(&ts).cloned();
+                                    let eps = self.stripe("/v1/webhook_endpoints?limit=50", None, None).await.ok();
+                                    let ao = match &acct { Some(a) => self.stripe(&format!("/v1/accounts/{}", hub_core::oauth::enc(a)), None, None).await.ok(), None => None };
+                                    (eps, ao)
+                                } else { (None, None) };
+                                let acct = self.hub.borrow().as_ref().unwrap().money().accounts.get(&ts).cloned();
+                                v["setup"] = hub_core::money::setup_steps(ready.map(|_| ()), webhook_ready,
+                                    self.secret_opt(hub_core::money::STRIPE_CONNECT_WEBHOOK_SECRET).is_some(), eps.as_ref(), &cfg.issuer, acct.as_deref(), acct_obj.as_ref());
                                 json_status(&v, 200)?
                             }
                             None => json_status(&serde_json::json!({"error": "that teamspace's money isn't shared with you"}), 403)?,

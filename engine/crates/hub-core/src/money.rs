@@ -798,6 +798,51 @@ impl State {
     }
 }
 
+/// 307a a: the setup list Money shows, worked out from what the hub can check itself, so nobody has to remember which
+/// steps were done. `key` is the test key check; the two booleans say whether each signing secret is set on the hub
+/// (never their values); `endpoints` is Stripe's list of webhook endpoints (None when it couldn't be read); `hub_url`
+/// is this hub's address; `account` and `account_obj` are the teamspace's connected account id and what Stripe says
+/// about it. Each step is {id, label, state: done | missing | unknown, note}.
+pub fn setup_steps(key: Result<(), String>, webhook_secret: bool, connect_secret: bool, endpoints: Option<&Value>, hub_url: &str,
+                   account: Option<&str>, account_obj: Option<&Value>) -> Value {
+    let want = format!("{}/stripe/webhook", hub_url.trim_end_matches('/'));
+    let ours: Vec<&Value> = endpoints.and_then(|e| e.get("data")).and_then(Value::as_array)
+        .map(|a| a.iter().filter(|e| s(e, "url").trim_end_matches('/') == want && s(e, "status") != "disabled").collect()).unwrap_or_default();
+    let says_connect = ours.iter().any(|e| e.get("connect").is_some());
+    let platform_ep = ours.iter().any(|e| e.get("connect").and_then(Value::as_bool) != Some(true));
+    let connect_ep = ours.iter().any(|e| e.get("connect").and_then(Value::as_bool) == Some(true));
+    let st = |b: bool| if b { "done" } else { "missing" };
+    let key_ok = key.is_ok();
+    let mut steps = vec![
+        json!({"id": "key", "label": "Stripe test key on the hub", "state": st(key_ok), "note": key.err().unwrap_or_default()}),
+    ];
+    let ep_state = |found: bool, connect: bool| -> (&'static str, String) {
+        if endpoints.is_none() { return ("unknown", if key_ok { "couldn't read Stripe's webhook list".into() } else { "needs the test key first".into() }); }
+        if connect && !says_connect {
+            return (if ours.len() >= 2 { "done" } else { "unknown" },
+                format!("Stripe doesn't say which endpoint covers connected accounts; {} endpoint(s) point at this hub", ours.len()));
+        }
+        (st(found), String::new())
+    };
+    let (a, an) = ep_state(platform_ep || (!says_connect && !ours.is_empty()), false);
+    steps.push(json!({"id": "endpoint", "label": format!("Stripe sends this account's payment events to {want}"), "state": a, "note": an}));
+    steps.push(json!({"id": "webhook_secret", "label": "Its signing secret on the hub", "state": st(webhook_secret), "note": ""}));
+    let (c, cn) = ep_state(connect_ep, true);
+    steps.push(json!({"id": "connect_endpoint", "label": "Stripe sends connected accounts' events there too", "state": c, "note": cn}));
+    steps.push(json!({"id": "connect_secret", "label": "That endpoint's signing secret on the hub", "state": st(connect_secret), "note": ""}));
+    let (acc_state, acc_note) = match (account, account_obj) {
+        (None, _) => ("missing", "no payouts account yet: Set up payouts".to_string()),
+        (Some(a), None) => ("unknown", format!("{a}: couldn't read it from Stripe")),
+        (Some(a), Some(o)) => {
+            let ready = o.get("charges_enabled").and_then(Value::as_bool) == Some(true) && o.get("details_submitted").and_then(Value::as_bool) == Some(true);
+            (if ready { "done" } else { "missing" }, if ready { format!("{a}: can take payments") } else { format!("{a}: set-up form not finished") })
+        }
+    };
+    steps.push(json!({"id": "account", "label": "This teamspace's payouts account", "state": acc_state, "note": acc_note}));
+    let done = steps.iter().filter(|x| x["state"] == "done").count();
+    json!({"steps": steps, "done": done, "of": 6})
+}
+
 /// Stripe's own fee for a payment intent fetched with `expand[]=latest_charge.balance_transaction`.
 pub fn stripe_fee(pi: &Value) -> Option<i64> {
     pi.pointer("/latest_charge/balance_transaction/fee").and_then(Value::as_i64)
@@ -813,6 +858,25 @@ mod tests {
     use super::*;
 
     fn r() -> FeeRules { FeeRules::default() }
+
+    #[test]
+    fn the_setup_list_says_what_is_done_without_anyone_remembering() {
+        let eps = json!({"data": [{"url": "https://staging.nodach.com/stripe/webhook", "status": "enabled"},
+                                  {"url": "https://elsewhere.example/hook", "status": "enabled"}]});
+        let v = setup_steps(Ok(()), true, false, Some(&eps), "https://staging.nodach.com", None, None);
+        let st: Vec<&str> = v["steps"].as_array().unwrap().iter().map(|x| x["state"].as_str().unwrap()).collect();
+        assert_eq!(st, ["done", "done", "done", "unknown", "missing", "missing"], "{v}");
+        // Stripe says which endpoint is for connected accounts, and the seller finished the form
+        let eps = json!({"data": [{"url": "https://staging.nodach.com/stripe/webhook", "status": "enabled", "connect": false},
+                                  {"url": "https://staging.nodach.com/stripe/webhook", "status": "enabled", "connect": true}]});
+        let acct = json!({"charges_enabled": true, "details_submitted": true});
+        let v = setup_steps(Ok(()), true, true, Some(&eps), "https://staging.nodach.com", Some("acct_1X"), Some(&acct));
+        assert_eq!(v["done"], 6, "{v}");
+        // no key: nothing at Stripe can be read
+        let v = setup_steps(Err("no key".into()), false, false, None, "https://staging.nodach.com", None, None);
+        assert_eq!(v["steps"][1]["state"], "unknown");
+        assert_eq!(v["done"], 0);
+    }
 
     #[test]
     fn the_minimum_fee_is_30p_but_never_more_than_the_payment() {

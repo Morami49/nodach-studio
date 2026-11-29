@@ -3080,6 +3080,32 @@ async def s101_money_all_in_fee(b):
 SCENARIOS += [s101_money_all_in_fee]
 
 
+async def s102_money_setup_checked_by_the_hub(b):
+    """307a a: nobody has to remember which Stripe steps were done. Money shows a set-up list the hub checked itself:
+    here the test key, the platform webhook and its secret are done, the connected-accounts webhook can't be told apart
+    by Stripe, its secret is missing, and the teamspace has no payouts account yet; the list starts open."""
+    H = money_hub(); H["stripe_ready"] = True
+    steps = [{"id": "key", "label": "Stripe test key on the hub", "state": "done", "note": ""},
+             {"id": "endpoint", "label": "Stripe sends this account's payment events to https://staging.nodach.com/stripe/webhook", "state": "done", "note": ""},
+             {"id": "webhook_secret", "label": "Its signing secret on the hub", "state": "done", "note": ""},
+             {"id": "connect_endpoint", "label": "Stripe sends connected accounts' events there too", "state": "unknown", "note": "Stripe doesn't say which endpoint covers connected accounts; 1 endpoint(s) point at this hub"},
+             {"id": "connect_secret", "label": "That endpoint's signing secret on the hub", "state": "missing", "note": ""},
+             {"id": "account", "label": "This teamspace's payouts account", "state": "missing", "note": "no payouts account yet: Set up payouts"}]
+    base = H["money"]
+    H["money"] = lambda H2, login, ts: {**base(H2, login, ts), "setup": {"steps": steps, "done": 3, "of": 6}}
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await to_money(p)
+    states = await p.evaluate("[...document.querySelectorAll('#monSetup [data-setup]')].map(x => x.dataset.state)")
+    head = await p.inner_text("#monSetup summary")
+    is_open = await p.evaluate("document.querySelector('#monSetup').open")
+    await shot(p, "s102-1-setup-list")
+    ok = states == ["done", "done", "done", "unknown", "missing", "missing"] and "3 of 6 done" in head and is_open and not p.errors
+    return ok, f"states={states}, summary={head!r}, open={is_open}, errors={p.errors[:1]}"
+
+
+SCENARIOS += [s102_money_setup_checked_by_the_hub]
+
+
 async def main():
     results = []
     async with async_playwright() as pw:
