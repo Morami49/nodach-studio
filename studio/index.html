@@ -351,7 +351,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
     <button id="liveBtn" aria-pressed="false" title="Live session: talk (or type) and point while Claude and builders reply in the same stream. Lines starting task: or build: become draft tasks." data-home="live" data-classic="rail">◉ Live</button>
     <button id="showBtn" aria-pressed="false" title="Show mode: record a demonstration (clicks, drawn strokes, notes, cursor) that chosen people can follow live and replay later. Esc stops." data-home="show" data-classic="rail">● Show</button>
     <button id="theme" aria-label="Toggle theme" title="Toggle theme" data-home="theme" data-classic="rail">◐</button>
-    <label class="nb-toggle" for="classicTabs" id="classicCtl" data-home="classic" data-classic="rail" title="The old tab row, kept until each move to the new sections is verified"><input type="checkbox" id="classicTabs"> Classic tabs</label>
+    <label class="nb-toggle" for="classicTabs" id="classicCtl" data-home="classic" data-classic="rail" title="The old tab row, kept until each move to the new sections is verified"><input type="checkbox" id="classicTabs" autocomplete="off"> Classic tabs</label>
   </div>
 </header>
 <div id="banners" aria-live="polite" data-nodach-part="studio.banners"></div>
@@ -2367,7 +2367,8 @@ function avatarInitial(){ const nm = S.me ? (S.names[S.me] || (S.owner ? "Nowed"
   $("#avatarBtn").textContent = nm ? nm.trim()[0].toUpperCase() : "·"; }
 /* Classic tabs (Settings): the old tab row and rail, kept until each move is verified. One element per control: it moves. */
 function placeControls(){
-  const classic = !!$("#classicTabs").checked, hdr = $("#hdr");
+  // the saved choice decides, not the checkbox: a reload can restore the box's old state after this page set it
+  const classic = store.get("classicTabs") === "1", hdr = $("#hdr"); $("#classicTabs").checked = classic;
   hdr.classList.toggle("classic", classic); $("#classicRow").hidden = !classic;
   if (classic) hdr.dataset.open = "true"; else { hdr.dataset.open = "false"; NAV.menuOpen(false); }
   for (const el of [...document.querySelectorAll("[data-home]")]){
