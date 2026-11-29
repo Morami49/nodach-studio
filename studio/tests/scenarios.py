@@ -1574,7 +1574,10 @@ async def s58_classic_tabs(b):
         await p.click(f"#tabs button[data-v={v}]"); await p.wait_for_timeout(80)
         if await p.evaluate(f"S.view === '{v}' && !document.querySelector('#v-{v}').hidden"): works.append(v)
     in_rail = await p.evaluate("['#pointBtn','#showBtn','#liveBtn','#theme','#branch','#asof','#classicTabs'].every(s => document.querySelector('#rail ' + s))")
-    await p.reload(); await p.wait_for_timeout(900)
+    await p.reload()
+    # wait for the page to restore the choice instead of a fixed 900 ms (failed now and then in CI, 29 Nov)
+    try: await p.wait_for_function("document.querySelector('#hdr') && document.querySelector('#hdr').classList.contains('classic') && !!document.querySelector('#tabs').offsetParent", timeout=6000)
+    except Exception: pass
     kept = await p.evaluate("document.querySelector('#hdr').classList.contains('classic') && !!document.querySelector('#tabs').offsetParent")
     await p.uncheck("#classicTabs"); await p.wait_for_timeout(150)
     back = await p.evaluate("!document.querySelector('#tabs').offsetParent && !!document.querySelector('#subnav [data-sub=settings] #pointBtn') && !!document.querySelector('#v-map #asof')")
@@ -2669,10 +2672,13 @@ async def s98_map_a_project_and_plan_a_step(b):
     await n.select_option("#wcNodeLink", "IP-stage-4"); await act(n, "ctl:node", "addnode", 900)
     made = next((x["event"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("title") == "Order: lighting"), {})
     # drag to link: from Costing's right dot to Close-out's left dot, then pick the link type
+    # 309c a: the stages now lay out as one row in their order, wider than the window after + Node: fit the view first
+    await n.locator(".react-flow__controls-fitview").click(); await n.wait_for_timeout(500)
     src = n.locator('.react-flow__node[data-id="IP-stage-2"] .react-flow__handle-right'); dst = n.locator('.react-flow__node[data-id="IP-stage-6"] .react-flow__handle-left')
     a, z = await src.bounding_box(), await dst.bounding_box()
     await n.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); await n.mouse.down()
-    await n.mouse.move(z["x"] + z["width"] / 2, z["y"] + z["height"] / 2, steps=12); await n.mouse.up(); await n.wait_for_timeout(400)
+    await n.mouse.move(z["x"] + z["width"] / 2, z["y"] + z["height"] / 2, steps=12)
+    await n.mouse.up(); await n.wait_for_timeout(400)
     picker = await n.locator(".nd-pick").count() == 1
     if picker: await n.locator(".nd-pick button", has_text="relates to").click(); await n.wait_for_timeout(700)
     link = [x["event"] for x in H["posts"] if x["event"]["kind"] == "link" and x["event"].get("item") == "IP-stage-2"]

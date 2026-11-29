@@ -3103,6 +3103,46 @@ function worldBar(s, pl){
   bar.innerHTML = `<span class="chip" id="worldCrumbs">${crumbs.join(" › ")}</span><span class="chip mute" id="worldWhere">${where}</span>`;
   bar.querySelectorAll("[data-wgo]").forEach(b => b.onclick = () => worldGo(b.dataset.wgo || null, b.dataset.wpl));
 }
+/* 309c a: a planet whose nodes link to each other is laid out by its links, left to right: whatever a node points to sits
+   in a column to its right (causes before effects, steps in order), and each column is ordered to sit near what feeds
+   it, so lines cross less. Loops are broken where they close, so a cycle still draws. A planet with no links keeps the
+   plain grid. Returns Map(id -> [x, y]) or null. */
+function flowLayout(items){
+  // a withdrawn node is still drawn, but no longer shapes the layout
+  const live = i => !["withdrawn","superseded"].includes(i.status);
+  const ids = new Set(items.filter(live).map(i => i.id)), out = new Map(items.map(i => [i.id, live(i) ? (i.refs || []).filter(r => ids.has(r) && r !== i.id) : []]));
+  if (![...out.values()].some(a => a.length)) return null;
+  const inc = new Map(items.map(i => [i.id, []]));
+  for (const [s, ts] of out) for (const t of ts) inc.get(t).push(s);
+  // drop the edges that close a loop (depth-first, roots first), keeping the rest as a DAG
+  const keep = new Map(items.map(i => [i.id, []])), state = new Map();
+  const visit = id => { state.set(id, 1); for (const t of out.get(id)) { if (state.get(t) === 1) continue; keep.get(id).push(t); if (!state.get(t)) visit(t); } state.set(id, 2); };
+  const roots = items.filter(i => !inc.get(i.id).length).map(i => i.id);
+  for (const id of [...roots, ...items.map(i => i.id)]) if (!state.get(id)) visit(id);
+  // longest path from the roots gives each node its column
+  const rank = new Map(items.map(i => [i.id, 0])), order = [], seen = new Set();
+  const topo = id => { if (seen.has(id)) return; seen.add(id); for (const t of keep.get(id)) topo(t); order.push(id); };
+  items.forEach(i => topo(i.id)); order.reverse();
+  for (const id of order) for (const t of keep.get(id)) rank.set(t, Math.max(rank.get(t), rank.get(id) + 1));
+  // then pull each node right, next to what it leads into (a guard sits just before the step it guards, not in column 0)
+  for (const id of [...order].reverse()) { const kids = keep.get(id); if (kids.length) rank.set(id, Math.max(rank.get(id), Math.min(...kids.map(k => rank.get(k))) - 1)); }
+  // unlinked nodes go in a column after the last
+  const linked = new Set([...out].flatMap(([s, ts]) => ts.length ? [s, ...ts] : []));
+  const last = Math.max(0, ...[...rank].filter(([id]) => linked.has(id)).map(([, r]) => r));
+  for (const i of items) if (!linked.has(i.id)) rank.set(i.id, last + 1);
+  const cols = [];
+  for (const i of items) (cols[rank.get(i.id)] ||= []).push(i.id);
+  // order each column by the average place of what feeds it (two sweeps)
+  const pos = new Map();
+  cols.forEach(c => c.forEach((id, k) => pos.set(id, k)));
+  for (let sweep = 0; sweep < 2; sweep++) cols.forEach((c, r) => { if (!r || !c) return;
+    const bc = id => { const f = inc.get(id).filter(s => rank.get(s) < r); return f.length ? f.reduce((a, s) => a + pos.get(s), 0) / f.length : pos.get(id); };
+    c.sort((a, b) => bc(a) - bc(b)); c.forEach((id, k) => pos.set(id, k)); });
+  const tallest = Math.max(...cols.map(c => (c || []).length)), res = new Map();
+  cols.forEach((c, r) => (c || []).forEach((id, k) => res.set(id, [r * 300, (k + (tallest - c.length) / 2) * 84])));
+  return res;
+}
+
 function renderWorld(relayout){
   const w = S.world, sys = worldModel();
   // a place not here (not loaded yet, not at this as-of, or not readable) shows the level above; its address is kept
@@ -3163,8 +3203,8 @@ function renderWorld(relayout){
       worldRoleControls(ctl, s, -420, 0);
     }
     else {
-      const ids = new Set(pl.items.map(i => i.id)), rels = canvasLayout().rels;
-      pl.items.forEach((it, i) => { const d = tsItemData(it), x = Math.floor(i / ROWS) * 300, y = (i % ROWS) * 84;
+      const ids = new Set(pl.items.map(i => i.id)), rels = canvasLayout().rels, flow = flowLayout(pl.items);
+      pl.items.forEach((it, i) => { const d = tsItemData(it), [x, y] = flow ? flow.get(it.id) : [Math.floor(i / ROWS) * 300, (i % ROWS) * 84];
         if (S.sel === it.id)   // W1c (205b b): the node's own detail opens in the node itself, not in a side panel
           nodes.push({id:it.id, type:"control", position:{x, y}, zIndex:20, selected:true,
             data:{type:d.type, label:(it.private ? "🔒 " : "") + d.label, title:d.title, open:true, wide:true, html:'<div class="nd-host" data-host></div>'}});
