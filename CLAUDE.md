@@ -9,7 +9,7 @@ used. The hub is the memory, so nothing has to live in a long session.
 1. Call the hub's `resume` tool once per session. After that, call `begin_answer` without the digest (short mode).
    Follow every active `G-` and `RULE-` item it lists. If a rule's title isn't enough, read its body with
    `read_events`. Check past answers before asking anything (RULE-check-before-ask).
-2. Read the latest `HANDOFF-` item (now HANDOFF-chat-to-code-261125). Its open items roll over into your reply until
+2. Read the latest `HANDOFF-` item (now HANDOFF-plan-261129). Its open items roll over into your reply until
    Nowed answers them or marks them done.
 3. Pick the work:
    - If Nowed named an item, take that one.
