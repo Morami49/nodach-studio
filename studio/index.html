@@ -3007,7 +3007,9 @@ async function downloadTeamspace(id){
    other teamspaces on this hub. The teamspace page (#v-spaces) is only the fallback where the map can't load.
    (The separate teamspace map of B-teamspace-graph, #79, is gone: 154c b, each old view goes when its map version lands.) */
 const tsCanvasOk = () => !!window.NodachCanvas && !S.classicMap;
-function tsItemData(it){ const c = codeOf(it.id); return {label:(c && c !== it.id ? c + " · " : "") + it.id, title:(it.title || "").slice(0, 90), type:typeKey(it.type)}; }
+function tsItemData(it){ const c = codeOf(it.id);
+  const title = it.type === "term" && it.body ? it.title + ": " + it.body : it.title || "";   // a definition shows its meaning
+  return {label:(c && c !== it.id ? c + " · " : "") + it.id, title:title.slice(0, 90), type:typeKey(it.type)}; }
 /* ---------------------------------------------------------------- one map you travel (BQ-slice-home-insydr U2, CON-world-model 176c a)
    Galaxy > system > planet > node, drawn from what this page may read (the hub filters per person, U1; F and TEAMS
    here). Systems: Home (every node you can read outside teamspaces) and each teamspace you are in or have support
@@ -3044,6 +3046,10 @@ function deliveryChain(){
   });
 }
 
+// glossary terms (DEF-) in the glossary's own order, then any other term nodes
+// (superseded ones last: the 4 Nov T- terms each point to the DEF- node that replaced them)
+const defsOrder = xs => [...xs].sort((a, b) => (a.status === "superseded") - (b.status === "superseded")
+  || (a.meta?.order ?? 1e6) - (b.meta?.order ?? 1e6) || a.id.localeCompare(b.id));
 function worldPlanets(s){
   const pl = [];
   if (s.kind === "teamspace"){
@@ -3056,7 +3062,10 @@ function worldPlanets(s){
   }
   const steps = s.items.filter(i => i.meta?.step && !i.meta?.money_rules);   // W1c: planned automation steps get their own planet
   const rest = s.items.filter(i => !i.meta?.money_rules && !i.meta?.step);
-  for (const t of WORLD_ORDER){ const xs = rest.filter(i => typeKey(i.type) === t); if (xs.length) pl.push({key:"t:" + t, label:PLURAL[t] || TYPES[t] + "s", type:t, items:xs}); }
+  for (const t of WORLD_ORDER){ const xs = rest.filter(i => typeKey(i.type) === t); if (!xs.length) continue;
+    // BQ-definitions-planet (319c a): terms are the Definitions planet, one node per word; engine/GLOSSARY.md is generated from it
+    if (t === "term") pl.push({key:"definitions", label:"Definitions", type:t, items:defsOrder(xs)});
+    else pl.push({key:"t:" + t, label:PLURAL[t] || TYPES[t] + "s", type:t, items:xs}); }
   if (steps.length) pl.push({key:"steps", label:"Automation", type:"change", items:steps});
   if (s.shared.length) pl.push({key:"shared", label:"Shared in", type:"asset", items:s.shared});
   // 310a a: the delivery chain, drawn from the deploy records the hub already keeps (RUNS-hub-deploy)
@@ -3071,7 +3080,8 @@ function enterWorld(){ S.world = {sys:null, planet:null, node:null}; S.sel = nul
 function worldGo(sys, planet){ S.world = {sys, planet:planet || null, node:null}; S.worldOpen = null; S.sel = null; S.worldFly = true; renderMap(true); }
 /* W0: every place has an address, #/<system>/<planet>/<node> (#/ alone is the Galaxy), so Back, reload and pasted links
    land on the same place. Item addresses (#D-001) keep working: they fly to the node's place. */
-const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => ["members","roles","money","shared","steps","delivery"].includes(slug) ? slug : "t:" + slug;
+const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => slug === "term" ? "definitions"   // old Terms links land on Definitions
+  : ["members","roles","money","shared","steps","delivery","definitions"].includes(slug) ? slug : "t:" + slug;
 function worldAddress(w){ return "#/" + [w.sys, w.sys && w.planet && planetSlug(w.planet), w.sys && w.planet && w.node].filter(Boolean).map(encodeURIComponent).join("/"); }
 function parseWorld(hash){
   if (!/^#\//.test(hash || "")) return null;
@@ -3145,7 +3155,8 @@ function flowLayout(items){
   // unlinked nodes go in a column after the last
   const linked = new Set([...out].flatMap(([s, ts]) => ts.length ? [s, ...ts] : []));
   const last = Math.max(0, ...[...rank].filter(([id]) => linked.has(id)).map(([, r]) => r));
-  for (const i of items) if (!linked.has(i.id)) rank.set(i.id, last + 1);
+  let k = 0;   // in columns of 12, so a planet with many loose nodes (Definitions) doesn't become one tall line
+  for (const i of items) if (!linked.has(i.id)) rank.set(i.id, last + 1 + Math.floor(k++ / 12));
   const cols = [];
   for (const i of items) (cols[rank.get(i.id)] ||= []).push(i.id);
   // order each column by the average place of what feeds it (two sweeps)
@@ -3235,10 +3246,12 @@ function renderWorld(relayout){
           nodes.push({id:it.id, type:"control", position:{x, y}, zIndex:20, selected:true,
             data:{type:d.type, label:(it.private ? "🔒 " : "") + d.label, title:d.title, open:true, wide:true, html:'<div class="nd-host" data-host></div>'}});
         else mk(it.id, x, y, d.type, (it.private ? "🔒 " : "") + d.label, d.title, it.answers.length + it.comments.length > 0,
-          {open:OPEN.has(it.status), closed:["withdrawn","closed"].includes(it.status)}); });
-      for (const it of pl.items) for (const r of it.refs || []) if (ids.has(r)){ const rel = rels[it.id + ">" + r];
+          {open:OPEN.has(it.status), closed:["withdrawn","closed","superseded"].includes(it.status)}); });
+      // on Definitions a superseded term keeps its link in its card, not as a line across the planet
+      for (const it of pl.items) for (const r of it.refs || []) if (ids.has(r) && !(pl.key === "definitions" && it.status === "superseded")){ const rel = rels[it.id + ">" + r];
         edges.push({id:it.id + ">" + r, source:it.id, target:r, label:rel ? REL_LABEL[rel] : undefined, markerEnd:{type:"arrowclosed"},
           style:{stroke:rel ? "var(--accent)" : "var(--mute)", strokeWidth:rel ? 1.5 : 1}, labelStyle:{fontSize:10, fill:"var(--ink)"}, labelBgStyle:{fill:"var(--surface)"}}); }
+      if (pl.key === "definitions") hint = "One node per term · an arrow points to the terms it builds on · engine/GLOSSARY.md is generated from these";
       if (s.kind === "teamspace"){
         hint = (pl.count ? "Click a node to open it · drag from a node's right dot to another's left dot to link them" : "Nothing here yet") + " · a dashed node adds something";
         worldSystemControls(ctl, s, -420, 0, pl.key === "steps" ? ["step"] : ["node", "step"], pl);

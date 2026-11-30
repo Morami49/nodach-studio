@@ -1,91 +1,120 @@
-# Glossary (v1, 2026-11-02)
+# Glossary
 
-Shared vocabulary for Nowed, every AI tool, and the code. Change a term by adding a new dated
-line under it; never rewrite one silently. "Foundation" is a working name until one is chosen (Q-31).
+Generated from the record by `scripts/glossary.py`. Don't edit this file: each term is a node on Studio's
+Definitions planet (https://studio.nodach.com/#/home/definitions). Change a term with a new dated edit on its node, never
+silently; every change is listed under Changes below. Then run `python3 scripts/glossary.py --write`.
+CI fails while this file and the record differ.
+
+## Names
+| Term | Meaning | In code | Links | Status |
+|---|---|---|---|---|
+| **Nodach** | The whole ecosystem you reach from any device. Was 'Clanstack' (249.9: it is Nodach). |  | D-glossary-v2 | agreed |
 
 ## The two layers
-| Term | Meaning | In code |
-|---|---|---|
-| **Fact** | Something that happened: a click, a screen change, speech, a grant, a revocation. Never edited, never branched. | `Layer::Fact` |
-| **Intent** | Something someone decided, set, planned, proposed or noted. Branchable and mergeable. | `Layer::Intent` |
-| **Ledger** | All facts. Each author keeps its own hash chain; a store accepts a fact only as the next link. | `Store` (facts) |
-| **Realm** | *Real* facts happened once, for everyone. *Rehearsal* facts were simulated on one branch and are only visible there. | `Realm` |
+| Term | Meaning | In code | Links | Status |
+|---|---|---|---|---|
+| **Fact** | Something that happened: a click, a screen change, speech, a grant, a revocation. Never edited, never branched. | `Layer::Fact` |  | agreed |
+| **Intent** | Something someone decided, set, planned, proposed or noted. Branchable and mergeable. | `Layer::Intent` |  | agreed |
+| **Ledger** | All facts. Each author keeps its own hash chain; a store accepts a fact only as the next link. | `Store (facts)` | fact | agreed |
+| **Realm** | Real facts happened once, for everyone. Rehearsal facts were simulated on one record branch and are only visible there. | `Realm` | fact, rehearsal | agreed |
+| **Rehearsal** | Facts simulated on one record branch and visible only there (rehearsal payments, a node in rehearsal). Replaces 'twin' (R-316). | `Realm::Rehearsal` | record-branch, D-glossary-v2 | agreed |
 
 ## The tree
-| Term | Meaning | In code |
-|---|---|---|
-| **Tree** | All intents and the branches they sit on, drawn as a graph. | `tree()` |
-| **Branch** | A line of intents. Starts from a **fork point** (any intent) on its parent. `main` is the root branch. | `branch.create` |
-| **Head** | The latest intent(s) of a branch. Two heads = two lanes wrote at once; normal, not an error. | `heads()` |
-| **Horizon** | The moment a branch's view of reality is pinned to. Real facts after it are hidden on that branch, except those recorded in its own lanes. None = live. | `Branch.horizon` |
-| **Lane** | A live working session running on a branch. Several lanes can run in parallel on one or many branches. | `lane.open` / `lane.close` |
-| **View** | The state of a branch, or of any single point, rebuilt from its intents plus the facts visible to it. | `view()`, `view_at()` |
-| **Resume** | Start a new branch at a past point, with its own lane, and carry on from there. | Story S1 |
-| **Merge** | Bring one branch's intents into another. Recorded as an intent, with every answer you gave. | `branch.merge` |
-| **Key type** | The first segment of a setting's key (`mode/…`, `handoff/…`, `privacy/…`, `note/…`). It decides the merge rule. | `key_type()` |
-| **Merge rule** | Per key type: *auto* (merges by itself, latest wins) or *ask* (you settle it). Stored as a setting, `policy/merge/<type>`, so it is versioned per branch. | `default_policy()` |
-| **Conflict** | Both sides changed the same *ask* setting differently since they split. | `Conflict` |
+| Term | Meaning | In code | Links | Status |
+|---|---|---|---|---|
+| **Tree** | All intents and the record branches they sit on, drawn as a graph. | `tree()` | intent, record-branch | agreed |
+| **Branch** | Never used alone: say code branch (git) or record branch (Studio what-if). |  | code-branch, record-branch, D-glossary-v2 | agreed |
+| **Record branch** | A line of intents on the record. Starts from a fork point (any intent) on its parent; main is the root. Studio's what-if. | `branch.create` | intent, D-glossary-v2 | agreed |
+| **Code branch** | A git branch of this repository. Every change goes on one, with a PR. | `git` | D-glossary-v2 | agreed |
+| **Head** | The latest intent(s) of a record branch. Two heads = two lanes wrote at once; normal, not an error. | `heads()` | record-branch, lane | agreed |
+| **Horizon** | The moment a record branch's view of reality is pinned to. Real facts after it are hidden on that branch, except those recorded in its own lanes. None = live. | `Branch.horizon` | record-branch, fact | agreed |
+| **Lane** | A live working session running on a record branch. Several lanes can run in parallel on one or many branches. | `lane.open / lane.close` | record-branch | agreed |
+| **Path** | How work reaches people: the build path (code branch, PR, staging, production) and the use path (production, under switches). Replaces 'build lane / use lane' (R-318). |  | staging, switch, D-glossary-v2 | agreed |
+| **View** | The state of a record branch, or of any single point, rebuilt from its intents plus the facts visible to it. | `view(), view_at()` | record-branch | agreed |
+| **Resume** | Start a new record branch at a past point, with its own lane, and carry on from there. | `Story S1` | record-branch, lane | agreed |
+| **Merge** | Bring one record branch's intents into another. Recorded as an intent, with every answer you gave. | `branch.merge` | record-branch | agreed |
+| **Key type** | The first segment of a setting's key (mode/..., handoff/..., privacy/..., note/...). It decides the merge rule. | `key_type()` | merge-rule | agreed |
+| **Merge rule** | Per key type: auto (merges by itself, latest wins) or ask (you settle it). Stored as a setting, policy/merge/<type>, so it is versioned per record branch. | `default_policy()` | merge | agreed |
+| **Conflict** | Both sides changed the same ask setting differently since they split. | `Conflict` | merge-rule | agreed |
+| **Switch** | A record branch shown to an audience on production before merge, with an owner, an audience ladder and an end date. Re-templating is a switch on a template. |  | record-branch, template, D-switches, D-glossary-v2 | agreed |
+| **Relay** | Where a node's outside calls go while it's in rehearsal: Nodach test payments (staging), the owner's own sandbox, or none (pure rehearsal). |  | rehearsal, staging, D-switches, D-glossary-v2 | agreed |
+| **Staging** | The build path's test site (https://staging.nodach.com/studio), plus the engine room that runs Nodach test payments for relays. | `hub-staging` | D-switches, D-glossary-v2 | agreed |
 
 ## Who
-| Term | Meaning | In code |
-|---|---|---|
-| **Identity** | A person or organisation: a signing key with a genesis fact. Needs no blockchain. | `identity.genesis` |
-| **Sub-identity** | A key acting for an identity with limited powers (e.g. `ext:chatgpt`, a venture, a role). | `Role::SubIdentity` |
-| **Device** | A machine or browser with its own key (laptop, Oracle VM, phone). | `Role::Device` |
-| **Grant** | A fact by which a key gives another key some capabilities. You can't grant what you don't hold. | `grant` |
-| **Capability** | `fact.write`, `intent.write`, `branch`, `merge`, `grant`, or `*`. | `cap_covers()` |
-| **Revoke** | A fact ending a grant from that moment on. | `revoke` |
-| **Flow** | Who must approve what, for which devices and sub-identities. Kept as intents (`flow/…`), so it can be branched and merged. | planned |
-| **Actor** | Anyone or anything that produces events: human, agent, outside AI, screen, system. | ActionMap |
-| **Mode** | observe / suggest / act, per actor and per handed-off step. | ActionMap |
+| Term | Meaning | In code | Links | Status |
+|---|---|---|---|---|
+| **Identity** | A person or organisation: a signing key with a genesis fact. Needs no blockchain. | `identity.genesis` |  | agreed |
+| **Sub-identity** | A key acting for an identity with limited powers (e.g. ext:chatgpt, a venture, a role). | `Role::SubIdentity` | identity | agreed |
+| **Device** | A machine or browser with its own key (laptop, Oracle VM, phone). | `Role::Device` | identity | agreed |
+| **Grant** | A fact by which a key gives another key some capabilities. You can't grant what you don't hold. | `grant` | capability, fact | agreed |
+| **Capability** | fact.write, intent.write, branch, merge, grant, or *. | `cap_covers()` |  | agreed |
+| **Revoke** | A fact ending a grant from that moment on. | `revoke` | grant | agreed |
+| **Approval route** | Who must approve what, in what order, for which devices and sub-identities. Kept as intents (flow/...), so it can be branched and merged. Was v1's 'Flow' (319b a). | `planned` | identity, D-glossary-v2 | agreed |
+| **Flow** | Any chain of steps on the map (a payment flow, a delivery chain). Who must approve what is an approval route (319b a). |  | approval-route, D-glossary-v2 | agreed |
+| **Actor** | Anyone or anything that produces events: human, agent, outside AI, screen, system. | `ActionMap` |  | agreed |
+| **Mode** | observe / suggest / act, per actor and per handed-off step. Proposed (3 Nov, never answered): shorthand for a grant on steps. | `ActionMap` | actor | agreed |
 
 ## Where
-| Term | Meaning |
-|---|---|
-| **Node** | Any running instance: a laptop app, a VM service, a browser tab. |
-| **Hub** | A node that stores and serves the log for others. |
-| **Origin** | The node or key that first wrote an event. |
-| **Surface** | A screen or virtual screen where actions happen. |
-| **Sync** | Swap missing events in any order; every one is re-checked on arrival. |
-| **Anchor** | Publishing one fingerprint of the log somewhere public, with no data. Optional, later. |
-| **Shared ledger** | The ledger replicated across several identities' hubs, signed by each, with no fees (D-029). |
+| Term | Meaning | In code | Links | Status |
+|---|---|---|---|---|
+| **Node** | Anything on the map: a decision, a question, a term, a step. A running copy of the core is a peer (v1 called that a node). |  | planet, peer, CON-world-model, D-glossary-v2 | agreed |
+| **Peer** | Any running copy of the core: a laptop app, a VM service, a browser tab. A peer holds one or more device keys. |  | device, D-glossary-v2 | agreed |
+| **Hub** | A peer that stores and serves the record for others. | `hub/` | peer | agreed |
+| **Origin** | The peer or key that first wrote an event. Proposed: becomes author chain. |  | author-chain | agreed |
+| **Surface** | A screen or virtual screen where actions happen. |  |  | agreed |
+| **Sync** | Swap missing events in any order; every one is re-checked on arrival. |  |  | agreed |
+| **Anchor** | Publishing one fingerprint of the log somewhere public, with no data. Optional, later. |  |  | agreed |
+| **Shared ledger** | The ledger replicated across several identities' hubs, signed by each, with no fees (D-029). |  | ledger, hub | agreed |
 
-## ActionMap terms (the first app on the foundation)
-Step, Map, Hand-off, Proposal, Decision, Kill switch, Private list, Share level (local / shareable / public),
-Context pack. See ActionMap's README.
+## The map
+| Term | Meaning | In code | Links | Status |
+|---|---|---|---|---|
+| **Galaxy** | The whole map you travel in Studio: every system you can read. | `worldModel()` | CON-world-model | agreed |
+| **System** | Home, or one teamspace, on the Galaxy. | `worldModel()` | galaxy | agreed |
+| **Planet** | A group of nodes inside a system: Members, Roles, Money, Definitions, one planet per node type. | `worldPlanets()` | system | agreed |
 
-## Proposed additions and redefinitions (2026-11-03, awaiting Nowed's codes Q32–Q39)
-| Term | Proposed meaning | Why |
-|---|---|---|
-| **Scope** | Who a fact or intent is visible to and synced with: me, a device set, a group, public. Each scope has its own encryption key, handed out by grants. | A shared ledger (D-029) must not leak private facts. Q35. |
-| **Charter** | The rules about changing rules: who may change grants, merge rules, scopes, membership, and with what approval (one owner, or a group threshold). Kept as `charter/…` intents. | Merge rules and flows are themselves changeable; something must govern those changes. Q34. |
-| **Group / Community** | An identity whose members act together under a charter. | D-032 named groups; not yet defined. |
-| **Flow** (redefined) | An approval route: which identities must approve which action, in what order. A charter is made of flows. | Was "planned" with no shape. |
-| **Recovery** | How an identity gets back control after losing keys (other devices, trusted people, backup phrase). | Wallet-style keys (D-032) make key loss = lockout. Q32. |
-| **Lane** (clarified) | Every ActionMap recording or conversation *session* runs in a lane. "Session" stays only as ActionMap's label for a recording run. | ActionMap "session" and Foundation "lane" overlapped. |
-| **Author chain** (replaces Origin) | One key's own hash chain of facts. ActionMap's "origin" (a hub) becomes this when the Rust hub lands. | Two names for one idea. |
-| **Peer** (replaces Node) | Any running copy of the core. A peer holds one or more device keys. | "Node" and "Device" were blurred. |
-| **Adapter** | Native code at the edges a browser can't do: desktop capture, acting on screen, mic/speaker. | Rust/WASM can't reach these (D-026). |
-| **Mode** (redefined) | Shorthand for a grant on steps: observe / suggest / act = which step capabilities an actor holds, in which scope, until when. | One permission model instead of two. Q38. |
-| **Bystander** | A person who appears in recorded facts but isn't a user (a client's staff, someone on a call). Has consent rights, holds no keys. | Missing stakeholder; needed before B and D. |
-| **Conformance suite** | Language-neutral test cases (events in, expected views out) that the Python v0.2 and the Rust port must both pass. | Rewrite safety (D-030). |
-| **Chain link** | A signed statement tying an identity key to a blockchain wallet. Lets identities work with chains without depending on any one. | 27C/30C. Q36. |
+## ActionMap terms
+| Term | Meaning | In code | Links | Status |
+|---|---|---|---|---|
+| **Step** | One action in a recorded process, drawn on the map. | `actionmap/` |  | agreed |
+| **Map (ActionMap)** | The live process map a recording turns into. | `actionmap/` |  | agreed |
+| **Hand-off** | Giving a step to an agent or outside AI, in a mode. Proposed new name: delegation. | `actionmap/` | mode | agreed |
+| **Proposal** | A step or change an actor suggests; you approve or reject it. | `actionmap/` |  | agreed |
+| **Decision** | What you settled about a proposal or question; kept as an intent. | `actionmap/` |  | agreed |
+| **Kill switch** | Pause everything at once ("pause everything" / "resume"). | `actionmap/` |  | agreed |
+| **Private list** | Apps and windows that are never recorded. | `actionmap/` |  | agreed |
+| **Share level** | local / shareable / public. | `actionmap/` |  | agreed |
+| **Context pack** | A paste-able summary of the map for a chat-only AI; its reply comes back through Import. | `actionmap/` |  | agreed |
 
-## Proposed (2026-11-03, round 2; from D-038–D-042, awaiting Q41–Q46)
-| Term | Proposed meaning |
-|---|---|
-| **Clanstack** | The whole ecosystem you reach from any device (D-038). Placeholder; naming/IP pass later. |
-| **Core** | Clanstack's technical base (was "foundation"). Placeholder name. |
-| **App** | Something built on the core. ActionMap is the first. |
-| **Pool** | All compute, storage and network your authorised peers and providers offer, used as one. |
-| **Provider** | An outside platform that adds capacity (Oracle, Groq, Gemini, GitHub…), on its own free or paid tier. |
-| **Placement rule** | Where a piece of data or work may run, set by its scope (e.g. private → own devices only). |
-| **Cascade** | The order that decides which setting wins when device, account, sub-account and group settings disagree. |
-| **Lock** | A charter mark that stops a lower level overriding a setting. |
-| **Template** | A reusable bundle of charter, flows, scopes, maps and layout. Re-templating = branching it, previewing, then merging. |
-| **Continuity** | Carrying on the same work on another device (the Apple sense of "Handoff"). |
-| **Delegation** | Proposed new name for ActionMap's "hand-off" (giving a step to an agent), to avoid clashing with continuity. |
-| **Assurance level** | How much proof an action needs: silent, quarantine, witness, two-device confirm. |
-| **Trust signal** | What sets the assurance level: known device, usual network, sensitivity of the action, anything unusual. |
-| **Escalation** | Raising the assurance level for one action; always logged with its reason. |
-| **Replication minimum** | The fewest peers that must hold a piece of data, so no single device or provider can lose it. |
+## Proposed, not yet agreed
+| Term | Meaning | In code | Links | Status |
+|---|---|---|---|---|
+| **Scope** | Who a fact or intent is visible to and synced with: me, a device set, a group, public. Each scope has its own encryption key, handed out by grants. Why: A shared ledger must not leak private facts. Q35. |  |  | proposed |
+| **Charter** | The rules about changing rules: who may change grants, merge rules, scopes, membership, and with what approval. Kept as charter/... intents. Why: Merge rules and approval routes are themselves changeable. Q34. |  |  | proposed |
+| **Group / Community** | An identity whose members act together under a charter. Why: D-032 named groups; not yet defined. |  |  | proposed |
+| **Recovery** | How an identity gets back control after losing keys (other devices, trusted people, backup phrase). Why: Key loss = lockout. Q32. |  |  | proposed |
+| **Author chain** | One key's own hash chain of facts. Replaces origin. Why: Two names for one idea. |  |  | proposed |
+| **Adapter** | Native code at the edges a browser can't do: desktop capture, acting on screen, mic/speaker. Why: Rust/WASM can't reach these (D-026). |  |  | proposed |
+| **Bystander** | A person who appears in recorded facts but isn't a user. Has consent rights, holds no keys. Why: Needed before recording others. |  |  | proposed |
+| **Conformance suite** | Language-neutral test cases (events in, expected views out) that every port must pass. Why: Rewrite safety (D-030). |  |  | proposed |
+| **Chain link** | A signed statement tying an identity key to a blockchain wallet. Why: Q36. |  |  | proposed |
+| **Core** | Nodach's technical base (was 'foundation'). Placeholder name. |  |  | proposed |
+| **App** | Something built on the core. ActionMap is the first. |  | core | proposed |
+| **Pool** | All compute, storage and network your authorised peers and providers offer, used as one. |  |  | proposed |
+| **Provider** | An outside platform that adds capacity (Oracle, Groq, Gemini, GitHub...), on its own free or paid tier. |  |  | proposed |
+| **Placement rule** | Where a piece of data or work may run, set by its scope (e.g. private -> own devices only). |  | scope | proposed |
+| **Cascade** | The order that decides which setting wins when device, account, sub-account and group settings disagree. |  |  | proposed |
+| **Lock** | A charter mark that stops a lower level overriding a setting. |  | charter | proposed |
+| **Template** | A reusable bundle of charter, approval routes, scopes, maps and layout. Re-templating is a switch on it. |  | switch | proposed |
+| **Continuity** | Carrying on the same work on another device. |  |  | proposed |
+| **Delegation** | Proposed new name for ActionMap's hand-off (giving a step to an agent). |  | hand-off | proposed |
+| **Assurance level** | How much proof an action needs: silent, quarantine, witness, two-device confirm. |  |  | proposed |
+| **Trust signal** | What sets the assurance level: known device, usual network, sensitivity of the action, anything unusual. |  | assurance-level | proposed |
+| **Escalation** | Raising the assurance level for one action; always logged with its reason. |  | assurance-level | proposed |
+| **Replication minimum** | The fewest peers that must hold a piece of data, so no single device or provider can lose it. |  |  | proposed |
+
+## Changes
+
+None yet. Each term's first meaning is dated by its node.
+
+76 terms. Sources: CON-world-model, D-glossary-v2, 2026-11-29, GLOSSARY proposal round 2, 2026-11-03, GLOSSARY proposal, 2026-11-03, GLOSSARY v1, 2026-11-02.

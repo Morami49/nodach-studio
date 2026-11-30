@@ -2868,6 +2868,39 @@ async def s103_delivery_chain(b):
 SCENARIOS += [s103_delivery_chain]
 
 
+async def s104_definitions_planet(b):
+    """BQ-definitions-planet: Nowed opens Home → Definitions. Each glossary term is one node, in the glossary's order,
+    showing its meaning; terms that build on others are laid out by those links; an old Terms link lands here too."""
+    H = team_hub(); H["authors"] = True
+    n = [0]
+    def add(kind, item, body):
+        n[0] += 1
+        H["docs"].append({"doc_id": f"df{n[0]}", "event": {"ts": f"2026-11-29T2{n[0] % 10}:00:00.000Z", "kind": kind, "item": item, "body": body, "branch": "main",
+                          "author": {"id": "github:Morami49", "label": "Morami49", "role": "owner"}}})
+    for i, (slug, term, meaning, refs) in enumerate([("node", "Node", "Anything on the map.", ["DEF-peer"]), ("fact", "Fact", "Something that happened.", []),
+                                                     ("peer", "Peer", "Any running copy of the core.", [])]):
+        add("item.create", None, {"id": "DEF-" + slug, "type": "term", "title": term, "body": meaning, "status": "agreed", "refs": refs,
+                                  "meta": {"term": term, "section": "Where", "order": [2, 1, 3][i]}})
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, "home")
+    planets = [i for i in await world_ids(o) if i.startswith("pl:home:")]
+    await click_node(o, "pl:home:definitions"); await o.wait_for_timeout(800)
+    nodes = [i for i in await canvas_ids(o) if i.startswith("DEF-")]
+    text = await o.evaluate("(document.querySelector('.react-flow__node[data-id=\"DEF-fact\"]') || {}).innerText || ''")
+    pos = await o.evaluate("Object.fromEntries([...document.querySelectorAll('.react-flow__node[data-id^=\"DEF-\"]')].map(x => [x.dataset.id, x.getBoundingClientRect().x]))")
+    addr = await o.evaluate("location.hash")
+    await shot(o, "s104-1-definitions-planet")
+    await o.evaluate("location.hash = '#/home/term'"); await o.wait_for_timeout(600)
+    old = await o.evaluate("location.hash")
+    ok = ("pl:home:definitions" in planets and not any(p.startswith("pl:home:t:term") for p in planets) and sorted(nodes) == ["DEF-fact", "DEF-node", "DEF-peer"]
+          and "Something that happened" in text and pos.get("DEF-node", 0) < pos.get("DEF-peer", 0) and addr == "#/home/definitions"
+          and old == "#/home/definitions" and not o.errors)
+    return ok, f"planets={planets}, nodes={nodes}, fact says meaning={'Something that happened' in text}, node left of peer={pos}, address={addr}, old link={old}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s104_definitions_planet]
+
+
 async def main():
     results = []
     async with async_playwright() as pw:
