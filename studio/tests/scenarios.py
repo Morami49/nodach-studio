@@ -2901,6 +2901,77 @@ async def s104_definitions_planet(b):
 SCENARIOS += [s104_definitions_planet]
 
 
+async def s105_switch_a_layout(b):
+    """BQ-switches slice 1: Nowed makes a switch on Home → Switches; it forks a record branch and turns on. He drags a
+    node on the Definitions planet: the move is written to the switch's branch, he sees it, Nassar still sees main.
+    Off shows main again; merge makes it everyone's. A switch whose end date has passed shows as ended and its
+    layout isn't applied."""
+    H = team_hub(); H["authors"] = True
+    n = [0]
+    def add(kind, item, body, branch="main"):
+        n[0] += 1
+        H["docs"].append({"doc_id": f"sw{n[0]}", "event": {"ts": f"2026-11-29T10:{n[0]:02d}:00.000Z", "kind": kind, "item": item, "body": body, "branch": branch,
+                          "author": {"id": "github:Morami49", "label": "Morami49", "role": "owner"}}})
+    for slug in ("alpha", "beta"):
+        add("item.create", None, {"id": "DEF-" + slug, "type": "term", "title": slug.title(), "body": "A test term.", "status": "agreed", "refs": []})
+    # an old switch whose end date has passed, with a layout on its branch
+    add("branch.create", None, {"name": "sw-old", "fork_ts": "2026-11-29T10:02:30.000Z", "from": "main"})
+    add("item.create", None, {"id": "SW-old", "type": "setting", "title": "Old try", "status": "on", "refs": [],
+                              "meta": {"rswitch": {"branch": "sw-old", "owner": "github:Morami49", "audience": "owner", "touches": "layouts", "ends": "2026-01-01"}}})
+    add("canvas.layout", None, {"board": "planet:home:definitions", "moves": {"DEF-beta": [900, 900]}}, branch="sw-old")
+    pos = lambda p, i: p.evaluate(f"(document.querySelector('.react-flow__node[data-id=\"{i}\"]') || {{style:{{}}}}).style.transform || ''")
+    async def defs(p):
+        await click_node(p, "pl:home:definitions"); await p.wait_for_timeout(700)
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, "home")
+    await click_node(o, "pl:home:switches"); await o.wait_for_timeout(600)
+    old_label = await o.evaluate("(document.querySelector('[data-id=\"sw:SW-old\"]') || {}).innerText || ''")
+    await open_ctl(o, "ctl:switch")
+    await o.fill("#wcSwTitle", "Definitions in a new order")
+    await act(o, "ctl:switch", "swnew", 900)
+    made = [(x["event"]["kind"], x["event"].get("branch"), (x["event"]["body"].get("meta") or {}).get("rswitch", {}).get("branch") or x["event"]["body"].get("name")) for x in H["posts"]]
+    sid = next((x["event"]["body"]["id"] for x in H["posts"] if x["event"]["kind"] == "item.create"), "")
+    br = next((x["event"]["body"]["name"] for x in H["posts"] if x["event"]["kind"] == "branch.create"), "")
+    banner = await o.locator("#swBanner").count()
+    await o.click('#worldCrumbs [data-wgo="home"]:not([data-wpl])'); await o.wait_for_timeout(600)
+    await defs(o)
+    a0, b0 = await pos(o, "DEF-alpha"), await pos(o, "DEF-beta")
+    box = await o.locator('.react-flow__node[data-id="DEF-alpha"]').bounding_box()
+    await o.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2); await o.mouse.down()
+    await o.mouse.move(box["x"] + box["width"] / 2 + 260, box["y"] + box["height"] / 2 + 40, steps=12); await o.mouse.up()
+    await o.wait_for_timeout(900)
+    lay = [x["event"] for x in H["posts"] if x["event"]["kind"] == "canvas.layout"]
+    a1 = await pos(o, "DEF-alpha")
+    await shot(o, "s105-1-switch-on-moved")
+    # Nassar sees main
+    nn = await open_teams_canvas(b, H, "nassar", False)
+    await fly_to_system(nn, "home"); await defs(nn)
+    a_other = await pos(nn, "DEF-alpha")
+    # off: Nowed sees main again
+    await o.click("#swBannerOff"); await o.wait_for_timeout(900)
+    a_off = await pos(o, "DEF-alpha")
+    # on, then merge: everyone sees it
+    await o.click('#worldCrumbs [data-wgo="home"]:not([data-wpl])'); await o.wait_for_timeout(500)
+    await click_node(o, "pl:home:switches"); await o.wait_for_timeout(500)
+    await open_ctl(o, "sw:" + sid); await act(o, "sw:" + sid, "swon", 900)
+    await open_ctl(o, "sw:" + sid); await act(o, "sw:" + sid, "swmerge", 900)
+    kinds = [x["event"]["kind"] + ":" + str(x["event"]["body"].get("status") or x["event"]["body"].get("name") or "") for x in H["posts"]]
+    m2 = await open_teams_canvas(b, H, "nassar", False)
+    await fly_to_system(m2, "home"); await defs(m2)
+    a_merged = await pos(m2, "DEF-alpha")
+    await shot(o, "s105-2-merged")
+    ok = (("branch.create", "main", br) in made and sid.startswith("SW-") and br.startswith("sw-") and banner == 1
+          and len(lay) == 1 and lay[0].get("branch") == br and lay[0]["body"].get("board") == "planet:home:definitions"
+          and a1 != a0 and a_other == a0 and a_off == a0 and "status:off" in kinds and "status:on" in kinds
+          and f"branch.merge:{br}" in kinds and "status:merged" in kinds and a_merged == a1
+          and "ENDED (date passed)" in old_label and b0 and "900" not in b0 and not o.errors and not nn.errors)
+    return ok, (f"made={made}, banner={banner}, layout={[(e.get('branch'), e['body'].get('board')) for e in lay]}, before={a0}, moved={a1}, "
+                f"nassar={a_other}, off={a_off}, merged for nassar={a_merged}, kinds={kinds}, old={old_label!r}, beta={b0}, errors={(o.errors + nn.errors)[:2]}")
+
+
+SCENARIOS += [s105_switch_a_layout]
+
+
 async def main():
     results = []
     async with async_playwright() as pw:
