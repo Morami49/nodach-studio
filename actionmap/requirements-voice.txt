@@ -1,7 +1,7 @@
 # speech on the laptop (CPU)
 sounddevice>=0.4
 numpy>=1.26
-faster-whisper>=1.0
+faster-whisper>=1.2.1
 pyttsx3>=2.90
 # optional wake word
 openwakeword>=0.6
