@@ -873,7 +873,7 @@ async function write(kind, item, body, opts={}){
   // Never write "before" something already seen: a device with a slow clock still lands after what it's responding to.
   const latest = S.events.length ? Date.parse(S.events[S.events.length-1].ts) : 0;
   const ts = new Date(Math.max(Date.now(), (isNaN(latest) ? 0 : latest) + 1)).toISOString();
-  const ev = {ts, kind, item:item||null, branch:S.branch, body:body||{},
+  const ev = {ts, kind, item:item||null, branch:opts.branch||S.branch, body:body||{},
               author:{id:S.me||"unknown", role:S.owner?"owner":"member", label:S.owner?"Nowed":"Member"}};
   if (S.profile) ev.author.profile = S.profile.id;   // B-profile-windows: every write names this window's profile
   const isPrivate = opts.private || (kind==="item.create" && body?.private) || (item && F.items.get(item)?.private);
@@ -917,11 +917,14 @@ function renderBanners(){
   const b = [];
   if (S.asof) b.push(`<div class="banner"><b>Viewing ${S.asof==="0"?"the genesis record":"as of "+esc(S.asof.slice(0,16).replace("T"," "))}.</b> Nothing can be changed from the past. <button id="toLive">Return to live</button></div>`);
   if (S.branch !== "main") b.push(`<div class="banner">You're on branch <b class="mono">${esc(S.branch)}</b>. Changes here stay on this branch until it's merged into main. <button id="toMain">Back to main</button></div>`);
+  const sw = swActive();
+  if (sw) b.push(`<div class="banner" id="swBanner">Switch on: <b>${esc(sw.title)}</b>. Nodes you drag on a planet move only for you, on its record branch, until you merge it. <button id="swBannerOff">Turn off</button></div>`);
   if (S.canWrite === false) b.push(`<div class="banner"><b>View only.</b> You can read everything and copy the context pack, but not change anything. Ask the owner for Contributor access to answer.</div>`);
   if (S.windowFull && S.olderState==="failed") b.push(`<div class="banner">This Studio has more than 1,000 changes and the older ones couldn't be loaded just now, so some items may look out of date. Reload to try again.</div>`);
   $("#banners").innerHTML = b.join("");
   const l = $("#toLive"); if (l) l.onclick = () => { S.asof = null; refresh(); };
   const m = $("#toMain"); if (m) m.onclick = () => { S.branch = "main"; refresh(); };
+  const o = $("#swBannerOff"); if (o) o.onclick = async () => { if (await write("status", sw.id, {status:"off"})) toast("Switch off: you see main's layout again."); };
 }
 
 /* ---------------------------------------------------------------- map */
@@ -2882,6 +2885,27 @@ async function worldAct(act, card, b){
   const PROF = /^[A-Za-z0-9_.:-]{1,80}$/;
   b.disabled = true;
   try {
+    if (act === "swnew"){ const title = val("wcSwTitle"), ends = val("wcSwEnds");
+      if (!S.owner) return note("In this first version only the hub's owner makes switches.");
+      if (!title) return note("Say what the switch changes.");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(ends) || ends < swToday()) return note("Pick an end date from today on.");
+      const sid = "SW-" + Date.now().toString(36), branch = "sw-" + sid.slice(3).toLowerCase();
+      if (!await write("branch.create", null, {name:branch, fork_ts:new Date().toISOString(), from:"main", switch:sid}, {branch:"main"})) return;
+      if (await write("item.create", null, {id:sid, type:"setting", title, status:"on", refs:["D-switches"],
+          body:`Switch: ${title}. It changes layouts only, and only its owner sees it while it's on (BQ-switches slice 1).`,
+          meta:{rswitch:{branch, owner:S.me, audience:"owner", touches:"layouts", ends}}}, {branch:"main"}))
+        done(["wcSwTitle", "wcSwEnds"], "Switch on. Drag nodes on any planet: only you see where they land.");
+      return; }
+    if (["swon", "swoff", "swmerge", "swend"].includes(act)){ const it = F.items.get(b.dataset.sw); if (!it) return;
+      if (!swMine(it)) return note("Only its owner can do that.");
+      const st = swState(it);
+      if (act === "swon" && st !== "off") return note(st === "expired" ? "Its end date has passed. Merge it or end it." : "It's already " + st + ".");
+      if (act === "swmerge"){ if (!["on", "off", "expired"].includes(st)) return note("It's already " + st + ".");
+        if (!await write("branch.merge", null, {name:it.meta.rswitch.branch, into:"main", switch:it.id}, {branch:"main"})) return; }
+      const to = {swon:"on", swoff:"off", swmerge:"merged", swend:"ended"}[act];
+      if (await write("status", it.id, {status:to}, {branch:"main"})){ delete S.ctlNote[id];
+        toast({on:"Switch on: only you see its layouts.", off:"Switch off: you see main's layout.", merged:"Merged: everyone now sees its layouts.", ended:"Ended: its layouts are dropped."}[to]); refresh(); }
+      return; }
     if (act === "create"){ if (!val("wcLabel")) return note("Give the teamspace a name.");
       if (await createSpace(card.querySelector("#wcLabel"), card.querySelector("[data-note]"))){ delete S.ctlTyped.wcLabel; delete S.ctlNote[id]; } return; }
     if (act === "join") return joinSpace(b.dataset.ts, b.dataset.prof, T);
@@ -3018,6 +3042,60 @@ function tsItemData(it){ const c = codeOf(it.id);
    the detail panel. Nothing here writes. The as-of slider works as everywhere: F is folded as of that point and
    systems created later aren't drawn yet. */
 S.world = null;   // {sys: system id or null (galaxy), planet: planet key or null, node: canvas id or null}
+/* BQ-switches slice 1 (D-switches, 325a a; DEF-switch). A switch is a node (SW-…, meta.rswitch) on Home's Switches planet:
+   what it changes, its owner, its audience (slice 1: the owner only), what it touches (slice 1: layouts, i.e. where nodes sit
+   on a planet) and its end date. Creating it forks a record branch (branch.create) and turns it on; on, off, merged and ended
+   are status events, so each click is on the record like any answer. While it's on, the owner's drags on any planet are
+   canvas.layout events written to the switch's branch, and only the owner's page applies them; everyone else folds main.
+   Merge is branch.merge (the layouts become main's); ending it, or its end date passing, leaves the branch unmerged.
+   (Not the access SWITCHES of BQ-access-model, which are permissions a role holds.) */
+const SW_DAYS = 14, SW_WORD = {on:"ON", off:"OFF", expired:"ENDED (date passed)", merged:"MERGED", ended:"ENDED", withdrawn:"WITHDRAWN"};
+const swAll = () => [...F.items.values()].filter(i => i.meta?.rswitch);
+const swMine = it => !!S.me && it.meta.rswitch.owner === S.me;
+const swToday = () => new Date().toISOString().slice(0, 10);
+function swState(it){
+  if (["merged","ended","withdrawn"].includes(it.status)) return it.status;
+  if ((it.meta.rswitch.ends || "9999-12-31") < swToday()) return "expired";
+  return it.status === "on" ? "on" : "off";
+}
+// the switch whose layouts this page shows: mine, on and not past its end date (the latest one turned on wins)
+function swActive(){
+  let best = null, at = "";
+  for (const it of swAll()) if (swMine(it) && swState(it) === "on"){
+    const t = [...it.history].reverse().find(h => h.kind === "status" || h.kind === "item.create")?.ts || "";
+    if (t >= at){ best = it; at = t; } }
+  return best;
+}
+// saved places on one planet (board "planet:<system>:<planet>"): main's, then the active switch's branch on top
+function worldPos(board){
+  const br = swActive()?.meta.rswitch.branch, pos = {};
+  const evs = F.evs.filter(e => e.kind === "canvas.layout")
+    .concat(br ? S.events.filter(e => e.branch === br && e.kind === "canvas.layout" && (!S.asof || e.ts <= S.asof)) : [])
+    .sort((a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0);
+  for (const e of evs) if (e.body?.board === board)
+    for (const [id, xy] of Object.entries(e.body.moves || {})) if (Array.isArray(xy) && isFinite(xy[0]) && isFinite(xy[1])) pos[id] = [+xy[0], +xy[1]];
+  return pos;
+}
+async function swMove(sw, board, moves){ if (writable()) await write("canvas.layout", null, {board, moves}, {branch:sw.meta.rswitch.branch}); }
+function swBody(it){
+  const r = it.meta.rswitch, st = swState(it), mine = swMine(it), can = mine && writable();
+  const btn = (act, label, primary) => `<button ${primary ? 'class="primary" ' : ""}data-act="${act}" data-sw="${esc(it.id)}" ${can ? "" : "disabled"}>${label}</button>`;
+  const live = st === "on" || st === "off", acts = st === "on" ? btn("swoff", "Turn off") : st === "off" ? btn("swon", "Turn on", true) : "";
+  return `<p>${esc(it.title)}</p>
+    <p class="mute">Owner ${esc(r.owner)} · who sees it: ${r.audience === "owner" ? "only its owner" : esc(r.audience)} · touches: ${esc(r.touches)} · record branch <span class="mono">${esc(r.branch)}</span> · ends ${esc(r.ends)}</p>
+    ${st === "expired" ? `<p>Its end date has passed, so it's off. Merge it to keep its layouts, or end it.</p>` : ""}
+    ${st === "merged" ? `<p>Merged into main: everyone sees its layouts.</p>` : st === "ended" ? `<p>Ended: its branch was left unmerged, so nobody sees its layouts.</p>` : ""}
+    ${live || st === "expired" ? `<div class="row">${acts}${btn("swmerge", "Merge into main")}${btn("swend", "End it")}</div>` : ""}
+    ${st === "on" ? `<p class="mute">While it's on, drag nodes on any planet: only you see where they land.</p>` : ""}
+    ${!mine ? `<p class="mute">Only its owner can turn it on, merge it or end it.</p>` : ""}${ctlNoteHtml("sw:" + it.id)}`;
+}
+function swNewBody(){
+  const can = S.owner && writable(), ends = ctlTyped("wcSwEnds", new Date(Date.now() + SW_DAYS * 864e5).toISOString().slice(0, 10));
+  return `<p class="mute">A switch tries a new layout on production. While it's on, only you see it. Merging it makes it everyone's; ending it throws it away.</p>
+    ${ctlIn("wcSwTitle", "What it changes, e.g. Definitions grouped by section", {max:120, dis:!can, label:"What the switch changes"})}
+    <div class="row"><label>Ends <input id="wcSwEnds" type="date" aria-label="End date" value="${esc(ends)}"${can ? "" : " disabled"}></label>
+    <button class="primary" data-act="swnew" ${can ? "" : "disabled"}>Create and turn on</button></div>${ctlNoteHtml("ctl:switch")}`;
+}
 const WORLD_ORDER = ["decision","question","finding","lead","story","term","asset","idea","setting","change"];
 function worldModel(){
   const T = TEAMS || foldTeams(S.events), me = myLogin(), spaces = new Set(T.spaces.keys()), out = [];
@@ -3061,27 +3139,29 @@ function worldPlanets(s){
     pl.push({key:"money", label:"Money", type:"setting", items:s.items.filter(i => i.meta?.money_rules)});
   }
   const steps = s.items.filter(i => i.meta?.step && !i.meta?.money_rules);   // W1c: planned automation steps get their own planet
-  const rest = s.items.filter(i => !i.meta?.money_rules && !i.meta?.step);
+  const sws = s.items.filter(i => i.meta?.rswitch);                           // BQ-switches: switches get their own planet
+  const rest = s.items.filter(i => !i.meta?.money_rules && !i.meta?.step && !i.meta?.rswitch);
   for (const t of WORLD_ORDER){ const xs = rest.filter(i => typeKey(i.type) === t); if (!xs.length) continue;
     // BQ-definitions-planet (319c a): terms are the Definitions planet, one node per word; engine/GLOSSARY.md is generated from it
     if (t === "term") pl.push({key:"definitions", label:"Definitions", type:t, items:defsOrder(xs)});
     else pl.push({key:"t:" + t, label:PLURAL[t] || TYPES[t] + "s", type:t, items:xs}); }
   if (steps.length) pl.push({key:"steps", label:"Automation", type:"change", items:steps});
+  if (s.kind === "home" && (sws.length || S.owner)) pl.push({key:"switches", label:"Switches", type:"setting", switches:sws});
   if (s.shared.length) pl.push({key:"shared", label:"Shared in", type:"asset", items:s.shared});
   // 310a a: the delivery chain, drawn from the deploy records the hub already keeps (RUNS-hub-deploy)
   if (s.kind === "home"){ const d = deliveryChain(); if (d.length) pl.push({key:"delivery", label:"Delivery", type:"change", delivery:d}); }
-  for (const p of pl) p.count = (p.profiles || p.roles || p.items || p.delivery).length;
+  for (const p of pl) p.count = (p.profiles || p.roles || p.items || p.delivery || p.switches).length;
   return pl;
 }
 const worldNodes = s => s.items.length + s.shared.length;
 const planetCount = p => `${p.count} ${p.profiles ? "profile" : p.roles ? "role" : "node"}${p.count === 1 ? "" : "s"}`;
-const openable = id => /^(sys|ctl|prof|role|dl):/.test(id || "");
+const openable = id => /^(sys|ctl|prof|role|dl|sw):/.test(id || "");
 function enterWorld(){ S.world = {sys:null, planet:null, node:null}; S.sel = null; S.worldFly = false; if (S.view !== "map") show("map"); renderMap(true); }
 function worldGo(sys, planet){ S.world = {sys, planet:planet || null, node:null}; S.worldOpen = null; S.sel = null; S.worldFly = true; renderMap(true); }
 /* W0: every place has an address, #/<system>/<planet>/<node> (#/ alone is the Galaxy), so Back, reload and pasted links
    land on the same place. Item addresses (#D-001) keep working: they fly to the node's place. */
 const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => slug === "term" ? "definitions"   // old Terms links land on Definitions
-  : ["members","roles","money","shared","steps","delivery","definitions"].includes(slug) ? slug : "t:" + slug;
+  : ["members","roles","money","shared","steps","delivery","definitions","switches"].includes(slug) ? slug : "t:" + slug;
 function worldAddress(w){ return "#/" + [w.sys, w.sys && w.planet && planetSlug(w.planet), w.sys && w.planet && w.node].filter(Boolean).map(encodeURIComponent).join("/"); }
 function parseWorld(hash){
   if (!/^#\//.test(hash || "")) return null;
@@ -3181,6 +3261,8 @@ function renderWorld(relayout){
   restoreInsp();   // the node card borrows #insp; give it back before React redraws the card
   worldBar(s, pl);
   const nodes = [], edges = [];
+  // BQ-switches: a planet of nodes remembers where they sit (board per planet); only a switch that's on can move them
+  const board = s && pl ? "planet:" + s.id + ":" + pl.key : null, sw = swActive(), movable = !!pl?.items && writable();
   const mk = (id, x, y, type, label, title, filled, extra) => nodes.push({id, type:"item", position:{x, y}, selected:id === w.node,
     data:{type, label, title, n:filled ? 1 : 0, open:false, closed:false, priv:false, dim:false, ...(extra || {})}});
   const edge = (a, b, label) => edges.push({id:a + ">" + b, source:a, target:b, label, style:{stroke:"var(--mute)", strokeWidth:1, strokeDasharray:"2 4"},
@@ -3232,6 +3314,13 @@ function renderWorld(relayout){
           style:{stroke:d.state === "deployed" ? "var(--mute)" : "var(--bad)", strokeWidth:d.state === "deployed" ? 1 : 1.5}});
       });
     }
+    else if (pl.switches){   // BQ-switches slice 1
+      hint = "A switch tries a new layout on production · only you see it while it's on · merging makes it everyone's";
+      pl.switches.forEach((it, i) => { const st = swState(it);
+        ctl("sw:" + it.id, Math.floor(i / ROWS) * 330, (i % ROWS) * 84, "setting", `SWITCH · ${SW_WORD[st]} · ends ${it.meta.rswitch.ends}`,
+          it.title, {filled:st === "on", dim:!["on", "off"].includes(st), body:() => swBody(it)}); });
+      if (S.owner) ctl("ctl:switch", -420, 0, "idea", "+ NEW SWITCH", "Try a new layout that only you see", {action:true, body:swNewBody});
+    }
     else if (pl.roles){   // BQ-access-model step 2: each role is a node; open, it shows its switches and who holds it
       const T = TEAMS || foldTeams(S.events), mine = T.switches(myLogin(), s.id);
       hint = `Click a role to see its switches and who holds it · you hold ${mine.size} of ${SWITCHES.length} switches here`;
@@ -3240,8 +3329,8 @@ function renderWorld(relayout){
       worldRoleControls(ctl, s, -420, 0);
     }
     else {
-      const ids = new Set(pl.items.map(i => i.id)), rels = canvasLayout().rels, flow = flowLayout(pl.items);
-      pl.items.forEach((it, i) => { const d = tsItemData(it), [x, y] = flow ? flow.get(it.id) : [Math.floor(i / ROWS) * 300, (i % ROWS) * 84];
+      const ids = new Set(pl.items.map(i => i.id)), rels = canvasLayout().rels, flow = flowLayout(pl.items), saved = worldPos(board);
+      pl.items.forEach((it, i) => { const d = tsItemData(it), [x, y] = saved[it.id] || (flow ? flow.get(it.id) : [Math.floor(i / ROWS) * 300, (i % ROWS) * 84]);
         if (S.sel === it.id)   // W1c (205b b): the node's own detail opens in the node itself, not in a side panel
           nodes.push({id:it.id, type:"control", position:{x, y}, zIndex:20, selected:true,
             data:{type:d.type, label:(it.private ? "🔒 " : "") + d.label, title:d.title, open:true, wide:true, html:'<div class="nd-host" data-host></div>'}});
@@ -3258,6 +3347,7 @@ function renderWorld(relayout){
       }
     }
   }
+  if (sw && movable) hint += " · switch on: drag nodes to rearrange (only you see it)";
   if (relayout) canvasFitKey++;
   if (!missing) worldHash();
   S.worldHere = !s ? sys.map(x => ({id:"sys:" + x.id, label:x.label, note:`${worldPlanets(x).length} planets · ${worldNodes(x)} nodes`}))
@@ -3265,6 +3355,7 @@ function renderWorld(relayout){
     : pl.profiles ? pl.profiles.map(p => ({id:"prof:" + p.pid, label:p.pid, note:p.role}))
     : pl.roles ? pl.roles.map(r => ({id:"role:" + r.id, label:r.name, note:roleNote(s.t, r)}))
     : pl.delivery ? pl.delivery.map(d => ({id:d.id, label:d.build + " · " + d.state, note:d.title}))
+    : pl.switches ? pl.switches.map(i => ({id:"sw:" + i.id, label:i.title, note:SW_WORD[swState(i)]}))
     : pl.items.map(i => ({id:i.id, label:i.title || i.id, note:i.id}));
   if (!S.sel && S.view === "map") renderInspector();
   const none = () => {}, fly = S.worldFly; S.worldFly = false;
@@ -3273,10 +3364,10 @@ function renderWorld(relayout){
   document.querySelector("main").classList.toggle("nopanel", !S.selStep && (!S.sel || S.worldShown.has(S.sel)));
   if (S.worldPendingSel && F.items.has(S.worldPendingSel)){ const id = S.worldPendingSel; S.worldPendingSel = null; setTimeout(() => select(id)); }   // a pasted link that came before the data
   const T0 = TEAMS || foldTeams(S.events), r0 = s?.kind === "teamspace" ? T0.roleOf(myLogin(), s.id) : null;
-  const linkable = !!pl && !pl.profiles && !pl.roles && s?.kind === "teamspace" && (r0 === "owner" || r0 === "member") && writable();
+  const linkable = !!pl?.items && s?.kind === "teamspace" && (r0 === "owner" || r0 === "member") && writable();
   window.NodachCanvas.render(el, {nodes, edges, sel:S.worldOpen || w.node, can:linkable, connect:linkable, focus:hint, dark:document.documentElement.dataset.theme === "dark",
     fit:!!relayout, fitKey:canvasFitKey, flyMs:fly ? 600 : 0, onSelect:worldSelect, focusNode:S.worldOpen || (S.sel && S.worldShown.has(S.sel) ? S.sel : null),
-    focusKey:S.worldOpenKey + ":" + (S.sel || ""), onMove:none, onConnect:canvasConnect, onFrame:none, isStep:() => false,
+    focusKey:S.worldOpenKey + ":" + (S.sel || ""), move:!!sw && movable, onMove:sw && movable ? moves => swMove(sw, board, moves) : none, onConnect:canvasConnect, onFrame:none, isStep:() => false,
     onWire:none, onMixed:none, onStep:none, onAddStep:none, onTemplate:none, onStepMove:none});
   if (S.sel) mountInsp();
 }
@@ -4224,13 +4315,15 @@ function Inner(p) {
   useEffect(() => { if (p.focusNode) setTimeout(() => rf.fitView({ nodes: [{ id: p.focusNode }], padding: .5, maxZoom: 1.1, duration: 300 }), 140); }, [p.focusKey]);   // W1b: a control grown open comes into view
   const onNodesChange = useCallback(ch => setNodes(ns => applyNodeChanges(ch, ns)), []);
   const onNodeDragStop = useCallback((_, __, dragged) => {
-    if (!p.can) return;
+    if (!p.can && !p.move) return;
+    if (!p.can){ const moves = {}; for (const n of dragged) if (n.type === "item") moves[n.id] = [Math.round(n.position.x), Math.round(n.position.y)];
+      if (Object.keys(moves).length) p.onMove(moves); return; }   // BQ-switches: moving only, no frames or steps
     const moves = {}, frames = [];
     for (const n of dragged) { if (n.type === "frame") frames.push(n); else if (n.type === "item") moves[n.id] = [Math.round(n.position.x), Math.round(n.position.y)]; }
     if (Object.keys(moves).length) p.onMove(moves);
     for (const f of frames) p.onFrame({ id: f.id, x: Math.round(f.position.x), y: Math.round(f.position.y) });
     for (const n of dragged) if (n.type === "step") p.onStepMove(n.id, Math.round(n.position.x), Math.round(n.position.y));
-  }, [p.can, p.onMove, p.onFrame]);
+  }, [p.can, p.move, p.onMove, p.onFrame]);
   const onConnect = useCallback(c => {
     if (!p.can || c.source === c.target) return;
     const a = p.isStep(c.source), b = p.isStep(c.target);
