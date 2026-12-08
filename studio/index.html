@@ -1613,7 +1613,7 @@ function wordsThen(text, ts){
 function wordsThenHtml(it){
   const created = it.history.find(h => h.kind === "item.create" || h.kind === "genesis")?.ts || "";
   const ns = wordsThen(it.title + "\n" + it.body, created);
-  return ns.length ? `<div class="hint" id="inspTerms" data-nodach-part="item.terms">On this record's date (${esc(created.slice(0, 10))}): ${ns.map(n =>
+  return ns.length ? `<div class="mute" id="inspTerms" data-nodach-part="item.terms" style="font-size:13px">On this record's date (${esc(created.slice(0, 10))}): ${ns.map(n =>
     `<b>${esc(n.word)}</b> meant ${esc(n.meant)}${n.old ? ` <button class="link" data-go="${esc(n.old)}">${esc(n.old)}</button>` : ""} (changed ${esc(n.until)})`).join("; ")}.</div>` : "";
 }
 
