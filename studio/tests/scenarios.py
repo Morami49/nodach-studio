@@ -16,6 +16,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from playwright.async_api import async_playwright
@@ -143,7 +144,11 @@ def nav_init(classic=True, env=None):
     # W0: the map is always the Galaxy (R-261125-201 took Whole graph out of the interface); scenarios written for the
     # whole graph still reach it through a test-only switch until the W steps move them (s92+ clear it)
     act += ';localStorage.setItem("studio.test.wholeGraph","1")'
-    js = 'try{if(!sessionStorage.getItem("navInit")){sessionStorage.setItem("navInit","1");' + act + '}}catch(e){}'
+    # F-s58-classic-lost: the "first load" mark used to live in sessionStorage alone, and about 1 run in 10 (after s57)
+    # Chromium came back from a reload with it gone while localStorage was kept, so this ran again and removed the
+    # Classic tabs choice s58 had just saved. window.name survives a reload in the same tab, so it carries the mark too.
+    js = ('try{if(!/(^|;)navInit(;|$)/.test(window.name) && !sessionStorage.getItem("navInit")){'
+          'window.name = (window.name ? window.name + ";" : "") + "navInit"; sessionStorage.setItem("navInit","1");' + act + '}}catch(e){}')
     return js + (f'window.__nodachEnv={json.dumps(env)};' if env else '')
 
 
@@ -2269,6 +2274,8 @@ async def open_teams_canvas(b, H, login, owner):
     p = await open_teams_hub(b, H, login, owner)
 
     async def vendor(route):
+        # STUDIO_SLOW_CANVAS=3 serves the canvas module 3 s late, as a slow runner does (F-s92-back-flaky)
+        if os.environ.get("STUDIO_SLOW_CANVAS"): await asyncio.sleep(float(os.environ["STUDIO_SLOW_CANVAS"]))
         f = VENDOR / route.request.url.split("?")[0].rsplit("/", 1)[-1]
         if f.exists():
             return await route.fulfill(body=f.read_bytes(), content_type="text/javascript" if f.suffix == ".js" else "text/css")
@@ -2403,6 +2410,16 @@ async def s91_insydr_member_sees_only_insydr(b):
 SCENARIOS += [s90_galaxy_travel_as_owner, s91_insydr_member_sees_only_insydr]
 
 # ---------------------------------------------------------------- PLAN-world-ui W0: the map is a place you're in
+async def settle(p, cond, at_least, timeout=15000):
+    """Wait until cond holds in the page (up to timeout ms, then carry on so the check reports what it saw), but never
+    less than at_least ms, so a step that passed before still gives the page the same time to settle."""
+    t0 = time.monotonic()
+    try: await p.wait_for_function(cond, timeout=timeout)
+    except Exception: pass
+    left = at_least - (time.monotonic() - t0) * 1000
+    if left > 0: await p.wait_for_timeout(left)
+
+
 async def s92_galaxy_is_home_and_places_have_links(b):
     """W0: with no choice saved, the map opens on the Galaxy. Each place Nowed flies to gets an address (#/system,
     #/system/planet, #/system/planet/node); Back goes to where he was, reload keeps him there, and a pasted link to a
@@ -2417,7 +2434,8 @@ async def s92_galaxy_is_home_and_places_have_links(b):
     first = await o.evaluate("({hash: location.hash, bar: !!document.querySelector('#worldBar')})")
     here = await o.locator(f'.react-flow__node[data-id="sys:{ts}"]').all_text_contents()
     await shot(o, "s92-1-opens-on-galaxy")
-    await o.locator(f'.react-flow__node[data-id="sys:{ts}"]').focus(); await o.keyboard.press("Enter"); await o.wait_for_timeout(700)
+    await o.locator(f'.react-flow__node[data-id="sys:{ts}"]').focus(); await o.keyboard.press("Enter")
+    await settle(o, f"location.hash === {json.dumps('#/' + ts)}", 700)
     by_keys = await o.evaluate("location.hash")
     await shot(o, "s92-2-keyboard-flies-to-system")
     await click_node(o, f"pl:{ts}:t:idea"); await o.wait_for_timeout(600)
@@ -2436,9 +2454,12 @@ async def s92_galaxy_is_home_and_places_have_links(b):
     await back_to(f"#/{ts}")
     back2 = await o.evaluate("location.hash")
     await shot(o, "s92-4-back-twice-to-system")
-    await o.reload(); await o.wait_for_timeout(2600)
+    # F-s92-back-flaky: a reload and a pasted link are full page loads; on a slow runner the canvas module and the data
+    # land later than the fixed 2.6-2.8 s this used to wait, so wait for the place itself (the page now waits for both)
+    await o.reload(); await settle(o, f"!!S.world && S.world.sys === {json.dumps(ts)}", 2600)
     kept = await o.evaluate("({hash: location.hash, sys: S.world && S.world.sys})")
-    await o.goto(f"http://hub.test/studio#/{ts}/idea/{ids['Plan']}"); await o.wait_for_timeout(2800)
+    await o.goto(f"http://hub.test/studio#/{ts}/idea/{ids['Plan']}")
+    await settle(o, f"S.sel === {json.dumps(ids['Plan'])} && (document.querySelector('#worldCrumbs') || {{}}).innerText?.includes('Ideas')", 2800)
     pasted = await o.evaluate("({sel: S.sel, crumbs: (document.querySelector('#worldCrumbs') || {}).innerText || ''})")
     await shot(o, "s92-5-pasted-link-opens-node")
     await o.locator('#worldCrumbs [data-wgo=""]').click(); await o.wait_for_timeout(600)
@@ -3161,6 +3182,18 @@ async def main():
         # STUDIO_CHROME: use an installed Chrome instead of Playwright's (e.g. where its download is blocked)
         b = await pw.chromium.launch(executable_path=os.environ["STUDIO_CHROME"]) if os.environ.get("STUDIO_CHROME") else await pw.chromium.launch()
         only = os.environ.get("STUDIO_ONLY")
+        # STUDIO_THROTTLE=6 slows every page's CPU sixfold, like a busy CI runner: the way to make timing flakes show
+        # up locally (#54, F-s92-back-flaky, F-s58-classic-lost) before trusting a fix
+        if os.environ.get("STUDIO_THROTTLE"):
+            rate, new_context = float(os.environ["STUDIO_THROTTLE"]), b.new_context
+            async def throttled_context(*a, **k):
+                ctx = await new_context(*a, **k)
+                async def slow(page):
+                    try: await (await ctx.new_cdp_session(page)).send("Emulation.setCPUThrottlingRate", {"rate": rate})
+                    except Exception: pass
+                ctx.on("page", lambda page: asyncio.ensure_future(slow(page)))
+                return ctx
+            b.new_context = throttled_context
         for sc in [x for x in SCENARIOS if not only or x.__name__.split("_")[0] in only.split(",")]:
             try:
                 ok, note = await sc(b)
