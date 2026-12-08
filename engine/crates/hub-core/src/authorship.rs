@@ -23,6 +23,15 @@ fn authored_by(ev: &Value, login: &str) -> bool {
         .is_some_and(|a| a.eq_ignore_ascii_case(&format!("github:{}", login.trim())))
 }
 
+/// BQ-k1-host: approving a code node is a person's click in Studio. An approval is a `status` "approved" on a
+/// CODE- node; K1 runs a version only once one exists without `via`. Agents propose versions through the connector;
+/// they never approve them, so the connector (write_event and import_studio_events) refuses these.
+pub fn connector_code_refusal(kind: &str, item: Option<&str>, body: &Value) -> Option<String> {
+    let approves = kind == "status" && body.get("status").and_then(Value::as_str) == Some("approved");
+    (approves && item.is_some_and(|i| i.starts_with("CODE-"))).then(|| format!(
+        "approving {} is a person's click in Studio (BQ-k1-host): agents propose code versions, people approve them", item.unwrap_or("")))
+}
+
 /// Why `login` may not put this event on the record, or None if it may.
 pub fn refusal(acc: &access::State, login: &str, ev: &Value) -> Option<String> {
     let kind = ev.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -134,6 +143,15 @@ mod tests {
         access::State::fold(&["Morami49".into()], &[
             ev("Morami49", "access.grant", None, json!({"login": "friend", "prefixes": ["INSYDR-"]})),
         ])
+    }
+
+    #[test]
+    fn the_connector_cannot_approve_code() {
+        let r = connector_code_refusal("status", Some("CODE-hello"), &json!({"status": "approved", "sha256": "ab"}));
+        assert!(r.is_some_and(|e| e.contains("person's click")));
+        assert!(connector_code_refusal("status", Some("CODE-hello"), &json!({"status": "off"})).is_none());
+        assert!(connector_code_refusal("status", Some("Q-x"), &json!({"status": "approved"})).is_none());
+        assert!(connector_code_refusal("item.edit", Some("CODE-hello"), &json!({"meta": {"code": {}}})).is_none());
     }
 
     #[test]

@@ -269,6 +269,20 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
   #asof{width:110px}
 }
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+/* K1 (BQ-k1-host): the dock where code nodes from the record draw, each in its own sealed box */
+#k1Dock{position:fixed;right:16px;bottom:16px;z-index:60;width:min(360px,calc(100vw - 32px));max-height:70vh;overflow:auto;background:var(--raise);
+  border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.18);padding:8px 10px;display:flex;flex-direction:column;gap:8px}
+#k1Dock[hidden],#k1Dock.k1-folded .k1-card{display:none}
+#k1Dock .k1-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#k1Dock .k1-card{border-top:1px solid var(--line);padding-top:6px;display:flex;flex-direction:column;gap:6px}
+#k1Dock .k1-title{font-weight:600}
+#k1Dock .k1-mute{color:var(--mute);font-size:12px}
+#k1Dock .k1-mono,#k1Dock .k1-src{font-family:var(--mono,ui-monospace,monospace);font-size:12px}
+#k1Dock .k1-src{white-space:pre-wrap;max-height:200px;overflow:auto;background:var(--surface);padding:6px;border-radius:6px;margin:4px 0}
+#k1Dock .k1-warn{color:var(--warn,#a4461a);font-size:13px}
+#k1Dock .k1-ask{font-size:13px;background:var(--surface);border-radius:8px;padding:6px 8px}
+#k1Dock .k1-row{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
+#k1Dock .k1-box{width:100%;height:120px;border:1px solid var(--line);border-radius:8px;background:#fff;display:block}
 </style>
 
 <header data-nodach-part="studio.header" id="hdr" data-open="false">
@@ -616,6 +630,266 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
 </main>
 
 <script>
+/* ---------------------------------------------------------------- K1, the tiny host (BQ-k1-host; R-261208-363 b; D-switches K1)
+   Runs code nodes from the record (type "code", id CODE-<name>, meta.code {lang:"js", api:1, source, sha256, owner}).
+   Written to stay small and self-contained: it knows nothing of Studio beyond the adapter given to attach() (events,
+   who is signed in, write, which nodes the viewer may read), so it can later be replaced by a signed node itself.
+   - Sealed box: each module runs in an iframe with sandbox="allow-scripts" (no same-origin: no cookies, no storage, no
+     page access) and a CSP with no network at all. It talks to the host only through the message API below.
+   - Approval: a version runs only once a person approved it in Studio: a status "approved" naming its sha256, not
+     written through the connector (the hub refuses connector approvals of CODE- nodes). On a switch's branch only the
+     switch's owner can approve, and only they run it; merging the branch puts version and approval on main, for everyone.
+   - Two slots per module per device (localStorage): current and previous. A new approved version becomes current and
+     the old one moves to previous.
+   - Health: the box must answer the host's hello within HELLO_MS and not throw for HEALTH_MS. Otherwise this device
+     marks that version bad, goes back to the previous slot by itself, and writes a finding (F-k1-<module>-<sha8>).
+   - Off switch per device: "Pause on this device" in the dock, or ?k1=off in the address.
+   Message API v1 (box → host): {t:"read", q:{ids?, type?}} → the nodes the viewer may read (id, type, title, status,
+   body; never private or code nodes); {t:"propose", write:{kind, item, body}} → shown to the person, written only if
+   they confirm (comment, answer, or a new idea, question, finding, lead or story); {t:"size", h}. Inside the box the
+   module runs in a Worker and calls nodach.ready(ctx => ...), nodach.draw(html), nodach.on(act, fn), nodach.read(q)
+   and nodach.propose(write). */
+window.NodachK1 = (() => {
+  const API = 1, KEY = "nodach.k1.", TIMING = window.__k1Timing || {};
+  const HELLO_MS = TIMING.hello || 3000, HEALTH_MS = TIMING.health || 30000;
+  const PROPOSE_KINDS = ["comment", "answer", "item.create"], PROPOSE_TYPES = ["idea", "question", "finding", "lead", "story"];
+  let A = null, dock = null;
+  const run = new Map();     // module id → {sha, slot, frame, card, started, hello, health, state, why}
+  const pending = new Map(); // module id → [{rid, write}] proposals waiting for the person
+  const ls = {
+    get(k){ try { return JSON.parse(localStorage.getItem(KEY + k) || "null"); } catch { return null; } },
+    set(k, v){ try { localStorage.setItem(KEY + k, JSON.stringify(v)); } catch {} } };
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[c]));
+  const off = () => { try { if (new URLSearchParams(location.search).get("k1") === "off") return true; } catch {} return ls.get("off") === true; };
+
+  /* sha256 of a UTF-8 string, hex. Plain code so the host also checks integrity where crypto.subtle is missing (http). */
+  const K = new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+  const shaMemo = new Map();
+  function sha256(str){
+    if (shaMemo.has(str)) return shaMemo.get(str);
+    const m = new TextEncoder().encode(str), l = m.length, n = ((l + 9 + 63) >> 6) << 6, b = new Uint8Array(n);
+    b.set(m); b[l] = 0x80; const dv = new DataView(b.buffer); dv.setUint32(n - 4, l * 8 >>> 0); dv.setUint32(n - 8, Math.floor(l / 0x20000000));
+    const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]), W = new Uint32Array(64);
+    const r = (x, k) => (x >>> k) | (x << (32 - k));
+    for (let o = 0; o < n; o += 64){
+      for (let i = 0; i < 16; i++) W[i] = dv.getUint32(o + i * 4);
+      for (let i = 16; i < 64; i++) W[i] = (W[i-16] + (r(W[i-15], 7) ^ r(W[i-15], 18) ^ (W[i-15] >>> 3)) + W[i-7] + (r(W[i-2], 17) ^ r(W[i-2], 19) ^ (W[i-2] >>> 10))) >>> 0;
+      let [a, bb, c, d, e, f, g, h] = H;
+      for (let i = 0; i < 64; i++){
+        const t1 = (h + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) >>> 0;
+        const t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & bb) ^ (a & c) ^ (bb & c))) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = bb; bb = a; a = (t1 + t2) >>> 0; }
+      H[0] += a; H[1] += bb; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+    }
+    const out = [...H].map(x => x.toString(16).padStart(8, "0")).join(""); shaMemo.set(str, out); return out;
+  }
+
+  /* The modules this viewer sees: main's code nodes, plus those on the branch of their own switch that touches code. */
+  function modules(){
+    const sw = A.codeSwitch(), mods = new Map();
+    for (const e of A.events()){
+      const b = e.body || {}, id = e.kind === "item.create" ? b.id : e.item;
+      if (!/^CODE-[A-Za-z0-9_.-]{1,80}$/.test(id || "") || A.inTeamspace(id)) continue;   // slice 1: Home only
+      if (e.kind === "item.create"){ if (b.type !== "code" || mods.has(id)) continue;
+        mods.set(id, {id, title:b.title || id, code:{...(b.meta?.code || {})}, from:e.branch || "main", stopped:b.status === "off", approvals:[]}); continue; }
+      const m = mods.get(id); if (!m) continue;
+      if (e.kind === "item.edit"){ if (b.title != null) m.title = b.title; if (b.meta?.code){ m.code = {...b.meta.code}; m.from = e.branch || "main"; } }
+      if (e.kind === "status"){
+        // a person's click (no via), on main, or on a switch's branch by that switch's owner (then it holds after a merge too)
+        if (b.status === "approved"){ if (b.sha256 && !e.via && ((e.branch || "main") === "main" || (e.author?.id && e.author.id === A.branchOwner(e.branch))))
+          m.approvals.push({sha:b.sha256, by:e.author?.id, ts:e.ts, branch:e.branch || "main"}); }
+        else m.stopped = ["off", "withdrawn"].includes(b.status);
+      }
+    }
+    for (const m of mods.values()){
+      const c = m.code, src = typeof c.source === "string" ? c.source : "";
+      m.sha = String(c.sha256 || "").toLowerCase();
+      m.problem = c.lang !== "js" ? "it isn't JavaScript (lang must be js)" : +c.api !== API ? `it asks for host API ${esc(c.api)}; this host speaks ${API}`
+        : !src ? "it has no source" : src.length > 60000 ? "its source is longer than 60,000 characters"
+        : sha256(src) !== m.sha ? "its sha256 doesn't match its source" : "";
+      m.source = src; m.approved = !m.problem && m.approvals.some(a => a.sha === m.sha);
+      // who may approve: on a switch's branch its owner; on main the hub's owner (the hub refuses others' Home writes)
+      m.approver = m.from === "main" ? (A.isOwner() ? A.me() : null) : (sw && sw.branch === m.from ? sw.owner : null);
+      m.onSwitch = m.from !== "main" ? sw : null;
+    }
+    return mods;
+  }
+
+  /* The sealed box. The frame (sandbox="allow-scripts", no same-origin, a CSP with no network and a nonce, so no inline
+     handlers) runs only this shell, written here. The module itself runs in a Worker inside it: no DOM, no storage, no
+     way to navigate the frame, no WebRTC, and off the page's thread. It draws with nodach.draw(html): the shell keeps
+     only plain tags and attributes (no scripts, links, frames, forms or outside images) and passes clicks on
+     [data-act] back as nodach.on(act, (value, fields) => ...). */
+  const WORKER_PRELUDE = `const nodach = (() => { let ready = null, rid = 0; const wait = {}, acts = {};
+    const say = m => postMessage(m), why = x => String((x && x.message) || x);
+    addEventListener("message", async e => { const m = e.data || {};
+      if (m.t === "hello"){ if (!ready) return; try { await ready(m.ctx); say({t:"ack"}); } catch (err) { say({t:"error", msg:why(err)}); } }
+      else if (m.t === "act"){ const f = acts[m.name]; if (f) try { await f(m.value, m.fields || {}); } catch (err) { say({t:"error", msg:why(err)}); } }
+      else if (m.rid && wait[m.rid]){ const f = wait[m.rid]; delete wait[m.rid]; f(m.value); } });
+    addEventListener("unhandledrejection", e => say({t:"error", msg:why(e.reason)}));
+    const ask = (t, x) => new Promise(r => { const id = ++rid; wait[id] = r; say(Object.assign({t, rid:id}, x)); });
+    return Object.freeze({api:${API}, ready(fn){ ready = fn; }, draw(html){ say({t:"draw", html:String(html)}); }, on(name, fn){ acts[name] = fn; },
+      read(q){ return ask("read", {q}); }, propose(w){ return ask("propose", {write:w}); }}); })();\n;\n`;
+  const SHELL = `(() => { const post = m => parent.postMessage(Object.assign({k1:1}, m), "*"), root = document.getElementById("root");
+    const TAGS = new Set("b i em strong u s small sub sup p div span br hr ul ol li h1 h2 h3 h4 table thead tbody tfoot tr td th caption pre code blockquote button label input textarea select option img details summary progress meter".split(" "));
+    const ATTRS = new Set("id class style title data-act data-value type value placeholder checked disabled for name colspan rowspan alt width height max min step rows cols selected open".split(" "));
+    const DROP = new Set("script style iframe frame frameset object embed meta link base form svg math template noscript audio video source track canvas portal".split(" "));
+    const clean = node => { const out = document.createDocumentFragment();
+      for (const n of node.childNodes){
+        if (n.nodeType === 3){ out.append(n.textContent); continue; } if (n.nodeType !== 1) continue;
+        const tag = n.tagName.toLowerCase(); if (DROP.has(tag)) continue; if (!TAGS.has(tag)){ out.append(clean(n)); continue; }
+        const el = document.createElement(tag);
+        for (const a of n.attributes){ const k = a.name.toLowerCase();
+          if (ATTRS.has(k)) el.setAttribute(k, a.value); else if (tag === "img" && k === "src" && /^data:image\\/(png|gif|jpeg|webp);/i.test(a.value)) el.setAttribute("src", a.value); }
+        if (tag === "input" && !["text","number","checkbox","date","range","search"].includes((el.getAttribute("type") || "text").toLowerCase())) el.setAttribute("type", "text");
+        el.append(clean(n)); out.append(el); }
+      return out; };
+    let w; try { w = new Worker(URL.createObjectURL(new Blob([PRE, SRC], {type:"text/javascript"}))); } catch (e) { post({t:"error", msg:"the box couldn't start: " + e}); return; }
+    w.onerror = e => { e.preventDefault(); post({t:"error", msg:String(e.message || "error")}); };
+    w.onmessage = e => { const m = e.data || {}; if (m.t === "draw") root.replaceChildren(clean(new DOMParser().parseFromString(m.html, "text/html").body));
+      else if (["ack", "error", "read", "propose"].includes(m.t)) post(m); };
+    addEventListener("message", e => { if (e.source !== parent) return; const m = e.data || {}; if (m.t === "hello" || m.rid) w.postMessage(m); });
+    root.addEventListener("click", e => { if (e.target.closest("a")) e.preventDefault(); const t = e.target.closest("[data-act]"); if (!t) return; e.preventDefault();
+      const fields = {}; for (const x of root.querySelectorAll("input[id],textarea[id],select[id]")) fields[x.id] = x.type === "checkbox" ? x.checked : x.value;
+      w.postMessage({t:"act", name:t.dataset.act, value:t.dataset.value ?? null, fields}); });
+    try { new ResizeObserver(() => post({t:"size", h:document.documentElement.scrollHeight})).observe(document.body); } catch {}
+    post({t:"loaded"}); })();`;
+  function boxDoc(source){
+    const nonce = [...crypto.getRandomValues(new Uint8Array(12))].map(x => x.toString(16).padStart(2, "0")).join("");
+    const js = v => JSON.stringify(v).replace(/</g, "\\u003c");   // safe inside a script element, whatever the source holds
+    return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data:; form-action 'none'">
+<style>body{margin:0;padding:8px;font:13px/1.45 system-ui,sans-serif;color:#18201f;background:#fff}@media (prefers-color-scheme:dark){body{color:#e5ebe8;background:#1d2423}}button{font:inherit}</style>
+<body><div id="root"></div><script nonce="${nonce}">const PRE = ${js(WORKER_PRELUDE)}, SRC = ${js(source)};\n${SHELL}<\/script></body>`;
+  }
+
+  function slotsOf(id){ const s = ls.get("slots." + id) || {}; return {current:s.current || null, previous:s.previous || null, bad:Array.isArray(s.bad) ? s.bad : []}; }
+  function start(m, slot){
+    stop(m.id);
+    const f = document.createElement("iframe");
+    f.setAttribute("sandbox", "allow-scripts"); f.setAttribute("referrerpolicy", "no-referrer"); f.title = `Code node ${m.id}, sealed`;
+    f.className = "k1-box"; f.srcdoc = boxDoc(slot.source);
+    const r = {id:m.id, sha:slot.sha, slot, frame:f, started:Date.now(), state:"starting", why:""};
+    r.hello = setTimeout(() => { if (r.state === "starting") fail(m.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }, HELLO_MS);
+    run.set(m.id, r); return r;
+  }
+  function stop(id){ const r = run.get(id); if (!r) return; clearTimeout(r.hello); clearTimeout(r.health); r.frame.remove(); run.delete(id); pending.delete(id); }
+  function fail(id, sha, why){
+    const r = run.get(id); if (!r || r.sha !== sha) return;
+    const s = slotsOf(id), from = s.current?.sha === sha ? s.current : s.previous?.sha === sha ? s.previous : null;
+    if (!s.bad.includes(sha)) s.bad.push(sha);
+    if (s.current?.sha === sha){ s.current = s.previous && !s.bad.includes(s.previous.sha) ? s.previous : null; s.previous = null; }
+    else if (s.previous?.sha === sha) s.previous = null;
+    ls.set("slots." + id, s);
+    const back = s.current?.sha || null;
+    ls.set("fell." + id, {sha, why, back, at:new Date().toISOString()});
+    stop(id);
+    A.finding({id, title:from?.title || id, sha, why, back});
+    sync();
+  }
+  addEventListener("message", e => {
+    const d = e.data; if (!d || d.k1 !== 1) return;
+    const r = [...run.values()].find(x => x.frame.contentWindow === e.source); if (!r) return;
+    const reply = (rid, value) => r.frame.contentWindow?.postMessage({rid, value}, "*");
+    if (d.t === "loaded") r.frame.contentWindow?.postMessage({t:"hello", ctx:{api:API, viewer:A.me(), module:r.id, sha256:r.sha}}, "*");
+    else if (d.t === "ack" && r.state === "starting"){ clearTimeout(r.hello); r.state = "trial";
+      const left = Math.max(0, HEALTH_MS - (Date.now() - r.started));
+      r.health = setTimeout(() => { if (run.get(r.id) !== r) return; r.state = "good"; const s = slotsOf(r.id);
+        if (s.current?.sha === r.sha){ s.current.good = true; ls.set("slots." + r.id, s); } render(); }, left);
+      render(); }
+    else if (d.t === "error"){ if (r.state !== "good") fail(r.id, r.sha, `it threw during its first ${Math.round(HEALTH_MS / 1000)} s: ${String(d.msg || "").slice(0, 200)}`); }
+    else if (d.t === "size"){ const h = Math.max(48, Math.min(480, +d.h || 0)); r.frame.style.height = h + "px"; }
+    else if (d.t === "read") reply(d.rid, A.nodes(d.q || {}).slice(0, 200));
+    else if (d.t === "propose"){ const w = d.write || {}, ok = PROPOSE_KINDS.includes(w.kind) && (w.kind === "item.create" ? PROPOSE_TYPES.includes(w.body?.type) && /^[A-Za-z]+-[A-Za-z0-9_.-]{1,80}$/.test(w.body?.id || "") : typeof w.item === "string" && typeof w.body?.text === "string");
+      if (!ok) return reply(d.rid, {ok:false, why:"the host only takes a comment, an answer, or a new idea, question, finding, lead or story"});
+      const list = pending.get(r.id) || []; if (list.length >= 3) return reply(d.rid, {ok:false, why:"three proposals are already waiting"});
+      // only these fields reach the record: no meta, teamspace or links a person wouldn't see in the ask
+      const str = (x, n) => String(x ?? "").slice(0, n), body = w.kind === "item.create"
+        ? {id:w.body.id, type:w.body.type, title:str(w.body.title, 200), body:str(w.body.body, 4000), status:"open"}
+        : w.kind === "answer" ? {text:str(w.body.text, 4000), ...(w.body.code ? {code:str(w.body.code, 40)} : {})} : {text:str(w.body.text, 4000)};
+      list.push({rid:d.rid, write:{kind:w.kind, item:w.kind === "item.create" ? null : w.item, body}}); pending.set(r.id, list); render(); }
+  });
+
+  /* Pick each module's slot and keep its box running; called after every change to the record. */
+  function sync(){
+    if (!A) return;
+    const mods = off() ? new Map() : modules();
+    for (const id of [...run.keys()]) if (!mods.has(id)) stop(id);
+    for (const m of mods.values()){
+      const s = slotsOf(m.id);
+      if (m.approved && !m.stopped && !s.bad.includes(m.sha) && s.current?.sha !== m.sha){
+        if (s.current && !s.bad.includes(s.current.sha)) s.previous = s.current;
+        s.current = {sha:m.sha, source:m.source, title:m.title, from:m.from, at:new Date().toISOString()}; ls.set("slots." + m.id, s);
+        try { localStorage.removeItem(KEY + "fell." + m.id); } catch {} }
+      const pick = m.stopped ? null : s.current && !s.bad.includes(s.current.sha) ? s.current : null;
+      if (!pick) stop(m.id); else if (run.get(m.id)?.sha !== pick.sha) start(m, pick);
+    }
+    render(mods);
+  }
+
+  let lastMods = new Map();
+  function render(mods){
+    if (mods) lastMods = mods; mods = lastMods;
+    if (!dock){ dock = document.createElement("aside"); dock.id = "k1Dock"; dock.setAttribute("aria-label", "Code nodes running here"); document.body.append(dock);
+      dock.addEventListener("click", onClick); }
+    const shown = [...mods.values()].filter(m => run.has(m.id) || (m.approver && m.approver === A.me() && !m.approved && !m.stopped && !m.problem) || ls.get("fell." + m.id) || (m.problem && m.approver === A.me()));
+    const paused = off();
+    dock.hidden = !shown.length && !paused;
+    const open = ls.get("open") !== false;
+    let head = dock.querySelector(".k1-head");
+    if (!head){ head = document.createElement("div"); head.className = "k1-head"; dock.prepend(head); }
+    head.innerHTML = `<b>Code nodes</b><span class="k1-mute">${paused ? "paused on this device" : `${run.size} running`}</span><span style="flex:1"></span>
+      <button data-k1="pause">${paused ? "Turn on here" : "Pause on this device"}</button><button data-k1="fold" aria-expanded="${open}">${open ? "Hide" : "Show"}</button>`;
+    dock.classList.toggle("k1-folded", !open);
+    const keep = new Set(shown.map(m => m.id));
+    for (const c of dock.querySelectorAll(".k1-card")) if (!keep.has(c.dataset.k1id)) c.remove();
+    for (const m of shown){
+      let card = dock.querySelector(`.k1-card[data-k1id="${CSS.escape(m.id)}"]`);
+      if (!card){ card = document.createElement("section"); card.className = "k1-card"; card.dataset.k1id = m.id;
+        card.innerHTML = `<div class="k1-info"></div><div class="k1-frame"></div><div class="k1-asks"></div>`; dock.append(card); }
+      const r = run.get(m.id), s = slotsOf(m.id), fell = ls.get("fell." + m.id), sha8 = x => String(x || "").slice(0, 8);
+      const where = m.onSwitch ? `your switch ${esc(m.onSwitch.id)}: only you see it` : "main";
+      const slot = r ? (s.current?.sha === r.sha ? "current slot" : "previous slot") : "";
+      const lines = [`<div class="k1-title">${esc(m.title)} <span class="k1-mute">${esc(m.id)}</span></div>`];
+      if (r) lines.push(`<div class="k1-mute">running <span class="k1-mono">${sha8(r.sha)}</span> · ${slot} · ${r.state === "good" ? "healthy" : r.state === "trial" ? "on trial" : "starting"} · from ${esc(s.current?.from === "main" || !s.current?.from ? "main" : "a switch")}</div>`);
+      if (fell) lines.push(`<div class="k1-warn" data-k1fell>Version <span class="k1-mono">${sha8(fell.sha)}</span> failed on this device (${esc(fell.why)}), so it ${fell.back ? `went back to <span class="k1-mono">${sha8(fell.back)}</span>` : "has no working version to go back to"}. A finding is on the record: ${esc(findingId(m.id, fell.sha))}.</div>`);
+      if (m.problem && m.approver === A.me()) lines.push(`<div class="k1-warn">The newest version can't run: ${m.problem}.</div>`);
+      else if (!m.approved && !m.stopped && m.approver && m.approver === A.me())
+        lines.push(`<div class="k1-ask">A new version is waiting for your approval (<span class="k1-mono">${sha8(m.sha)}</span>, ${m.source.length} characters, from ${where}). It runs sealed: no network, it reads only what you can read, and any write it proposes asks you first.</div>
+          <details><summary>Read its source</summary><pre class="k1-src">${esc(m.source.slice(0, 6000))}${m.source.length > 6000 ? "\n…" : ""}</pre></details>
+          <div class="k1-row"><button class="primary" data-k1="approve" data-k1id="${esc(m.id)}" data-k1sha="${esc(m.sha)}" data-k1br="${esc(m.from)}">Approve and run</button></div>`);
+      else if (s.bad.includes(m.sha) && !fell) lines.push(`<div class="k1-mute">Its newest version failed here before, so this device keeps the previous one.</div>`);
+      card.querySelector(".k1-info").innerHTML = lines.join("");
+      const holder = card.querySelector(".k1-frame");
+      if (r && r.frame.parentNode !== holder){ holder.innerHTML = ""; holder.append(r.frame); }
+      if (!r) holder.innerHTML = "";
+      card.querySelector(".k1-asks").innerHTML = (pending.get(m.id) || []).map((p, i) => {
+        const w = p.write, what = w.kind === "item.create" ? `a new ${esc(w.body.type)} ${esc(w.body.id)}: “${esc(w.body.title || "")}”` : `${w.kind === "answer" ? "an answer" : "a comment"} on ${esc(w.item)}: “${esc(w.body.text)}”`;
+        return `<div class="k1-ask" data-k1ask="${i}">${esc(m.title)} proposes ${what}. <div class="k1-row"><button class="primary" data-k1="yes" data-k1id="${esc(m.id)}" data-k1i="${i}">Write it</button><button data-k1="no" data-k1id="${esc(m.id)}" data-k1i="${i}">Dismiss</button></div></div>`; }).join("");
+    }
+  }
+  const findingId = (id, sha) => `F-k1-${id.slice(5).toLowerCase()}-${String(sha).slice(0, 8)}`;
+  async function onClick(e){
+    const b = e.target.closest("[data-k1]"); if (!b) return;
+    const act = b.dataset.k1, id = b.dataset.k1id;
+    if (act === "pause"){ ls.set("off", !off()); sync(); return; }
+    if (act === "fold"){ ls.set("open", ls.get("open") === false); render(); return; }
+    if (act === "approve"){ b.disabled = true; try { localStorage.removeItem(KEY + "fell." + id); } catch {}
+      if (await A.write("status", id, {status:"approved", sha256:b.dataset.k1sha}, b.dataset.k1br)) A.toast("Approved: it runs sealed, on this device first."); else b.disabled = false; return; }
+    if (act === "yes" || act === "no"){ const list = pending.get(id) || [], p = list[+b.dataset.k1i]; if (!p) return;
+      list.splice(+b.dataset.k1i, 1); const r = run.get(id);
+      let ok = false; if (act === "yes") ok = !!(await A.write(p.write.kind, p.write.item, p.write.body, "main"));
+      r?.frame.contentWindow?.postMessage({rid:p.rid, value:{ok, why:act === "no" ? "dismissed by the person" : ok ? "" : "couldn't write"}}, "*"); render(); }
+  }
+  return {
+    attach(adapter){ A = adapter; sync(); },
+    sync, sha256, findingId,
+    state: () => ({running:[...run.values()].map(r => ({id:r.id, sha:r.sha, state:r.state})), slots:Object.fromEntries([...lastMods.keys()].map(id => [id, slotsOf(id)])),
+                   pending:Object.fromEntries([...pending].map(([k, v]) => [k, v.length]))}),
+  };
+})();
+</script>
+
+<script>
 const VERSION = "v1.1";
 const TYPES = {decision:"Decision", question:"Question", term:"Term", story:"Story", asset:"Asset", idea:"Idea", finding:"Finding", lead:"Lead", setting:"Setting", change:"Change", brief:"Brief"};
 const BUILTIN_TYPES = new Set(Object.keys(TYPES));
@@ -918,7 +1192,7 @@ function renderBanners(){
   if (S.asof) b.push(`<div class="banner"><b>Viewing ${S.asof==="0"?"the genesis record":"as of "+esc(S.asof.slice(0,16).replace("T"," "))}.</b> Nothing can be changed from the past. <button id="toLive">Return to live</button></div>`);
   if (S.branch !== "main") b.push(`<div class="banner">You're on branch <b class="mono">${esc(S.branch)}</b>. Changes here stay on this branch until it's merged into main. <button id="toMain">Back to main</button></div>`);
   const sw = swActive();
-  if (sw) b.push(`<div class="banner" id="swBanner">Switch on: <b>${esc(sw.title)}</b>. Nodes you drag on a planet move only for you, on its record branch, until you merge it. <button id="swBannerOff">Turn off</button></div>`);
+  if (sw) b.push(`<div class="banner" id="swBanner">Switch on: <b>${esc(sw.title)}</b>. ${String(sw.meta.rswitch.touches || "").includes("code") ? `Code nodes on its branch <span class="mono">${esc(sw.meta.rswitch.branch)}</span> run only for you` : "Nodes you drag on a planet move only for you, on its record branch,"} until you merge it. <button id="swBannerOff">Turn off</button></div>`);
   if (S.canWrite === false) b.push(`<div class="banner"><b>View only.</b> You can read everything and copy the context pack, but not change anything. Ask the owner for Contributor access to answer.</div>`);
   if (S.windowFull && S.olderState==="failed") b.push(`<div class="banner">This Studio has more than 1,000 changes and the older ones couldn't be loaded just now, so some items may look out of date. Reload to try again.</div>`);
   $("#banners").innerHTML = b.join("");
@@ -2447,6 +2721,7 @@ function refresh(){
   sel.innerHTML = names.map(x => `<option value="${esc(x)}">${esc(x)}${bs[x].merged?" (merged)":""}</option>`).join(""); if (!names.includes(S.branch)) S.branch = "main"; sel.value = S.branch;
   renderBanners(); buildFilters(); badge(); refreshView(); if (S.sel) renderInspector(); avatarInitial();
   window.NodachLive?.render();
+  window.NodachK1?.sync();
 }
 
 /* ---------------------------------------------------------------- addresses (D-074): space/item@version#line */
@@ -2928,16 +3203,17 @@ async function worldAct(act, card, b){
   const PROF = /^[A-Za-z0-9_.:-]{1,80}$/;
   b.disabled = true;
   try {
-    if (act === "swnew"){ const title = val("wcSwTitle"), ends = val("wcSwEnds");
+    if (act === "swnew"){ const title = val("wcSwTitle"), ends = val("wcSwEnds"), touches = val("wcSwTouches") === "code" ? "code" : "layouts";
       if (!S.owner) return note("In this first version only the hub's owner makes switches.");
       if (!title) return note("Say what the switch changes.");
       if (!/^\d{4}-\d{2}-\d{2}$/.test(ends) || ends < swToday()) return note("Pick an end date from today on.");
       const sid = "SW-" + Date.now().toString(36), branch = "sw-" + sid.slice(3).toLowerCase();
       if (!await write("branch.create", null, {name:branch, fork_ts:new Date().toISOString(), from:"main", switch:sid}, {branch:"main"})) return;
       if (await write("item.create", null, {id:sid, type:"setting", title, status:"on", refs:["D-switches"],
-          body:`Switch: ${title}. It changes layouts only, and only its owner sees it while it's on (BQ-switches slice 1).`,
-          meta:{rswitch:{branch, owner:S.me, audience:"owner", touches:"layouts", ends}}}, {branch:"main"}))
-        done(["wcSwTitle", "wcSwEnds"], "Switch on. Drag nodes on any planet: only you see where they land.");
+          body:touches === "code" ? `Switch: ${title}. It changes code nodes only: versions on its branch ${branch} run only for its owner while it's on, after their approval; merging makes them everyone's (BQ-k1-host).`
+            : `Switch: ${title}. It changes layouts only, and only its owner sees it while it's on (BQ-switches slice 1).`,
+          meta:{rswitch:{branch, owner:S.me, audience:"owner", touches, ends}}}, {branch:"main"}))
+        done(["wcSwTitle", "wcSwEnds", "wcSwTouches"], touches === "code" ? `Switch on. Code nodes written to its branch ${branch} run only for you, once you approve them.` : "Switch on. Drag nodes on any planet: only you see where they land.");
       return; }
     if (["swon", "swoff", "swmerge", "swend"].includes(act)){ const it = F.items.get(b.dataset.sw); if (!it) return;
       if (!swMine(it)) return note("Only its owner can do that.");
@@ -2947,7 +3223,8 @@ async function worldAct(act, card, b){
         if (!await write("branch.merge", null, {name:it.meta.rswitch.branch, into:"main", switch:it.id}, {branch:"main"})) return; }
       const to = {swon:"on", swoff:"off", swmerge:"merged", swend:"ended"}[act];
       if (await write("status", it.id, {status:to}, {branch:"main"})){ delete S.ctlNote[id];
-        toast({on:"Switch on: only you see its layouts.", off:"Switch off: you see main's layout.", merged:"Merged: everyone now sees its layouts.", ended:"Ended: its layouts are dropped."}[to]); refresh(); }
+        const what = it.meta.rswitch.touches === "code" ? "code nodes" : "layouts";
+        toast({on:`Switch on: only you see its ${what}.`, off:`Switch off: you see main's ${what}.`, merged:`Merged: everyone now sees its ${what}.`, ended:`Ended: its ${what} are dropped.`}[to]); refresh(); }
       return; }
     if (act === "create"){ if (!val("wcLabel")) return note("Give the teamspace a name.");
       if (await createSpace(card.querySelector("#wcLabel"), card.querySelector("[data-note]"))){ delete S.ctlTyped.wcLabel; delete S.ctlNote[id]; } return; }
@@ -3136,6 +3413,7 @@ function swNewBody(){
   const can = S.owner && writable(), ends = ctlTyped("wcSwEnds", new Date(Date.now() + SW_DAYS * 864e5).toISOString().slice(0, 10));
   return `<p class="mute">A switch tries a new layout on production. While it's on, only you see it. Merging it makes it everyone's; ending it throws it away.</p>
     ${ctlIn("wcSwTitle", "What it changes, e.g. Definitions grouped by section", {max:120, dis:!can, label:"What the switch changes"})}
+    <div class="row"><label>Touches ${ctlSel("wcSwTouches", [["layouts", "Layouts"], ["code", "Code nodes"]], "layouts", "What the switch touches")}</label></div>
     <div class="row"><label>Ends <input id="wcSwEnds" type="date" aria-label="End date" value="${esc(ends)}"${can ? "" : " disabled"}></label>
     <button class="primary" data-act="swnew" ${can ? "" : "disabled"}>Create and turn on</button></div>${ctlNoteHtml("ctl:switch")}`;
 }
@@ -3489,6 +3767,28 @@ async function signOut(){
   else { $("#capPrivate").disabled = true; $("#capPrivate").checked = false; }
 })();
 addEventListener("resize", () => { if (S.view==="capture") sizePad(); });
+
+/* K1's adapter (BQ-k1-host): the only place the tiny host touches Studio. The host gets the code nodes' events as this
+   viewer sees them (main, plus the branch of their own switch that touches code), who is signed in, the nodes they
+   may read, a way to write (each write is still the person's click, or a finding the host leaves after a fallback). */
+const k1Switch = () => { const sw = swActive(), r = sw?.meta.rswitch; return r && String(r.touches || "").split(/[ ,]+/).includes("code") ? {id:sw.id, branch:r.branch, owner:r.owner} : null; };
+window.NodachK1?.attach({
+  codeSwitch: k1Switch,
+  branchOwner: br => swAll().find(i => i.meta.rswitch.branch === br)?.meta.rswitch.owner || null,
+  events(){ const bs = branches(), sw = k1Switch(), isCode = e => /^CODE-/.test(e.kind === "item.create" ? e.body?.id || "" : e.item || "");
+    return S.events.filter(e => isCode(e) && (visible(e, "main", bs) || (sw && e.branch === sw.branch && (!S.asof || e.ts <= S.asof)))); },
+  me: () => S.me, isOwner: () => !!S.owner,
+  inTeamspace: id => !!TEAMS?.itemSpace?.get(id),
+  nodes: q => [...F.items.values()].filter(i => !i.private && i.type !== "code" && (!q.type || i.type === q.type) && (!Array.isArray(q.ids) || q.ids.includes(i.id)))
+    .map(i => ({id:i.id, type:i.type, title:i.title, status:i.status, body:String(i.body || "").slice(0, 2000)})),
+  write: (kind, item, body, branch) => write(kind, item, body, {branch:branch || "main"}),
+  finding({id, title, sha, why, back}){ const fid = NodachK1.findingId(id, sha);
+    if (F.items.has(fid) || !writable()) return;
+    write("item.create", null, {id:fid, type:"finding", status:"open", refs:[id, "BQ-k1-host"],
+      title:`${title}: version ${sha.slice(0, 8)} failed on a device and fell back`,
+      body:`K1 ran ${id} version ${sha} on a device and stopped it: ${why}. ${back ? `That device went back to its previous slot, version ${back.slice(0, 8)}.` : "That device had no earlier working version, so the module isn't running there."} The version stays marked bad on that device until a new one is approved.`}, {branch:"main"}); },
+  toast: m => toast(m),
+});
 
 /* ---------------------------------------------------------------- state machines and clocks (pure; F-show-pause-clock, 20 Nov)
    Every recording feature (Show, Live) is a small explicit state machine: a table of state → event → next state, with

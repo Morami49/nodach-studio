@@ -2972,6 +2972,158 @@ async def s105_switch_a_layout(b):
 SCENARIOS += [s105_switch_a_layout]
 
 
+# ---------------------------------------------------------------- BQ-k1-host: the tiny host runs code nodes from the record
+def k1_code(source, owner="github:Morami49"):
+    import hashlib
+    return {"lang": "js", "api": 1, "source": source, "sha256": hashlib.sha256(source.encode()).hexdigest(), "owner": owner}
+
+
+def k1_add(H, kind, item, body, branch="main", via=None, who="Morami49"):
+    n = len(H["docs"]) + 1
+    e = {"ts": f"2026-12-08T{10 + n // 60:02d}:{n % 60:02d}:00.000Z", "kind": kind, "item": item, "body": body, "branch": branch,
+         "author": {"id": f"github:{who}", "label": who, "role": "owner"}}
+    if via:
+        e["via"] = via
+    H["docs"].append({"doc_id": f"k1d{n}", "event": e})
+
+
+K1_HELLO = r"""let view = "";
+nodach.on("prop", async () => {
+  const r = await nodach.propose({kind: "comment", item: "DEF-alpha", body: {text: "Hello from CODE-hello"}});
+  nodach.draw(view + '<p id="said">' + (r && r.ok ? "written" : "not written") + '</p>');
+});
+nodach.ready(async ctx => {
+  const terms = await nodach.read({type: "term"});
+  let net = "blocked"; try { await fetch("http://hub.test/health"); net = "reached"; } catch (e) {}
+  const page = typeof document === "undefined" && typeof parent === "undefined" ? "sealed" : "open";
+  const store = typeof localStorage === "undefined" ? "sealed" : "open";
+  const rtc = typeof RTCPeerConnection === "undefined" ? "none" : "there";
+  view = '<b id="hello">Hello from the record</b><p id="facts">' + terms.length + ' terms · network ' + net + ' · page ' + page + ' · storage ' + store + ' · webrtc ' + rtc + '</p>'
+    + '<button id="prop" data-act="prop">Suggest a comment</button>'
+    + '<a id="leak" href="http://hub.test/leak?x=1">a link out</a><img id="pic" src="http://hub.test/pic.png" alt="outside image">'
+    + '<span id="tricky" onclick="parent.postMessage(1, \'*\')">no handlers</span><script>parent.postMessage({k1:1, t:"ack"}, "*")</script>';
+  nodach.draw(view);
+});"""
+
+
+async def k1_text(p, sel):
+    try:
+        return await p.frame_locator("#k1Dock iframe").first.locator(sel).inner_text(timeout=4000)
+    except Exception:
+        return ""
+
+
+async def s108_k1_code_node_under_switch(b):
+    """BQ-k1-host: an agent writes CODE-hello through the connector onto Nowed's switch that touches code, and even
+    'approves' it there. Nothing runs: the connector's approval doesn't count. Nowed reads the source in the dock and
+    approves; it runs sealed (no network, no page, no storage, no WebRTC; what it draws loses links, outside images,
+    handlers and scripts) and draws its panel; it proposes a comment, which is written only when he confirms. Nassar
+    sees nothing of it until the switch is merged; then it runs for him too."""
+    H = team_hub(); H["authors"] = True
+    for slug in ("alpha", "beta"):
+        k1_add(H, "item.create", None, {"id": "DEF-" + slug, "type": "term", "title": slug.title(), "body": "A test term.", "status": "agreed", "refs": []})
+    k1_add(H, "branch.create", None, {"name": "sw-k1", "fork_ts": "2026-12-08T10:03:00.000Z", "from": "main", "switch": "SW-k1"})
+    k1_add(H, "item.create", None, {"id": "SW-k1", "type": "setting", "title": "Try CODE-hello", "status": "on", "refs": ["D-switches"],
+                                    "meta": {"rswitch": {"branch": "sw-k1", "owner": "github:Morami49", "audience": "owner", "touches": "code", "ends": "2099-01-01"}}})
+    code = k1_code(K1_HELLO)
+    k1_add(H, "item.create", None, {"id": "CODE-hello", "type": "code", "title": "Hello panel", "status": "open", "refs": ["BQ-k1-host"],
+                                    "meta": {"code": code}}, branch="sw-k1", via="claude-connector")
+    k1_add(H, "status", "CODE-hello", {"status": "approved", "sha256": code["sha256"]}, branch="sw-k1", via="claude-connector")
+    o = await open_teams_hub(b, H, "Morami49", True)
+    asked = []
+    o.ctx.on("request", lambda r: asked.append(r.url) if "/leak" in r.url or "/pic.png" in r.url or r.url.endswith("/health") else None)
+    await o.wait_for_timeout(600)
+    waiting = await o.evaluate("(document.querySelector('#k1Dock') || {}).innerText || ''")
+    ran_before = await o.evaluate("NodachK1.state().running.length")
+    await shot(o, "s108-1-waiting-for-approval")
+    n0 = await open_teams_hub(b, H, "nassar", False)
+    nassar_before = await n0.evaluate("[!!document.querySelector('#k1Dock:not([hidden])'), NodachK1.state().running.length]")
+    await o.click('#k1Dock [data-k1="approve"]'); await o.wait_for_timeout(1500)
+    appr = [x["event"] for x in H["posts"] if x["event"]["kind"] == "status" and x["event"].get("item") == "CODE-hello"]
+    hello = await k1_text(o, "#hello"); facts = await k1_text(o, "#facts")
+    state = await o.evaluate("NodachK1.state()")
+    box = o.frame_locator("#k1Dock iframe").first
+    stripped = await box.locator("#root").evaluate("r => [r.querySelectorAll('a,script,img[src]').length, r.querySelector('#tricky')?.getAttribute('onclick')]")
+    await box.locator("#tricky").click(); await o.wait_for_timeout(200)
+    await shot(o, "s108-2-running-sealed")
+    await o.frame_locator("#k1Dock iframe").first.locator("#prop").click(); await o.wait_for_timeout(500)
+    ask = await o.evaluate("(document.querySelector('#k1Dock [data-k1ask]') || {}).innerText || ''")
+    no_write_yet = not any(x["event"]["kind"] == "comment" for x in H["posts"])
+    await shot(o, "s108-3-proposal-asks-first")
+    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(900)
+    com = [x["event"] for x in H["posts"] if x["event"]["kind"] == "comment"]
+    said = await k1_text(o, "#said")
+    # merge (the switch's merge button is s105's; here the record gets the same two events)
+    k1_add(H, "branch.merge", None, {"name": "sw-k1", "into": "main", "switch": "SW-k1"})
+    k1_add(H, "status", "SW-k1", {"status": "merged"})
+    n1 = await open_teams_hub(b, H, "nassar", False)
+    await n1.wait_for_timeout(1200)
+    nassar_after = await k1_text(n1, "#hello")
+    await shot(n1, "s108-4-merged-runs-for-nassar")
+    ok = ("waiting for your approval" in waiting and ran_before == 0 and nassar_before == [False, 0]
+          and len(appr) == 1 and appr[0].get("branch") == "sw-k1" and appr[0]["body"].get("sha256") == code["sha256"] and not appr[0].get("via")
+          and hello == "Hello from the record" and facts.split(" terms")[0].isdigit() and int(facts.split(" terms")[0]) >= 2 and "network blocked" in facts and "page sealed" in facts and "storage sealed" in facts and "webrtc none" in facts
+          and stripped == [0, None] and not asked
+          and state["running"] and state["running"][0]["sha"] == code["sha256"]
+          and "proposes a comment on DEF-alpha" in ask and no_write_yet
+          and len(com) == 1 and com[0]["item"] == "DEF-alpha" and com[0]["body"]["text"] == "Hello from CODE-hello" and com[0]["branch"] == "main" and said == "written"
+          and nassar_after == "Hello from the record" and not o.errors and not n0.errors and not n1.errors)
+    return ok, (f"waiting={'waiting for your approval' in waiting}, ran before approval={ran_before}, nassar before={nassar_before}, approval={[(e.get('branch'), e.get('via')) for e in appr]}, "
+                f"hello={hello!r}, facts={facts!r}, stripped={stripped}, outside requests={asked}, running={state['running']}, ask={ask[:80]!r}, no write before confirm={no_write_yet}, comments={[(e['item'], e['body'].get('text')) for e in com]}, "
+                f"said={said!r}, nassar after merge={nassar_after!r}, errors={(o.errors + n0.errors + n1.errors)[:2]}")
+
+
+async def s109_k1_broken_version_falls_back(b):
+    """BQ-k1-host: CODE-count v1 runs for Nowed on main. He approves v2, which throws soon after it starts: his device
+    goes back to v1 by itself and a finding lands on the record. v3 never answers the host's hello: back to v1
+    again, a second finding. After a reload the device still runs v1 and doesn't retry the bad versions. 'Pause on this
+    device' stops every module here."""
+    H = team_hub(); H["authors"] = True
+    vs = [k1_code(src) for src in (
+        "nodach.ready(() => nodach.draw('<b id=\"v\">v1 works</b>'));",
+        "nodach.ready(() => { nodach.draw('<b id=\"v\">v2</b>'); setTimeout(() => { throw new Error('v2 broke'); }, 200); });",
+        "nodach.draw('v3 never calls nodach.ready');",
+    )]
+    k1_add(H, "item.create", None, {"id": "CODE-count", "type": "code", "title": "Counter", "status": "open", "refs": [], "meta": {"code": vs[0]}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": vs[0]["sha256"]})
+    o = await open_teams_hub(b, H, "Morami49", True)
+    await o.ctx.add_init_script("window.__k1Timing = {hello: 1500, health: 2500};")
+    await o.reload(); await o.wait_for_timeout(3500)
+    v1 = await k1_text(o, "#v")
+    slots1 = await o.evaluate("NodachK1.state().slots['CODE-count']")
+    k1_add(H, "item.edit", "CODE-count", {"meta": {"code": vs[1]}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": vs[1]["sha256"]})
+    await o.reload(); await o.wait_for_timeout(2500)
+    after2 = await o.evaluate("NodachK1.state()")
+    v_after2 = await k1_text(o, "#v")
+    fell = await o.evaluate("(document.querySelector('#k1Dock [data-k1fell]') || {}).innerText || ''")
+    await shot(o, "s109-1-fell-back-with-finding")
+    k1_add(H, "item.edit", "CODE-count", {"meta": {"code": vs[2]}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": vs[2]["sha256"]})
+    await o.reload(); await o.wait_for_timeout(3500)
+    after3 = await o.evaluate("NodachK1.state()")
+    await o.reload(); await o.wait_for_timeout(1500)
+    after_reload = await o.evaluate("NodachK1.state()")
+    v_reload = await k1_text(o, "#v")
+    finds = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("type") == "finding"]
+    await o.click('#k1Dock [data-k1="pause"]'); await o.wait_for_timeout(500)
+    paused = await o.evaluate("[NodachK1.state().running.length, document.querySelectorAll('#k1Dock iframe').length]")
+    sha8 = [v["sha256"][:8] for v in vs]
+    ok = (v1 == "v1 works" and slots1["current"]["sha"] == vs[0]["sha256"]
+          and after2["running"] and after2["running"][0]["sha"] == vs[0]["sha256"] and vs[1]["sha256"] in after2["slots"]["CODE-count"]["bad"]
+          and v_after2 == "v1 works" and sha8[1] in fell and "v2 broke" in fell and sha8[0] in fell
+          and after3["running"] and after3["running"][0]["sha"] == vs[0]["sha256"] and vs[2]["sha256"] in after3["slots"]["CODE-count"]["bad"]
+          and after_reload["running"] and after_reload["running"][0]["sha"] == vs[0]["sha256"] and v_reload == "v1 works"
+          and sorted(f["id"] for f in finds) == sorted([f"F-k1-count-{sha8[1]}", f"F-k1-count-{sha8[2]}"])
+          and all("CODE-count" in f["refs"] for f in finds) and any("didn't answer" in f["body"] for f in finds)
+          and paused == [0, 0] and not [e for e in o.errors if "v2 broke" not in e])
+    return ok, (f"v1={v1!r}, after v2 running={after2['running']}, shown={v_after2!r}, fell={fell[:120]!r}, after v3 running={after3['running']}, "
+                f"after reload={after_reload['running']} shown={v_reload!r}, findings={[f['id'] for f in finds]}, paused={paused}, errors={o.errors[:2]}")
+
+
+SCENARIOS += [s108_k1_code_node_under_switch, s109_k1_broken_version_falls_back]
+
+
 async def s106_old_words_keep_their_meaning(b):
     """BQ-term-dating (357a a): 'capability' became 'permission' on 8 Dec. Nowed opens a reply from 18 Nov that says
     'capability': under its text Studio says what the word meant on that date and links the node that holds that
@@ -2993,7 +3145,7 @@ async def s106_old_words_keep_their_meaning(b):
         await o.evaluate(f"select({json.dumps(i)})"); await o.wait_for_timeout(500)
         return await o.evaluate("(document.querySelector('#inspTerms') || {}).innerText || ''")
     old, new = await note("R-old"), await note("R-new")
-    await note("R-old"); await shot(o, "s106-1-old-word-note")
+    await note("R-old"); await shot(o, "s108-1-old-word-note")
     pack = await o.evaluate("renderPack(), document.querySelector('#pack').textContent")
     ok = ("capability meant Permission: What a key may do." in old and "DEF-permission" in old and "2026-11-18" in old and new == ""
           and '"capability" until 2026-12-08 meant: Permission' in pack and not o.errors)

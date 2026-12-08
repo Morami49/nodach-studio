@@ -206,6 +206,13 @@ fn mcp_initialize_list_and_tools() {
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "delete-everything", "body": {}}))["isError"], true);
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "comment", "body": {"text": "no item"}}))["isError"], true);
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "body": {"title": "no id"}}))["isError"], true);
+    // BQ-k1-host: agents may write code versions, never approve them
+    let code = call(&mut hub, "write_event", json!({"kind": "item.create", "body": {"id": "CODE-hello", "type": "code", "title": "Hello",
+        "meta": {"code": {"lang": "js", "api": 1, "source": "nodach.ready(() => {})", "sha256": "x"}}}}));
+    assert_eq!(code["isError"], false);
+    let appr = call(&mut hub, "write_event", json!({"kind": "status", "item": "CODE-hello", "body": {"status": "approved", "sha256": "x"}}));
+    assert_eq!(appr["isError"], true);
+    assert!(appr["structuredContent"]["error"].as_str().unwrap().contains("person's click"));
     let unknown = handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 4, "method": "resources/list"}), T0).unwrap();
     assert_eq!(unknown["error"]["code"], -32601);
 }
@@ -235,6 +242,8 @@ fn import_docs_checks_input_and_import_keeps_authors() {
     assert!(import_docs(&json!({"docs": []})).is_err());
     assert!(import_docs(&json!({"docs": [{"doc_id": "a/b", "event": {"ts": "x", "kind": "comment"}}]})).is_err());
     assert!(import_docs(&json!({"docs": [{"doc_id": "a", "event": {"kind": "comment"}}]})).is_err());
+    let approve = json!({"ts": "2026-12-08T10:00:00.000Z", "kind": "status", "item": "CODE-x", "body": {"status": "approved", "sha256": "ab"}});
+    assert!(import_docs(&json!({"docs": [{"doc_id": "a", "event": approve}]})).unwrap_err().contains("person's click"));
     let ev = json!({"ts": "2026-11-08T22:19:01.000Z", "kind": "comment", "item": "F-58", "branch": "main",
                     "author": {"id": "claude", "label": "Claude", "role": "agent"}, "body": {"text": "hi"}});
     let docs = import_docs(&json!({"docs": [{"doc_id": "claude-11082219-q01", "event": ev}]})).unwrap();
