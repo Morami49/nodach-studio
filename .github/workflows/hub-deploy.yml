@@ -35,6 +35,29 @@ permissions: {contents: read}
 # one production deploy (or rollback) at a time; a queued run waits, it is never cancelled
 concurrency: {group: hub-deploy, cancel-in-progress: false}
 jobs:
+  # 310a a: when the checks on main fail, the deploy below is skipped. Say so on RUNS-hub-deploy, so the Delivery planet
+  # shows the gap (29 Nov: #100 and #101 sat merged but not live for two days without anyone seeing it).
+  not-deployed:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Record that main wasn't deployed
+        env:
+          HUB_URL: https://clanstack-hub.ndab-utube.workers.dev
+          HUB_TOKEN: ${{ secrets.HUB_WRITE_TOKEN }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          CI: ${{ github.event.workflow_run.conclusion }}
+          CI_URL: ${{ github.event.workflow_run.html_url }}
+          TITLE: ${{ github.event.workflow_run.head_commit.message }}
+        run: |
+          short=$(echo "$SHA" | cut -c1-7)
+          live=$(curl -fsS "$HUB_URL/health" 2>/dev/null | awk '{print $2}')
+          first=$(printf '%s' "$TITLE" | head -n1 | cut -c1-140)
+          RUN_SHA="$SHA" python3 scripts/run_record.py hub-deploy --title "Hub deploys" --outcome skipped \
+            --text "Not deployed: the checks on main ended '$CI' for $short ($CI_URL). Production stays on ${live:-unknown}." \
+            --undo "Fix the failing check, or re-run it on main; the deploy follows a green run." \
+            --field "build=$short" --field "live=${live:-unknown}" --field "title=$first"
   deploy:
     # B1 d (public repo): only runs of this repository's own pushes, never a fork's pull request, may use secrets
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'push')
@@ -204,4 +227,5 @@ jobs:
           else text="Deploy of $short $STATUS; rollback: ${ROLLBACK:-not tried}; the hub now answers ${now:-nothing} (was $PREV). Undo: $undo"; outcome=failure; fi
           RUN_SHA="$SHA" python3 scripts/run_record.py hub-deploy --title "Hub deploys" --outcome "$outcome" --text "$text" \
             --policy "$POLICY · $MODE" --undo "$undo (or Actions → hub-deploy → Run workflow with sha = $PREV)" \
-            --field "build=$short" --field "replaced=$PREV" --field "live=${now:-unknown}" --field "mode=$MODE" --field "rollback=${ROLLBACK:-none}"
+            --field "build=$short" --field "replaced=$PREV" --field "live=${now:-unknown}" --field "mode=$MODE" --field "rollback=${ROLLBACK:-none}" \
+            --field "title=$(git log -1 --format=%s "$SHA" 2>/dev/null | cut -c1-140)"

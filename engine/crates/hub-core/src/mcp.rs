@@ -22,9 +22,10 @@ use serde_json::{json, Value};
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 /// Commit the node was built from (set by the deploy as BUILD_SHA), so a test knows which code answered.
 pub const BUILD: &str = match option_env!("BUILD_SHA") { Some(b) => b, None => "dev" };
-pub const WRITE_KINDS: [&str; 23] = ["answer", "comment", "status", "item.create", "item.edit", "link",
+pub const WRITE_KINDS: [&str; 28] = ["answer", "comment", "status", "item.create", "item.edit", "link",
     "account.link", "profile.create", "profile.revoke", "profile.assign", "connection.create", "connection.revoke", "access.grant", "access.revoke", "access.invite", "access.uninvite",
-    "teamspace.create", "member.invite", "member.join", "member.role", "member.remove", "node.share", "support.access"];
+    "teamspace.create", "member.invite", "member.join", "member.role", "member.remove", "node.share", "support.access",
+    "role.create", "role.edit", "role.assign", "override.set", "agent.allow"];
 
 /// Milliseconds since 1970 → `YYYY-MM-DDTHH:MM:SS.mmmZ` (Studio's timestamp shape).
 pub fn iso(ms: i64) -> String {
@@ -54,6 +55,10 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {
              "after": {"type": "integer", "minimum": 0, "description": "cursor from a previous call (0 to start)"},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}},
+         "annotations": {"readOnlyHint": true}},
+        {"name": "read_item", "title": "Read one item",
+         "description": "One item as it stands now (title, body, status, meta, refs) with its history of edits, status changes, answers and comments (newest 60; history_total gives the count). Only what you may read. Use this instead of scanning read_events for one item.",
+         "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "description": "the item id, e.g. BQ-process-fixes"}}},
          "annotations": {"readOnlyHint": true}},
         {"name": "hub_log", "title": "Request log",
          "description": "The hub's private request log, newest first: time, route, tool, outcome, ms waiting on network or storage, who (login) and build. Never contents. Includes this call. Use it to time tests and see failed calls.",
@@ -98,13 +103,16 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
         {"name": "begin_answer", "title": "Begin answering a message",
-         "description": "Call before writing anything for a message from Nowed. Pass the message text (only its fingerprint is stored), your role (builder, interviewer, auditor, explorer) and the item ids you expect to change. Returns a session id to pass to write_event, any earlier session that already answered the same message (read its reply and add only what's missing), and any items other sessions have claimed (comment on those, don't edit them). An explorer must name a branch; its writes go there, not to main.",
+         "description": "Call before writing anything for a message from Nowed. Pass the message text (only its fingerprint is stored), your role (builder, interviewer, auditor, explorer) and the item ids you expect to change. Returns a session id to pass to write_event (plus the resume digest only when resume is true), any earlier session that already answered the same message (read its reply and add only what's missing), and any items other sessions have claimed (comment on those, don't edit them). An explorer must name a branch; its writes go there, not to main.",
          "inputSchema": {"type": "object", "required": ["message", "role"], "properties": {
              "message": {"type": "string", "description": "the message being answered; hashed, never stored"},
              "role": {"type": "string", "enum": ["builder", "interviewer", "auditor", "explorer"]},
              "items": {"type": "array", "maxItems": 50, "items": {"type": "string"}},
              "minutes": {"type": "integer", "minimum": 1, "maximum": 60, "description": "how long the claim lasts (default 15)"},
-             "branch": {"type": "string", "description": "explorer only: the Studio branch to write to"}}},
+             "branch": {"type": "string", "description": "explorer only: the Studio branch to write to"},
+             "resume": {"type": "boolean", "description": "true also returns the resume digest (rules, open questions, latest replies); a chat that hasn't called resume yet passes true. Default false keeps the reply short."},
+             "last_reply": {"type": "string", "description": "the last R- reply this chat knows (its own last reply). The result's catch_up lists every reply, answer, decision and status written since by anyone: an edited message forks the chat, and the other fork may have written. Read them before answering"},
+             "brief": {"type": "string", "description": "the Brief (BRIEF-...) this session works for, if any. While it is paused or stopped every write is refused except a report on it; each write's result carries its state and any redirect"}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false}},
         {"name": "end_answer", "title": "Finish answering",
          "description": "Release your session's claims once your reply item (R-...) is written, so other sessions can edit those items.",
@@ -112,11 +120,15 @@ fn tools() -> Value {
              "session": {"type": "string"}, "reply": {"type": "string", "description": "the R- item you wrote"}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true}},
         {"name": "resume", "title": "Resume context (read first)",
-         "description": "What every new chat or tool reads before answering Nowed: the active rules (G-, RULE-), open questions (Q-, Q-PACK-) with their last answer code, the latest replies (R-) from every chat, and open findings. Keeps context across compressed and parallel chats. begin_answer returns the same digest.",
+         "description": "What every new chat or tool reads before answering Nowed: the active rules (G-, RULE-), open questions (Q-, Q-PACK-) with their last answer code, the latest replies (R-) from every chat, and open findings. Keeps context across compressed and parallel chats. begin_answer returns the same digest when called with resume:true.",
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
         {"name": "read_claims", "title": "Who is working on what",
          "description": "Active session claims (session, role, items, until), so a new chat can see what other chats are doing before it starts.",
+         "inputSchema": {"type": "object", "properties": {}},
+         "annotations": {"readOnlyHint": true}},
+        {"name": "in_flight", "title": "Briefs in flight",
+         "description": "Every open Brief you can read (work handed to a person or an agent): goal, done-means, limits, holder, budget, deadline, status (open, running, paused), its latest redirect and report, and the sessions working on it now. Report under a Brief with write_event comment {text, report:{did, why, files, prs}}.",
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
         {"name": "import_studio_events", "title": "Import Studio events",
@@ -186,6 +198,27 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             text_result(json!({"active": g.active(now), "now": iso(now)}), false)
         }
         "begin_answer" => begin_answer(hub, login, key, args, now),
+        "read_item" => {
+            let id = args.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            if id.is_empty() { return text_result(json!({"error": "id is required"}), true); }
+            let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+            match crate::catchup::item_view(docs.iter().filter_map(|d| d.get("event")), id) {
+                Some(mut v) => {
+                    // BQ-term-dating rule 7: what this record's changed words meant on its date
+                    let t = crate::terms::Terms::fold(docs.iter().filter_map(|d| d.get("event")));
+                    let text = [v.get("title"), v.get("body")].iter().filter_map(|x| x.and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
+                    let notes = t.notes(&text, v.get("created").and_then(Value::as_str).unwrap_or(""));
+                    if !notes.is_empty() { v["words_on_its_date"] = json!(notes); }
+                    text_result(v, false)
+                }
+                None => text_result(json!({"error": format!("{id} isn't on the record, or you can't read it")}), true),
+            }
+        }
+        "in_flight" => {
+            let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+            let briefs = crate::briefs::State::fold(docs.iter().filter_map(|d| d.get("event")));
+            text_result(briefs.in_flight(&hub.guard(), now, |_| true), false)
+        }
         "end_answer" => {
             let session = args.get("session").and_then(Value::as_str).unwrap_or("");
             let g = hub.guard();
@@ -206,7 +239,17 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             let after = args.get("after").and_then(Value::as_u64).unwrap_or(0) as usize;
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, 200) as usize;
             // A1 d: a member gets only the spaces they were given and their own writes
-            let (events, next, total, skipped) = hub.studio_events_for(login, after, limit, now);
+            let (mut events, next, total, skipped) = hub.studio_events_for(login, after, limit, now);
+            // BQ-term-dating rule 7: an old event that uses a word whose meaning has since changed says what it meant then
+            let (all, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+            let t = crate::terms::Terms::fold(all.iter().filter_map(|d| d.get("event")));
+            if !t.changes.is_empty() {
+                for d in events.iter_mut() {
+                    let Some(e) = d.get("event") else { continue };
+                    let notes = t.notes(&crate::terms::event_text(e), e.get("ts").and_then(Value::as_str).unwrap_or(""));
+                    if !notes.is_empty() { d["words_on_its_date"] = json!(notes); }
+                }
+            }
             // F-55: say what was skipped, so nobody guesses (a key's first fact is its identity, not a Studio event)
             text_result(json!({"events": events, "next": next, "total": total, "skipped_non_studio": skipped,
                 "note": "Events that are not Studio events (e.g. a key's identity fact) are skipped and counted in skipped_non_studio. Private items are never in this shared record: they are kept apart, encrypted, and only read_private serves them to their owner."}), false)
@@ -224,6 +267,8 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                 // BQ-1 step 2: a teamspace role or a node share can allow what the spaces alone don't; decided below
                 let probe = json!({"kind": kind, "item": item, "body": body, "author": {"id": format!("github:{login}")}});
                 if hub.access().check_event(login, &probe).is_err() || hub.access().teams_decide(&probe).is_none() {
+                    // say the teamspace's own reason when it has one (e.g. steering a Brief needs 'run agents')
+                    let e = match hub.access().teams_decide(&probe) { Some(Err(te)) => te, _ => e };
                     return text_result(json!({"error": e, "refused": true}), true);
                 }
             }
@@ -255,10 +300,21 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             }
             // D-nodach-parallel-guard v2: claims by other sessions, the writer's role and its branch
             let session = args.get("session").and_then(Value::as_str);
-            let branch = match hub.guard().check_write(session, kind, item.as_str(), &body, now) {
+            let guard = hub.guard();
+            let briefs = hub.briefs();
+            let probe = json!({"kind": kind, "item": item, "body": body});
+            let steer = crate::briefs::is_steer(&probe, |id| briefs.get(id).map(|_| crate::briefs::TYPE.to_string()));
+            let branch = match guard.check_write(session, kind, item.as_str(), &body, now, steer) {
                 Ok(b) => b,
                 Err(reason) => return text_result(json!({"error": reason, "refused": true}), true),
             };
+            // BQ-in-flight-briefs: a session working for a paused or stopped Brief stops; it may only report under it
+            let my_brief = session.and_then(|sid| guard.claims.get(sid)).and_then(|c| c.brief.clone().map(|b| (b, c.since.clone())));
+            if let Some((b, _)) = &my_brief {
+                if let Err(reason) = briefs.check_session_write(b, kind, item.as_str()) {
+                    return text_result(json!({"error": reason, "refused": true, "brief": briefs.notice(b, "")}), true);
+                }
+            }
             // F-47: say when the target isn't known here, so a typo or an unsynced item doesn't pass silently
             let warning = match (kind, item.as_str()) {
                 ("item.create", _) => body.get("id").and_then(Value::as_str).filter(|id| hub.knows_item(id))
@@ -275,6 +331,7 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                 Ok(made) => {
                     let mut r = json!({"written": studio_doc_id(&made.last().map(|e| e.id.clone()).unwrap_or_default())});
                     if let Some(w) = warning { r["warning"] = json!(w); }
+                    if let Some((b, since)) = &my_brief { r["brief"] = hub.briefs().notice(b, since); }
                     text_result(r, false)
                 }
                 Err(e) => text_result(json!({"error": format!("{e:?}")}), true),
@@ -339,6 +396,14 @@ fn begin_answer(hub: &mut Hub, login: &str, key: &KeyPair, args: &Value, now: i6
         ("explorer", _) => return text_result(json!({"error": "an explorer needs a branch name (letters, digits, - _ .; not main)"}), true),
         _ => "main".to_string(),
     };
+    let brief = args.get("brief").and_then(Value::as_str).map(str::trim).filter(|b| !b.is_empty()).map(String::from);
+    if let Some(b) = &brief {
+        // BQ-in-flight-briefs: don't start work on a Brief someone paused or stopped
+        if let Some(h) = hub.briefs().halted(b) {
+            return text_result(json!({"error": format!("{b} is {} (by {} at {}): don't start. Ask whoever runs agents to resume it.", h.status, h.status_by, h.status_ts),
+                "refused": true, "brief": hub.briefs().notice(b, "")}), true);
+        }
+    }
     let fp = guard::fingerprint(message);
     let g = hub.guard();
     let duplicate = g.duplicate_of(&fp).cloned();
@@ -351,12 +416,37 @@ fn begin_answer(hub: &mut Hub, login: &str, key: &KeyPair, args: &Value, now: i6
             return text_result(json!({"error": e}), true);
         }
     }
-    let body = json!({"session": session, "role": role, "items": mine, "fingerprint": fp, "branch": branch, "until_ms": now + minutes * 60_000});
+    let mut body = json!({"session": session, "role": role, "items": mine, "fingerprint": fp, "branch": branch, "until_ms": now + minutes * 60_000});
+    if let Some(b) = &brief { body["brief"] = json!(b); }
     if let Err(e) = write_studio(hub, login, key, "session.claim", Value::Null, body, "main", Some(&format!("{session}/claim")), now) {
         return text_result(json!({"error": e}), true);
     }
-    let mut r = json!({"session": session, "role": role, "branch": branch, "claimed": mine, "until": iso(now + minutes * 60_000), "locked_by_others": locked,
-                       "resume": hub.digest_for(login, now)});
+    // BQ-hub-short-mode (137b a): the digest is ~7k tokens, so it comes back only when asked for.
+    let mut r = json!({"session": session, "role": role, "branch": branch, "claimed": mine, "until": iso(now + minutes * 60_000), "locked_by_others": locked});
+    // BQ-process-fixes 2 and 6: the next free reply number, and what other sessions (or forks) wrote since this chat's last reply
+    {
+        let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+        let evs: Vec<&Value> = docs.iter().filter_map(|d| d.get("event")).collect();
+        let day = iso(now);
+        r["next_reply"] = json!(crate::catchup::next_reply_number(evs.iter().copied(), &format!("{}{}{}", &day[2..4], &day[5..7], &day[8..10])));
+        if let Some(last) = args.get("last_reply").and_then(Value::as_str).filter(|x| !x.is_empty()) {
+            r["catch_up"] = crate::catchup::since(evs.iter().copied(), last);
+        }
+    }
+    if let Some(b) = &brief {
+        let mut n = hub.briefs().notice(b, "");
+        if let Some(x) = hub.briefs().get(b) {
+            n["goal"] = json!(x.goal); n["done_means"] = json!(x.done_means); n["limits"] = x.limits.clone();
+            n["budget"] = json!(x.budget); n["deadline"] = json!(x.deadline);
+            if let Some(r) = &x.redirect { n["redirect"] = json!({"text": r.text, "by": r.by, "at": r.ts}); }
+        }
+        r["brief"] = n;
+    }
+    if args.get("resume").and_then(Value::as_bool).unwrap_or(false) {
+        r["resume"] = hub.digest_for(login, now);
+    } else {
+        r["resume_omitted"] = json!("call resume (or begin_answer with resume:true) if this chat hasn't read it yet");
+    }
     if let Some(d) = duplicate {
         r["duplicate_of"] = json!({"session": d.session, "role": d.role, "since": d.since, "reply": d.reply, "still_working": d.released.is_none() && now < d.until_ms});
         r["note"] = json!("Another session already took this message. Read its reply (or its recent writes) and add only what's missing.");
@@ -377,7 +467,7 @@ pub fn handle(hub: &mut Hub, login: &str, key: &KeyPair, msg: &Value, now: i64) 
             let v = if PROTOCOL_VERSIONS.contains(&asked) { asked } else { PROTOCOL_VERSIONS[0] };
             ok(json!({"protocolVersion": v, "capabilities": {"tools": {"listChanged": false}},
                       "serverInfo": {"name": "clanstack-hub", "title": "Clanstack hub", "version": format!("{}+{}", env!("CARGO_PKG_VERSION"), BUILD)},
-                      "instructions": "Clanstack's shared record. hub_status: counts, chain check and build. read_events: Studio events from a cursor. hub_log: the request log (time, tool, outcome, duration; never contents); use it whenever asked for the hub log. import_studio_events: used by Studio Web's sync. write_event: answers, comments, status changes and items (shared record only; never put private material there). read_private / write_private: the signed-in owner's Private tier, stored apart and encrypted (personal material goes there, never into write_event); Sealed items are never readable. Several chats and AI tools work on this record at once (D-nodach-parallel-guard): before writing anything for a message, call begin_answer with the message, your role and the items you expect to change, pass the returned session to every write_event, and call end_answer with your reply id when done. If begin_answer reports duplicate_of, another session already took the message: read its reply and add only what is missing. Items in locked_by_others take comments only. read_claims shows who is working on what; a new chat calls resume (or reads begin_answer's resume digest) before replying: it lists the rules every chat follows, the open questions and the latest replies from every chat."}))
+                      "instructions": "Clanstack's shared record. hub_status: counts, chain check and build. read_events: Studio events from a cursor. hub_log: the request log (time, tool, outcome, duration; never contents); use it whenever asked for the hub log. import_studio_events: used by Studio Web's sync. write_event: answers, comments, status changes and items (shared record only; never put private material there). read_private / write_private: the signed-in owner's Private tier, stored apart and encrypted (personal material goes there, never into write_event); Sealed items are never readable. Several chats and AI tools work on this record at once (D-nodach-parallel-guard): before writing anything for a message, call begin_answer with the message, your role and the items you expect to change, pass the returned session to every write_event, and call end_answer with your reply id when done. If begin_answer reports duplicate_of, another session already took the message: read its reply and add only what is missing. Items in locked_by_others take comments only. read_claims shows who is working on what; a new chat calls resume (or begin_answer with resume:true) before replying; later begin_answer calls leave the digest out: it lists the rules every chat follows, the open questions and the latest replies from every chat. Give people nodach.com addresses: Studio is https://studio.nodach.com, staging is https://staging.nodach.com/studio; the workers.dev addresses are fallbacks for when nodach.com is down."}))
         }
         "ping" => ok(json!({})),
         "tools/list" => ok(json!({"tools": tools()})),
