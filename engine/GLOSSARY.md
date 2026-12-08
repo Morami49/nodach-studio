@@ -39,15 +39,18 @@ CI fails while this file and the record differ.
 | **Switch** | A record branch shown to an audience on production before merge, with an owner, an audience ladder and an end date. Re-templating is a switch on a template. |  | record-branch, template, D-switches, D-glossary-v2 | agreed |
 | **Relay** | Where a node's outside calls go while it's in rehearsal: Nodach test payments (staging), the owner's own sandbox, or none (pure rehearsal). |  | rehearsal, staging, D-switches, D-glossary-v2 | agreed |
 | **Staging** | The build path's test site (https://staging.nodach.com/studio), plus the engine room that runs Nodach test payments for relays. | `hub-staging` | D-switches, D-glossary-v2 | agreed |
+| **Creation** | Anything a stakeholder makes with capabilities in production: a flow, a layout, a Brief, an invoice template. Made on the use path, under a switch, on a record branch. In time, capabilities themselves become creations (354a). |  | capability, stakeholder, switch, path | agreed |
+| **Capability** | An underlying function of Nodach: a new kind of thing or power that creations are made with (switches, relays, record branches, money). Built today through the build path and tested on staging; later made by stakeholders as creations themselves, inside production (354a). Before 8 Dec 2026 this word meant what is now called permission. |  | permission, path, creation | agreed |
 
 ## Who
 | Term | Meaning | In code | Links | Status |
 |---|---|---|---|---|
+| **Stakeholder** | Any person, organisation or agent with a place on the map. Agents are stakeholders: each has its own profile, with grants per Brief approved by whoever owns the place it works in, never by another agent (354c a, 355c a). |  | actor, identity, BQ-agent-profiles | agreed |
 | **Identity** | A person or organisation: a signing key with a genesis fact. Needs no blockchain. | `identity.genesis` |  | agreed |
 | **Sub-identity** | A key acting for an identity with limited powers (e.g. ext:chatgpt, a venture, a role). | `Role::SubIdentity` | identity | agreed |
 | **Device** | A machine or browser with its own key (laptop, Oracle VM, phone). | `Role::Device` | identity | agreed |
 | **Grant** | A fact by which a key gives another key some capabilities. You can't grant what you don't hold. | `grant` | capability, fact | agreed |
-| **Capability** | fact.write, intent.write, branch, merge, grant, or *. | `cap_covers()` |  | agreed |
+| **Permission** | What a key may do: fact.write, intent.write, branch, merge, grant, or *. A grant gives permissions; you can't grant what you don't hold. Called 'capability' until 8 Dec 2026. | `cap_covers() (code keeps the old name until the next engine change)` | capability, grant, R-261208-357 | agreed |
 | **Revoke** | A fact ending a grant from that moment on. | `revoke` | grant | agreed |
 | **Approval route** | Who must approve what, in what order, for which devices and sub-identities. Kept as intents (flow/...), so it can be branched and merged. Was v1's 'Flow' (319b a). | `planned` | identity, D-glossary-v2 | agreed |
 | **Flow** | Any chain of steps on the map (a payment flow, a delivery chain). Who must approve what is an approval route (319b a). |  | approval-route, D-glossary-v2 | agreed |
@@ -115,6 +118,6 @@ CI fails while this file and the record differ.
 
 ## Changes
 
-None yet. Each term's first meaning is dated by its node.
+- 2026-12-08 **Capability**: meaning was “fact.write, intent.write, branch, merge, grant, or *.”; section was “Who”; in code was “cap_covers()” (355a a: the old meaning is now DEF-permission)
 
-76 terms. Sources: CON-world-model, D-glossary-v2, 2026-11-29, GLOSSARY proposal round 2, 2026-11-03, GLOSSARY proposal, 2026-11-03, GLOSSARY v1, 2026-11-02.
+79 terms. Sources: 354a/355a a, 2026-12-08, 354a/355c a, 2026-12-08, 355a a, 2026-12-08, CON-world-model, D-glossary-v2, 2026-11-29, GLOSSARY proposal round 2, 2026-11-03, GLOSSARY proposal, 2026-11-03, GLOSSARY v1, 2026-11-02.

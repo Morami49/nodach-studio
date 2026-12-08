@@ -1309,6 +1309,7 @@ function renderInspector(){
     <h2>${esc(it.title)}</h2>
     <div class="row"><span class="mono mute">studio/${esc(it.id)}@${it.history.length-1}</span><button class="link" id="copyAddr">copy address</button></div>
     <div class="body" id="inspBody" data-nodach-part="item.body">${bodyLines(it.body)}</div>
+    ${wordsThenHtml(it)}
     ${it.sketch?`<img src="${it.sketch}" alt="Sketch attached to ${esc(it.id)}" style="border:1px solid var(--line);border-radius:8px">`:""}
     ${showSection(it)}
     ${liveSection(it)}
@@ -1578,6 +1579,44 @@ $("#mergeGo").onclick = async () => { if (S.branch==="main") return;
   const id = await write("branch.merge", null, {name:S.branch, into:"main"}); if (id){ toast(S.branch+" merged into main"); S.branch="main"; refresh(); } };
 
 /* ---------------------------------------------------------------- pack */
+/* BQ-term-dating rules 5 and 7 (356a, 357a a). Old records keep their words; when a word's meaning changes, a reader
+   still learns what it meant on the record's date. Two sources on the Definitions planet, the same as the hub's
+   terms.rs: a split (a DEF- node with meta.formerly [{word, until}]: before 'until' the word meant that node) and a
+   dated edit of a DEF- node's meaning. */
+function termChanges(){
+  const out = [], day = ts => String(ts || "").slice(0, 10);
+  for (const it of F.items.values()){
+    if (!it.id.startsWith("DEF-")) continue;
+    let body = it.history.find(h => h.kind === "item.create" || h.kind === "genesis")?.body?.body ?? "";
+    for (const h of it.history) if (h.kind === "item.edit" && !h.gone && typeof h.body?.body === "string"){
+      if (body && h.body.body !== body) out.push({word:it.title.toLowerCase(), until:day(h.ts), meant:body.slice(0, 200), old:null, now:it.id});
+      body = h.body.body; }
+  }
+  for (const it of F.items.values()) for (const f of (it.id.startsWith("DEF-") && it.meta?.formerly) || []){
+    const word = String(f.word || "").toLowerCase(), until = String(f.until || ""); if (!word || !until) continue;
+    const now = [...F.items.values()].find(x => x.id.startsWith("DEF-") && x.title.toLowerCase() === word)?.id || null;
+    for (let i = out.length - 1; i >= 0; i--) if (out[i].word === word && out[i].until === until) out.splice(i, 1);
+    out.push({word, until, meant:`${it.title}: ${it.body.slice(0, 160)}`, old:it.id, now});
+  }
+  return out.sort((a, b) => a.until < b.until ? -1 : a.until > b.until ? 1 : a.word.localeCompare(b.word));
+}
+function wordsThen(text, ts){
+  const d = String(ts || "").slice(0, 10), low = String(text || "").toLowerCase(), seen = new Set(), out = [];
+  if (!d) return out;
+  for (const c of termChanges()){
+    if (d >= c.until || seen.has(c.word)) continue;
+    const re = new RegExp(`(^|[^\\p{L}\\p{N}_-])${c.word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}\\p{N}_-])`, "u");
+    if (re.test(low)){ seen.add(c.word); out.push(c); }
+  }
+  return out;
+}
+function wordsThenHtml(it){
+  const created = it.history.find(h => h.kind === "item.create" || h.kind === "genesis")?.ts || "";
+  const ns = wordsThen(it.title + "\n" + it.body, created);
+  return ns.length ? `<div class="mute" id="inspTerms" data-nodach-part="item.terms" style="font-size:13px">On this record's date (${esc(created.slice(0, 10))}): ${ns.map(n =>
+    `<b>${esc(n.word)}</b> meant ${esc(n.meant)}${n.old ? ` <button class="link" data-go="${esc(n.old)}">${esc(n.old)}</button>` : ""} (changed ${esc(n.until)})`).join("; ")}.</div>` : "";
+}
+
 function renderPack(){
   const withPriv = $("#packPriv").checked;
   const all=[...F.items.values()].filter(i => withPriv || !i.private), by = t => all.filter(i=>typeKey(i.type)===t), L = [];
@@ -1588,6 +1627,10 @@ function renderPack(){
   L.push("", "## Decisions"); by("decision").forEach(i => L.push(`${i.id} (${i.status}) ${i.body.split("\n")[0]}`));
   L.push("", "## Stories"); by("story").forEach(i => L.push(`${i.id} (${i.status}) ${i.title}`));
   L.push("", "## Terms"); by("term").forEach(i => L.push(`${codeOf(i.id)} ${i.title} (${i.status}): ${i.body.split("\n")[0]}`));
+  // BQ-term-dating rule 7: a reader of this pack learns which words changed, so old items aren't misread
+  const tc = termChanges();
+  if (tc.length){ L.push("", "## Words that changed (an item older than the date uses the old meaning)");
+    tc.forEach(c => L.push(`"${c.word}" until ${c.until} meant: ${c.meant}${c.old ? ` (now ${c.old})` : ""}${c.now ? `; since then see ${c.now}` : ""}`)); }
   L.push("", "## Assets"); by("asset").forEach(i => L.push(`${i.id} ${i.title}: ${i.body}`));
   const rest = all.filter(i=>["idea","finding","lead"].includes(typeKey(i.type)));
   if (rest.length){ L.push("", "## Ideas, leads and findings"); rest.forEach(i => L.push(`${i.id} (${i.status}) ${i.title}: ${i.body.split("\n")[0]}`)); }
