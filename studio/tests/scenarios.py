@@ -3155,18 +3155,56 @@ async def s106_old_words_keep_their_meaning(b):
 SCENARIOS += [s106_old_words_keep_their_meaning]
 
 
+def scenario_id(name: str) -> str:
+    """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item
+    (G-test-names: s_k1_map_code_node → s_k1_map_code_node), so parallel sessions never race for the next number."""
+    head = name.split("_")[0]
+    return name if head == "s" else head
+
+
+def selected(name: str, only: str | None) -> bool:
+    """STUDIO_ONLY is a comma list. A numbered id matches exactly (s1 is not s10); for a named scenario a token matches
+    its whole name or a prefix ending at an underscore, so STUDIO_ONLY=s_k1 runs every s_k1_… scenario."""
+    if not only:
+        return True
+    sid = scenario_id(name)
+    for tok in (t.strip() for t in only.split(",")):
+        if tok and (tok == sid or (sid == name and name.startswith(tok + "_"))):
+            return True
+    return False
+
+
+def check_names(scenarios) -> list[str]:
+    """Problems with the scenario list: a name that is neither sNN_… nor s_<bq>_…, or two scenarios with one id."""
+    seen, bad = {}, []
+    for sc in scenarios:
+        n = sc.__name__
+        head = n.split("_")[0]
+        if not (head == "s" and len(n) > 2) and not (head[:1] == "s" and head[1:].isdigit()):
+            bad.append(f"{n}: name it s_<bq item>_<what it checks> (G-test-names)")
+        sid = scenario_id(n)
+        if sid in seen:
+            bad.append(f"{n}: id {sid} is taken by {seen[sid]}; name new scenarios after their BQ item (G-test-names)")
+        seen.setdefault(sid, n)
+    return bad
+
+
 async def main():
     results = []
+    bad = check_names(SCENARIOS)
+    if bad:
+        print("Scenario names clash:\n  " + "\n  ".join(bad))
+        sys.exit(1)
     async with async_playwright() as pw:
         # STUDIO_CHROME: use an installed Chrome instead of Playwright's (e.g. where its download is blocked)
         b = await pw.chromium.launch(executable_path=os.environ["STUDIO_CHROME"]) if os.environ.get("STUDIO_CHROME") else await pw.chromium.launch()
         only = os.environ.get("STUDIO_ONLY")
-        for sc in [x for x in SCENARIOS if not only or x.__name__.split("_")[0] in only.split(",")]:
+        for sc in [x for x in SCENARIOS if selected(x.__name__, only)]:
             try:
                 ok, note = await sc(b)
             except Exception as e:
                 ok, note = False, f"crashed: {type(e).__name__}: {str(e)[:140]}"
-            results.append({"id": sc.__name__.split("_")[0], "who": sc.__doc__.strip().split(".")[0], "pass": bool(ok), "note": note})
+            results.append({"id": scenario_id(sc.__name__), "who": sc.__doc__.strip().split(".")[0], "pass": bool(ok), "note": note})
             print(("PASS " if ok else "FAIL ") + sc.__name__ + " — " + note)
         await b.close()
     (OUT / "results.json").write_text(json.dumps(results, indent=1, ensure_ascii=False))
