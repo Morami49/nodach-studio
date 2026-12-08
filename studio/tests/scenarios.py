@@ -2972,6 +2972,37 @@ async def s105_switch_a_layout(b):
 SCENARIOS += [s105_switch_a_layout]
 
 
+async def s106_old_words_keep_their_meaning(b):
+    """BQ-term-dating (357a a): 'capability' became 'permission' on 8 Dec. Nowed opens a reply from 18 Nov that says
+    'capability': under its text Studio says what the word meant on that date and links the node that holds that
+    meaning now. A reply written after the change gets no note. The context pack lists the word that changed."""
+    H = team_hub(); H["authors"] = True
+    n = [0]
+    def add(kind, item, body, ts):
+        n[0] += 1
+        H["docs"].append({"doc_id": f"tm{n[0]}", "event": {"ts": ts, "kind": kind, "item": item, "body": body, "branch": "main",
+                          "author": {"id": "github:Morami49", "label": "Morami49", "role": "owner"}}})
+    add("item.create", None, {"id": "R-old", "type": "idea", "title": "Grants", "body": "A grant hands over a capability."}, "2026-11-18T10:00:00.000Z")
+    add("item.create", None, {"id": "DEF-capability", "type": "term", "title": "Capability", "body": "What a key may do.", "status": "agreed"}, "2026-11-29T22:40:00.000Z")
+    add("item.create", None, {"id": "DEF-permission", "type": "term", "title": "Permission", "body": "What a key may do.", "status": "agreed",
+                              "meta": {"formerly": [{"word": "capability", "until": "2026-12-08"}]}}, "2026-12-08T15:40:00.000Z")
+    add("item.edit", "DEF-capability", {"body": "An underlying function of Nodach."}, "2026-12-08T15:40:01.000Z")
+    add("item.create", None, {"id": "R-new", "type": "idea", "title": "Relays", "body": "A new capability: relays."}, "2026-12-09T10:00:00.000Z")
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    async def note(i):
+        await o.evaluate(f"select({json.dumps(i)})"); await o.wait_for_timeout(500)
+        return await o.evaluate("(document.querySelector('#inspTerms') || {}).innerText || ''")
+    old, new = await note("R-old"), await note("R-new")
+    await note("R-old"); await shot(o, "s106-1-old-word-note")
+    pack = await o.evaluate("renderPack(), document.querySelector('#pack').textContent")
+    ok = ("capability meant Permission: What a key may do." in old and "DEF-permission" in old and "2026-11-18" in old and new == ""
+          and '"capability" until 2026-12-08 meant: Permission' in pack and not o.errors)
+    return ok, f"old={old!r}, new={new!r}, pack has it={'until 2026-12-08' in pack}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s106_old_words_keep_their_meaning]
+
+
 async def main():
     results = []
     async with async_playwright() as pw:

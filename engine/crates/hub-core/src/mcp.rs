@@ -203,7 +203,14 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             if id.is_empty() { return text_result(json!({"error": "id is required"}), true); }
             let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
             match crate::catchup::item_view(docs.iter().filter_map(|d| d.get("event")), id) {
-                Some(v) => text_result(v, false),
+                Some(mut v) => {
+                    // BQ-term-dating rule 7: what this record's changed words meant on its date
+                    let t = crate::terms::Terms::fold(docs.iter().filter_map(|d| d.get("event")));
+                    let text = [v.get("title"), v.get("body")].iter().filter_map(|x| x.and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
+                    let notes = t.notes(&text, v.get("created").and_then(Value::as_str).unwrap_or(""));
+                    if !notes.is_empty() { v["words_on_its_date"] = json!(notes); }
+                    text_result(v, false)
+                }
                 None => text_result(json!({"error": format!("{id} isn't on the record, or you can't read it")}), true),
             }
         }
@@ -232,7 +239,17 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             let after = args.get("after").and_then(Value::as_u64).unwrap_or(0) as usize;
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, 200) as usize;
             // A1 d: a member gets only the spaces they were given and their own writes
-            let (events, next, total, skipped) = hub.studio_events_for(login, after, limit, now);
+            let (mut events, next, total, skipped) = hub.studio_events_for(login, after, limit, now);
+            // BQ-term-dating rule 7: an old event that uses a word whose meaning has since changed says what it meant then
+            let (all, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+            let t = crate::terms::Terms::fold(all.iter().filter_map(|d| d.get("event")));
+            if !t.changes.is_empty() {
+                for d in events.iter_mut() {
+                    let Some(e) = d.get("event") else { continue };
+                    let notes = t.notes(&crate::terms::event_text(e), e.get("ts").and_then(Value::as_str).unwrap_or(""));
+                    if !notes.is_empty() { d["words_on_its_date"] = json!(notes); }
+                }
+            }
             // F-55: say what was skipped, so nobody guesses (a key's first fact is its identity, not a Studio event)
             text_result(json!({"events": events, "next": next, "total": total, "skipped_non_studio": skipped,
                 "note": "Events that are not Studio events (e.g. a key's identity fact) are skipped and counted in skipped_non_studio. Private items are never in this shared record: they are kept apart, encrypted, and only read_private serves them to their owner."}), false)
