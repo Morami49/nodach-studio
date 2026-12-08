@@ -1,5 +1,5 @@
 name: ci
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]   # workflow_dispatch: keep-fresh starts CI on branches it updated (BQ-session-sync B)
 jobs:
   engine:
     runs-on: ubuntu-latest
@@ -48,6 +48,8 @@ jobs:
       - run: python scripts/test_restore_drill.py
       - run: python scripts/test_design_tokens.py
       - run: python scripts/test_glossary.py
+      - run: python scripts/test_scenario_names.py
+      - run: python scripts/test_keep_fresh.py
   glossary:
     # BQ-definitions-planet: engine/GLOSSARY.md is generated from the Definitions planet's term nodes; fail if they differ
     runs-on: ubuntu-latest
