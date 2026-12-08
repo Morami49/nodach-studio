@@ -3013,7 +3013,7 @@ async def k1_text(p, sel):
         return ""
 
 
-async def s106_k1_code_node_under_switch(b):
+async def s108_k1_code_node_under_switch(b):
     """BQ-k1-host: an agent writes CODE-hello through the connector onto Nowed's switch that touches code, and even
     'approves' it there. Nothing runs: the connector's approval doesn't count. Nowed reads the source in the dock and
     approves; it runs sealed (no network, no page, no storage, no WebRTC; what it draws loses links, outside images,
@@ -3035,7 +3035,7 @@ async def s106_k1_code_node_under_switch(b):
     await o.wait_for_timeout(600)
     waiting = await o.evaluate("(document.querySelector('#k1Dock') || {}).innerText || ''")
     ran_before = await o.evaluate("NodachK1.state().running.length")
-    await shot(o, "s106-1-waiting-for-approval")
+    await shot(o, "s108-1-waiting-for-approval")
     n0 = await open_teams_hub(b, H, "nassar", False)
     nassar_before = await n0.evaluate("[!!document.querySelector('#k1Dock:not([hidden])'), NodachK1.state().running.length]")
     await o.click('#k1Dock [data-k1="approve"]'); await o.wait_for_timeout(1500)
@@ -3045,11 +3045,11 @@ async def s106_k1_code_node_under_switch(b):
     box = o.frame_locator("#k1Dock iframe").first
     stripped = await box.locator("#root").evaluate("r => [r.querySelectorAll('a,script,img[src]').length, r.querySelector('#tricky')?.getAttribute('onclick')]")
     await box.locator("#tricky").click(); await o.wait_for_timeout(200)
-    await shot(o, "s106-2-running-sealed")
+    await shot(o, "s108-2-running-sealed")
     await o.frame_locator("#k1Dock iframe").first.locator("#prop").click(); await o.wait_for_timeout(500)
     ask = await o.evaluate("(document.querySelector('#k1Dock [data-k1ask]') || {}).innerText || ''")
     no_write_yet = not any(x["event"]["kind"] == "comment" for x in H["posts"])
-    await shot(o, "s106-3-proposal-asks-first")
+    await shot(o, "s108-3-proposal-asks-first")
     await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(900)
     com = [x["event"] for x in H["posts"] if x["event"]["kind"] == "comment"]
     said = await k1_text(o, "#said")
@@ -3059,7 +3059,7 @@ async def s106_k1_code_node_under_switch(b):
     n1 = await open_teams_hub(b, H, "nassar", False)
     await n1.wait_for_timeout(1200)
     nassar_after = await k1_text(n1, "#hello")
-    await shot(n1, "s106-4-merged-runs-for-nassar")
+    await shot(n1, "s108-4-merged-runs-for-nassar")
     ok = ("waiting for your approval" in waiting and ran_before == 0 and nassar_before == [False, 0]
           and len(appr) == 1 and appr[0].get("branch") == "sw-k1" and appr[0]["body"].get("sha256") == code["sha256"] and not appr[0].get("via")
           and hello == "Hello from the record" and facts.split(" terms")[0].isdigit() and int(facts.split(" terms")[0]) >= 2 and "network blocked" in facts and "page sealed" in facts and "storage sealed" in facts and "webrtc none" in facts
@@ -3073,7 +3073,7 @@ async def s106_k1_code_node_under_switch(b):
                 f"said={said!r}, nassar after merge={nassar_after!r}, errors={(o.errors + n0.errors + n1.errors)[:2]}")
 
 
-async def s107_k1_broken_version_falls_back(b):
+async def s109_k1_broken_version_falls_back(b):
     """BQ-k1-host: CODE-count v1 runs for Nowed on main. He approves v2, which throws soon after it starts: his device
     goes back to v1 by itself and a finding lands on the record. v3 never answers the host's hello: back to v1
     again, a second finding. After a reload the device still runs v1 and doesn't retry the bad versions. 'Pause on this
@@ -3097,7 +3097,7 @@ async def s107_k1_broken_version_falls_back(b):
     after2 = await o.evaluate("NodachK1.state()")
     v_after2 = await k1_text(o, "#v")
     fell = await o.evaluate("(document.querySelector('#k1Dock [data-k1fell]') || {}).innerText || ''")
-    await shot(o, "s107-1-fell-back-with-finding")
+    await shot(o, "s109-1-fell-back-with-finding")
     k1_add(H, "item.edit", "CODE-count", {"meta": {"code": vs[2]}})
     k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": vs[2]["sha256"]})
     await o.reload(); await o.wait_for_timeout(3500)
@@ -3121,7 +3121,38 @@ async def s107_k1_broken_version_falls_back(b):
                 f"after reload={after_reload['running']} shown={v_reload!r}, findings={[f['id'] for f in finds]}, paused={paused}, errors={o.errors[:2]}")
 
 
-SCENARIOS += [s106_k1_code_node_under_switch, s107_k1_broken_version_falls_back]
+SCENARIOS += [s108_k1_code_node_under_switch, s109_k1_broken_version_falls_back]
+
+
+async def s106_old_words_keep_their_meaning(b):
+    """BQ-term-dating (357a a): 'capability' became 'permission' on 8 Dec. Nowed opens a reply from 18 Nov that says
+    'capability': under its text Studio says what the word meant on that date and links the node that holds that
+    meaning now. A reply written after the change gets no note. The context pack lists the word that changed."""
+    H = team_hub(); H["authors"] = True
+    n = [0]
+    def add(kind, item, body, ts):
+        n[0] += 1
+        H["docs"].append({"doc_id": f"tm{n[0]}", "event": {"ts": ts, "kind": kind, "item": item, "body": body, "branch": "main",
+                          "author": {"id": "github:Morami49", "label": "Morami49", "role": "owner"}}})
+    add("item.create", None, {"id": "R-old", "type": "idea", "title": "Grants", "body": "A grant hands over a capability."}, "2026-11-18T10:00:00.000Z")
+    add("item.create", None, {"id": "DEF-capability", "type": "term", "title": "Capability", "body": "What a key may do.", "status": "agreed"}, "2026-11-29T22:40:00.000Z")
+    add("item.create", None, {"id": "DEF-permission", "type": "term", "title": "Permission", "body": "What a key may do.", "status": "agreed",
+                              "meta": {"formerly": [{"word": "capability", "until": "2026-12-08"}]}}, "2026-12-08T15:40:00.000Z")
+    add("item.edit", "DEF-capability", {"body": "An underlying function of Nodach."}, "2026-12-08T15:40:01.000Z")
+    add("item.create", None, {"id": "R-new", "type": "idea", "title": "Relays", "body": "A new capability: relays."}, "2026-12-09T10:00:00.000Z")
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    async def note(i):
+        await o.evaluate(f"select({json.dumps(i)})"); await o.wait_for_timeout(500)
+        return await o.evaluate("(document.querySelector('#inspTerms') || {}).innerText || ''")
+    old, new = await note("R-old"), await note("R-new")
+    await note("R-old"); await shot(o, "s108-1-old-word-note")
+    pack = await o.evaluate("renderPack(), document.querySelector('#pack').textContent")
+    ok = ("capability meant Permission: What a key may do." in old and "DEF-permission" in old and "2026-11-18" in old and new == ""
+          and '"capability" until 2026-12-08 meant: Permission' in pack and not o.errors)
+    return ok, f"old={old!r}, new={new!r}, pack has it={'until 2026-12-08' in pack}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s106_old_words_keep_their_meaning]
 
 
 async def main():

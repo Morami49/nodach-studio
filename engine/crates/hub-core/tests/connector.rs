@@ -492,3 +492,34 @@ fn a_fork_catches_up_and_reads_one_item() {
     assert_eq!((item["body"].as_str(), item["history_total"].as_u64()), (Some("v2"), Some(1)));
     assert_eq!(call(&mut hub, "read_item", json!({"id": "D-nope"}), T0 + 6000)["isError"], true);
 }
+
+#[test]
+fn an_ai_reading_an_old_record_learns_what_its_words_meant_then() {
+    // BQ-term-dating (357a a): 'capability' became 'permission'; a reply written before still says 'capability'
+    let mut hub = Hub::new();
+    hub.set_owners(vec!["Morami49".into()]);
+    let key = KeyPair::from_seed([9u8; 32]);
+    let call = |hub: &mut Hub, name: &str, args: Value, t: i64| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": args}}), t).unwrap()["result"].clone();
+    let w = |hub: &mut Hub, args: Value, t: i64| assert_eq!(call(hub, "write_event", args, t)["isError"], false);
+    let day = 86_400_000;
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "DEF-capability", "type": "term", "title": "Capability", "body": "What a key may do."}}), T0);
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "R-old", "type": "reply", "title": "Grants", "body": "A grant hands over a capability."}}), T0 + 1000);
+    let until = iso(T0 + 2 * day)[..10].to_string();
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "DEF-permission", "type": "term", "title": "Permission", "body": "What a key may do.",
+        "meta": {"formerly": [{"word": "capability", "until": until}]}}}), T0 + 2 * day);
+    w(&mut hub, json!({"kind": "item.edit", "item": "DEF-capability", "body": {"body": "An underlying function."}}), T0 + 2 * day + 1000);
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "R-new", "type": "reply", "title": "Capabilities", "body": "A new capability: relays."}}), T0 + 3 * day);
+    let old = call(&mut hub, "read_item", json!({"id": "R-old"}), T0 + 4 * day)["structuredContent"].clone();
+    assert_eq!(old["words_on_its_date"][0]["word"], "capability", "{old}");
+    assert_eq!(old["words_on_its_date"][0]["old_meaning_now_at"], "DEF-permission");
+    let new = call(&mut hub, "read_item", json!({"id": "R-new"}), T0 + 4 * day)["structuredContent"].clone();
+    assert!(new.get("words_on_its_date").is_none(), "{new}");
+    let r = call(&mut hub, "resume", json!({}), T0 + 4 * day)["structuredContent"].clone();
+    assert_eq!(r["words_changed"][0]["word"], "capability", "{r}");
+    let page = call(&mut hub, "read_events", json!({"after": 0, "limit": 50}), T0 + 4 * day)["structuredContent"].clone();
+    let noted: Vec<&str> = page["events"].as_array().unwrap().iter().filter(|d| d.get("words_on_its_date").is_some())
+        .filter_map(|d| d["event"]["body"]["id"].as_str()).collect();
+    // the term's own first event used the old meaning too, so it gets the note as well
+    assert_eq!(noted, ["DEF-capability", "R-old"], "{page}");
+}
