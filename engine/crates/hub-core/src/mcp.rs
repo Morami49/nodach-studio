@@ -163,6 +163,10 @@ pub fn import_docs(args: &Value) -> Result<Vec<(String, Value)>, String> {
         if ev.get("ts").and_then(Value::as_str).is_none() || ev.get("kind").and_then(Value::as_str).is_none() {
             return Err(format!("docs[{i}].event needs ts and kind"));
         }
+        let (kind, item) = (ev.get("kind").and_then(Value::as_str).unwrap_or(""), ev.get("item").and_then(Value::as_str));
+        if let Some(e) = crate::authorship::connector_code_refusal(kind, item, ev.get("body").unwrap_or(&Value::Null)) {
+            return Err(format!("docs[{i}]: {e}"));
+        }
         out.push((id.to_string(), ev.clone()));
     }
     Ok(out)
@@ -244,6 +248,9 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             }
             let body = match args.get("body") { Some(b) if b.is_object() => b.clone(), _ => return text_result(json!({"error": "body must be an object"}), true) };
             let item = args.get("item").cloned().unwrap_or(Value::Null);
+            if let Some(e) = crate::authorship::connector_code_refusal(kind, item.as_str(), &body) {
+                return text_result(json!({"error": e, "refused": true}), true);
+            }
             // A1 d: members write only inside the spaces they were given; only owners grant access
             let subject = if kind == "item.create" { body.get("id").and_then(Value::as_str).map(str::to_string) } else { item.as_str().map(str::to_string) };
             if let Err(e) = hub.access().check_write(login, kind, subject.as_deref()) {
