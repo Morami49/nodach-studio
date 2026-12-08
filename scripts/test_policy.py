@@ -3,7 +3,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
-from policy import deploy_mode, drift_writes, fold, guarded_reasons, merged_change, resolve  # noqa: E402
+from policy import deploy_mode, drift_writes, fold, guarded_reasons, merged_change, merger, resolve  # noqa: E402
 import json  # noqa: E402
 
 K = "SET-policy-branch-cleanup"
@@ -120,3 +120,27 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_an_approvers_merge_is_the_approval():
+    # 369b a: one approval per change; Nowed's merge of a high-risk PR deploys, with smoke test and rollback after it
+    d = deploy_mode("auto", "workflow_run", ["HIGH RISK"], ["hub/src/lib.rs"], True, "Morami49", ("Morami49",))
+    assert d["run"] is True and d["mode"] == "approved" and "merge is the approval" in d["reasons"][-1]
+    assert deploy_mode("auto", "workflow_run", ["HIGH RISK"], [], True, "morami49", ("Morami49",))["run"] is True   # case
+    # an automatic merge, or anyone else, still asks
+    d = deploy_mode("auto", "workflow_run", ["HIGH RISK"], [], True, "github-actions[bot]", ("Morami49",))
+    assert d["mode"] == "ask" and "not an approver" in d["reasons"][-1]
+    assert deploy_mode("auto", "workflow_run", ["HIGH RISK"], [], True, "", ("Morami49",))["mode"] == "ask"
+    # unreadable stays ask even with a merger; the policy still rules
+    assert deploy_mode("auto", "workflow_run", [], [], False, "Morami49", ("Morami49",))["mode"] == "ask"
+    assert deploy_mode("ask", "workflow_run", ["HIGH RISK"], [], True, "Morami49", ("Morami49",))["mode"] == "ask"
+    # ordinary merges are unchanged
+    assert deploy_mode("auto", "workflow_run", [], ["studio/index.html"], True, "github-actions[bot]", ("Morami49",))["mode"] == "auto"
+
+
+def test_merger_reads_who_merged():
+    assert merger("o/r", 84, lambda *a: "Morami49\n") == "Morami49"
+    assert merger("o/r", None, lambda *a: "x") == ""
+    def broken(*a):
+        raise RuntimeError("no gh")
+    assert merger("o/r", 84, broken) == ""

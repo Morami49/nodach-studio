@@ -21,7 +21,9 @@ import sys
 import urllib.request
 
 # B-deploy-guarded-auto (Nowed, 23 Nov: keep production on auto, refined for its trade-offs). A merged PR labelled
-# HIGH RISK, or touching any of these, turns an auto deploy into ask: it waits for Nowed's Run workflow.
+# HIGH RISK, or touching any of these, is guarded. 369b a (8 Dec): one approval per change. When an approver merged
+# it, the merge is the approval and the deploy follows (smoke test and rollback are the safety). Otherwise (e.g. an
+# automatic merge of something mislabelled) it asks: it waits for Run workflow. Approvers: DEPLOY_APPROVERS, comma list.
 HIGH_RISK_LABEL = "HIGH RISK"
 GUARDED = [
     ("money", ["*money*", "*stripe*"]),
@@ -103,13 +105,15 @@ def guarded_reasons(labels: list[str], files: list[str]) -> list[str]:
     return why
 
 
-def deploy_mode(policy: str, event: str, labels: list[str], files: list[str], known: bool = True) -> dict:
+def deploy_mode(policy: str, event: str, labels: list[str], files: list[str], known: bool = True,
+                merged_by: str = "", approvers: tuple = ()) -> dict:
     """The production deploy decision for one run.
 
     policy: the effective SET-policy-hub-deploy (auto | ask | off). event: workflow_run (CI passed on main) or
     workflow_dispatch (a person pressed Run workflow: that is the approval). known: whether the merged PR's labels
     and files could be read; when they can't, auto falls back to ask (when in doubt, ask).
-    Returns {"run": bool, "mode": "auto"|"ask"|"off"|"manual", "reasons": [...]}.
+    merged_by: the login that merged the PR; when it's one of approvers, a guarded change deploys (369b a).
+    Returns {"run": bool, "mode": "auto"|"approved"|"ask"|"off"|"manual", "reasons": [...]}.
     """
     if policy == "off":
         return {"run": False, "mode": "off", "reasons": ["the deploy policy is off"]}
@@ -118,8 +122,10 @@ def deploy_mode(policy: str, event: str, labels: list[str], files: list[str], kn
     if policy != "auto":
         return {"run": False, "mode": "ask", "reasons": [f"the deploy policy is {policy}"]}
     why = guarded_reasons(labels, files) if known else ["the merged PR's labels and files couldn't be read"]
+    if why and known and merged_by and merged_by.lower() in {a.strip().lower() for a in approvers if a.strip()}:
+        return {"run": True, "mode": "approved", "reasons": why + [f"merged by {merged_by}: the merge is the approval (369b a)"]}
     if why:
-        return {"run": False, "mode": "ask", "reasons": why}
+        return {"run": False, "mode": "ask", "reasons": why + ([f"merged by {merged_by}, not an approver"] if known and merged_by else [])}
     return {"run": True, "mode": "auto", "reasons": ["an ordinary merge: auto"]}
 
 
@@ -140,6 +146,17 @@ def merged_change(repo: str, sha: str, gh=None) -> tuple[list[str], list[str], i
         return [], [], None, False
 
 
+def merger(repo: str, pr: int | None, gh=None) -> str:
+    """Who merged the PR (its login), or "" when unknown."""
+    if not pr:
+        return ""
+    gh = gh or (lambda *a: subprocess.run(["gh", "api", *a], capture_output=True, text=True, check=True).stdout)
+    try:
+        return gh(f"repos/{repo}/pulls/{pr}", "--jq", ".merged_by.login // \"\"").strip()
+    except Exception:
+        return ""
+
+
 def main_deploy_guard(argv) -> int:
     """python3 scripts/policy.py deploy-guard --policy auto --event workflow_run --sha <sha> --repo owner/name"""
     ap = argparse.ArgumentParser()
@@ -148,10 +165,12 @@ def main_deploy_guard(argv) -> int:
     ap.add_argument("--sha", required=True)
     ap.add_argument("--repo", required=True)
     a = ap.parse_args(argv)
-    labels, files, pr, known = ([], [], None, True)
+    labels, files, pr, known, by = ([], [], None, True, "")
     if a.event != "workflow_dispatch" and a.policy == "auto":
         labels, files, pr, known = merged_change(a.repo, a.sha)
-    d = deploy_mode(a.policy, a.event, labels, files, known)
+        by = merger(a.repo, pr)
+    approvers = tuple((os.environ.get("DEPLOY_APPROVERS") or "Morami49").split(","))
+    d = deploy_mode(a.policy, a.event, labels, files, known, by, approvers)
     line = (f"Deploy decision: **{d['mode']}**" + (f" (PR #{pr})" if pr else "") + " — " + "; ".join(d["reasons"]))
     print(line)
     out = {"run": "yes" if d["run"] else "no", "mode": d["mode"], "reasons": "; ".join(d["reasons"])[:900], "pr": pr or ""}

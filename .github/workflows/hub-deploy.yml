@@ -16,9 +16,11 @@ name: hub-deploy
 # (Actions → hub-deploy → Run workflow, optionally with a commit to roll back to) · off = never. Every run is
 # recorded in Studio (RUNS-hub-deploy) with the build it replaced, so undo is one dispatch.
 # Guarded auto (B-deploy-guarded-auto, Nowed 23 Nov): auto stays the default for ordinary merges, but a merged PR
-# labelled HIGH RISK, or touching money, access/authorship/teamspaces, design/ or workflows, switches that deploy to
-# ask (scripts/policy.py deploy-guard): it waits for Nowed's Run workflow and an urgent notice with the run link goes
-# to his My queue. After every deploy scripts/smoke_hub.py runs; if it fails, the recorded `replaced` build is
+# labelled HIGH RISK, or touching money, access/authorship/teamspaces, design/ or workflows, is guarded
+# (scripts/policy.py deploy-guard). 369b a (8 Dec, one approval per change): when an approver (DEPLOY_APPROVERS,
+# default Morami49) merged it, the merge is the approval and it deploys ('approved'). Otherwise, e.g. an automatic
+# merge of something mislabelled, it asks: it waits for Run workflow, and an urgent notice with the run link goes to
+# his My queue. After every deploy scripts/smoke_hub.py runs; if it fails, the recorded `replaced` build is
 # redeployed automatically (scripts/hub_rollback.py) and an urgent notice goes to My queue. Every deploy posts a short
 # notice to RUNS-hub-deploy with its undo command.
 on:
