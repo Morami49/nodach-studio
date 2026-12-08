@@ -2438,6 +2438,8 @@ function refreshView(){ if (S.view==="map") renderMap(false); if (S.view==="list
 function refresh(){
   if (S.bulk) return;   // a bulk action redraws once at the end
   CODES = stableCodes(); F = fold();
+  // a pasted link to a node that came before the data opens as soon as the data has it, not on some later map redraw
+  if (S.worldPendingSel && F.items.has(S.worldPendingSel)){ const id = S.worldPendingSel; S.worldPendingSel = null; setTimeout(() => select(id)); }
   const n = S.events.length, a = $("#asof"); a.max = n; if (!S.asof) a.value = n;
   $("#when").textContent = S.asof ? (S.asof==="0" ? "genesis" : "as of "+S.asof.slice(5,16).replace("T"," ")) : "live";
   $("#when").className = "status " + (S.asof ? "past" : "live");
@@ -3455,7 +3457,11 @@ async function signOut(){
 /* ---------------------------------------------------------------- boot */
 (async function boot(){
   show(store.get("view") || (innerWidth < 600 ? "capture" : "map"));
-  setTimeout(() => { if (worldFromHash()) return; const h = location.hash.slice(1); if (h && F.items.has(h)) select(h); }, 1500);
+  // F-s92-back-flaky: the canvas is a module that can land after 1.5 s on a slow machine; reading a place address (#/…)
+  // before it did dropped the address, so reload and pasted links opened on the Galaxy. Wait for it (up to 15 s more).
+  setTimeout(function fromHash(tries = 0){
+    if (/^#\//.test(location.hash) && !window.NodachCanvas && !S.classicMap && tries < 60) return setTimeout(() => fromHash(tries + 1), 250);
+    if (worldFromHash()) return; const h = location.hash.slice(1); if (h && F.items.has(h)) select(h); }, 1500);
   refresh();
   const timer = setTimeout(() => { $("#conn").textContent = "can't reach the store yet"; }, 10000);
   if (!window.claude?.use){ clearTimeout(timer); $("#conn").textContent = "offline preview"; return; }
