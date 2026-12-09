@@ -33,6 +33,27 @@
 //! GET  /studio/api/genesis  the genesis seed
 //! GET  /studio/api/events   ?after=N&limit=M → {events:[{doc_id,event}], next, total} (same as the connector's read_events)
 //! POST /studio/api/events   {doc_id, event}: one Studio event, imported with the importer key like Studio Web's sync.
+//!                            x-nodach-profile: <id> (B-profile-windows) names the window's profile; one that isn't an
+//!                            active profile of the signed-in account is refused 403 {profile_mismatch: true} on every
+//!                            POST /studio/api/* route and logged as outcome "profile mismatch".
+//! GET  /studio/api/teamspaces → {teamspaces:[{id,label,role,invited,members,invites,support_log?,access?}], others:[{id,label,
+//!                            support_until}]}: the ones you're in or invited to (BQ-1 step 2); owners of a teamspace get
+//!                            its support access log; a hub owner gets the other teamspaces by id and name only (114b a).
+//!                            The hub owner reads inside those only through support.access {teamspace, reason}: logged,
+//!                            shown to that teamspace's owners, open for 24 hours. Writes that break a teamspace rule (hub_core::teamspaces) are refused 403
+//!                            {teamspace_refused: true} with the rule in words and logged as outcome "refused: teamspace".
+//!                            BQ-access-model: `access` is {switches, rank, held, roles, all_switches, overrides?, agent_allow?}
+//!                            (hub_core::roles): your switches there, the roles you may see and, if you manage roles, overrides.
+//! GET  /studio/api/usage → this month's meters for your profiles (the window's first) and teamspaces, the free limits
+//!                            and the limits node (BQ-1 step 3, hub_core::usage). At 100% of a limit AI calls and flow runs
+//!                            are refused with "Monthly free limit reached; a top-up will be available soon", logged as
+//!                            outcome "refused: limit"; storage is warn-only. Notices at 80%/100% go to the owners' queue.
+//! BQ-two-device-confirm (hub_core::approvals): approvals count only once two of the approver's devices confirm.
+//! GET  /studio/api/approvals          → {approvals, device (this browser, if registered), approver, now}
+//! POST /studio/api/approvals/device   {label} registers this browser as a device (signed HttpOnly cookie); {forget:true}
+//! POST /studio/api/approvals/confirm  {item}: one confirm from this device; refusals 403 {refused:true} with the reason
+//! GET  /approvals/ready (Bearer token) → approved pull requests not merged yet (the approved-merge job)
+//! GET  /approvals/check?pr=N&sha=S    → {approved, id?, at?} (public: the deploy guard; never device names)
 //! GET  /studio/api/private  ?path=data/users/<you>/... → {events:[{doc_id,event}]}: your private items (I1, Q53 A)
 //! POST /studio/api/private  {path, doc_id, event}: one private event, sealed with your own key (hub_core::private)
 //! POST /studio/api/private/batch  {items:[{path, key, event}]}: up to 200 private events, checked whole (M1 d)
@@ -94,6 +115,9 @@ fn random_hex(n: usize) -> Result<String> {
     getrandom::getrandom(&mut b).map_err(|e| Error::RustError(e.to_string()))?;
     Ok(hex::encode(b))
 }
+
+/// BQ-1 step 3: one flow run's AI-call allowance (None: no limit applies) and the calls made so far.
+struct AiBudget { left: Option<u64>, used: u64 }
 
 fn json_status(v: &serde_json::Value, status: u16) -> Result<Response> {
     let h = Headers::new();
@@ -556,7 +580,9 @@ impl Record {
         Ok(flows::as_items(body, cfg.get("list").and_then(|v| v.as_str()).unwrap_or("")))
     }
 
-    async fn step_ai(&self, cfg: &serde_json::Value, items: Vec<serde_json::Value>, login: &str) -> std::result::Result<Vec<serde_json::Value>, String> {
+    /// BQ-1 step 3: `budget` is the run's AI-call allowance (None: no limit, e.g. the hub owner's Developer profile) and
+    /// how many calls this step has made. One answered item is one AI call; at the limit the step stops with the refusal.
+    async fn step_ai(&self, cfg: &serde_json::Value, items: Vec<serde_json::Value>, login: &str, budget: &mut AiBudget) -> std::result::Result<Vec<serde_json::Value>, String> {
         let key = self.node_secret(cfg.get("secret").and_then(|v| v.as_str()).unwrap_or("GEMINI"))?;
         let model = cfg.get("model").and_then(|v| v.as_str()).unwrap_or("gemini-flash-latest");
         if !model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.') {
@@ -575,7 +601,7 @@ impl Record {
                 vars.insert(k.clone(), serde_json::json!(val));
             }
         }
-        // Busy models (429/500/503) are retried after a pause, then the lighter model is tried (F-75): Gemini's
+        // Busy models (429, 500, 502-504, 520-524, 529, network errors: flows::ai_retryable) are retried after a pause, then the lighter model is tried (F-75): Gemini's
         // free tier answers "high demand" often enough that one refusal shouldn't stop a whole flow.
         let mut models = vec![model.to_string()];
         if model != "gemini-flash-lite-latest" { models.push("gemini-flash-lite-latest".into()); }
@@ -583,6 +609,7 @@ impl Record {
         let mut used: Option<String> = None;
         for (i, mut it) in items.into_iter().enumerate() {
             if i < max {
+                if budget.left.is_some_and(|l| budget.used >= l) { return Err(hub_core::usage::REFUSAL.to_string()); }
                 let body = serde_json::json!({"contents": [{"parts": [{"text": flows::render(prompt, &flows::with_vars(&it, &vars))}]}]}).to_string();
                 let mut last = String::new();
                 let mut text = None;
@@ -593,12 +620,13 @@ impl Record {
                             Ok(t) => { text = Some(t); used = Some(m.clone()); break 'models; }
                             Err((status, msg)) => {
                                 last = format!("the AI ({m}) answered {status}: {msg}");
-                                if !matches!(status, 429 | 500 | 502 | 503 | 504) { return Err(last); }
+                                if !flows::ai_retryable(status) { return Err(last); }
                             }
                         }
                     }
                 }
                 let text = text.ok_or(format!("{last} (tried again and with the lighter model; try later)"))?;
+                budget.used += 1;
                 if let Some(m) = it.as_object_mut() { m.insert(set.clone(), serde_json::json!(text)); }
             }
             out.push(it);
@@ -672,7 +700,55 @@ impl Record {
         Ok(())
     }
 
-    async fn run_flow(&self, board: &str, start: &str, login: &str, now: i64, slot: Option<&str>) -> Result<serde_json::Value> {
+    /// Each login's Private tier size in bytes (sealed rows included: they are still held). Never their contents.
+    fn private_sizes(&self) -> std::collections::BTreeMap<String, u64> {
+        #[derive(Deserialize)]
+        struct R { owner: String, n: f64 }
+        let rows: Vec<R> = self.private_tables().and_then(|sql| sql.exec("SELECT owner, SUM(LENGTH(blob)) AS n FROM private GROUP BY owner", None)?.to_array())
+            .unwrap_or_default();
+        rows.into_iter().map(|r| (r.owner, r.n.max(0.0) as u64)).collect()
+    }
+
+    /// BQ-1 step 3: this month's meters and limits, as the record and the private store say now.
+    fn usage_state(&self, now: i64) -> hub_core::usage::State {
+        let private = self.private_sizes();
+        self.hub.borrow().as_ref().unwrap().usage(&hub_core::usage::month_ms(now), &private)
+    }
+
+    /// Raise the 80% / 100% notices that are due (each once per scope, meter and month: its id says which).
+    fn usage_notices(&self, now: i64) {
+        let st = self.usage_state(now);
+        for n in st.due_notices() {
+            let id = n.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if id.is_empty() || self.hub.borrow().as_ref().unwrap().knows_item(&id) { continue; }
+            let outcome = match self.runner_write("item.create", None, n, "usage meter", now) { Ok(_) => "raised".to_string(), Err(e) => format!("failed: {}", e.chars().take(100).collect::<String>()) };
+            self.log(now, "/usage", "notice", &outcome, &id);
+        }
+    }
+
+    /// For the live responder (51a, PR #56): call before each answer with the session item. Ok(scope) to go ahead and
+    /// put `"usage": hub_core::usage::usage_body(&scope, 0, 1)` in the answer's body; Err(words) at the limit, logged
+    /// as "refused: limit". (Answers without the field are still counted, on the session's meter.)
+    #[allow(dead_code)]
+    fn usage_allow_ai(&self, item: &str, now: i64) -> std::result::Result<String, String> {
+        let st = self.usage_state(now);
+        let scope = st.scope_of(item).unwrap_or_else(|| "hub".into());
+        match st.allow(&scope, hub_core::usage::Meter::AiCalls, 1) {
+            Ok(()) => Ok(scope),
+            Err(e) => { self.log(now, "/live-responder", "ai", hub_core::usage::REFUSED_OUTCOME, &scope); Err(e) }
+        }
+    }
+
+    async fn run_flow(&self, board: &str, start: &str, login: &str, now: i64, slot: Option<&str>, profile: Option<&str>) -> Result<serde_json::Value> {
+        // BQ-1 step 3: a run is refused at the monthly free limit (the hub owner's Developer profile is exempt)
+        use hub_core::usage::{self as us, Meter};
+        let meter = self.usage_state(now);
+        let scope = meter.scope_for_run(board, profile, login);
+        if let Err(e) = meter.allow(&scope, Meter::Runs, 1) {
+            return Ok(serde_json::json!({"ok": false, "error": e, "refused_limit": true, "scope": scope, "board": board, "start": start, "steps": []}));
+        }
+        let mut budget = AiBudget { left: meter.left(&scope, Meter::AiCalls), used: 0 };
+        let mut refused_limit = false;
         let evs = self.all_events();
         let flow = flows::fold(&evs, board);
         let order = match flows::plan(&flow, start) {
@@ -693,7 +769,7 @@ impl Record {
                 "fetch" => self.step_fetch(&node.config).await,
                 "filter" => flows::filter(input, &node.config),
                 "calc" => flows::calc(input, &node.config),
-                "ai" => self.step_ai(&node.config, input, login).await,
+                "ai" => self.step_ai(&node.config, input, login, &mut budget).await,
                 "post" => self.step_post(&node.config, input, login, now).await,
                 other => Err(format!("unknown step {other}")),
             };
@@ -702,12 +778,18 @@ impl Record {
                     steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "count": items.len(), "sample": flows::sample(&items, 3)}));
                     outs.insert(id.clone(), items);
                 }
-                Err(e) => { failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "error": e})); }
+                Err(e) => {
+                    if e == us::REFUSAL { refused_limit = true; self.log(now, "/flow", "ai", us::REFUSED_OUTCOME, &scope); }
+                    failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "error": e}));
+                }
             }
         }
-        let mut summary = serde_json::json!({"board": board, "start": start, "ok": !failed, "by": login, "steps": steps});
+        let mut summary = serde_json::json!({"board": board, "start": start, "ok": !failed, "by": login, "steps": steps,
+            "usage": us::usage_body(&scope, 1, budget.used)});
+        if refused_limit { summary["refused_limit"] = serde_json::json!(true); summary["error"] = serde_json::json!(us::REFUSAL); }
         if let Some(sl) = slot { summary["slot"] = serde_json::json!(sl); }
         let _ = self.runner_write("flow.run", None, summary.clone(), login, now);
+        self.usage_notices(now);
         Ok(summary)
     }
 
@@ -738,6 +820,25 @@ impl Record {
 
     fn connector_key(&self) -> Result<KeyPair> {
         Ok(KeyPair::from_seed(self.seed_bytes(self.active_seed("CONNECTOR_SEED"))?))
+    }
+
+    /// BQ-two-device-confirm: the keys confirms and device cookies are signed with, from the active session seed.
+    fn approval_keys(&self) -> Option<([u8; 32], [u8; 32])> {
+        self.secret_opt(self.active_seed("CONNECTOR_SEED")).map(|s| (hub_core::approvals::confirm_key(&s), hub_core::approvals::device_key(&s)))
+    }
+
+    /// This browser's registered device for `login`: (device id, label), from its signed cookie.
+    fn device_of(&self, req: &Request, login: &str) -> Option<(String, String)> {
+        let (_, dk) = self.approval_keys()?;
+        let header = req.headers().get("cookie").ok().flatten()?;
+        let c = session::cookie_value(&header, hub_core::approvals::DEVICE_COOKIE)?;
+        hub_core::approvals::verify_device(&dk, &c, login)
+    }
+
+    /// The approvals as the record holds them now (confirms checked against the hub's key).
+    fn approvals_state(&self) -> Option<hub_core::approvals::State> {
+        let (ck, _) = self.approval_keys()?;
+        Some(self.hub.borrow().as_ref().unwrap().approvals(&ck))
     }
 
     /// The key new sessions and sign-in links are minted with.
@@ -783,6 +884,21 @@ impl Record {
         let mut list = cfg.allowed_logins.clone();
         if let Some(h) = self.hub.borrow().as_ref() { list.extend(h.access().invited_logins()); }
         list
+    }
+
+    /// The login an email sign-in gets (F-two-accounts-one-person): the account the email is linked to with
+    /// account.link, written in that account's casing from the allow-list, else the email's own `e-<hash16>` login.
+    /// `hash` is the full SHA-256 when known (Google, the email form); the emailed link carries only `e_login`.
+    fn email_sign_in_login(&self, cfg: &Config, hash: Option<&str>, e_login: &str) -> String {
+        let _ = self.load();
+        let linked = self.hub.borrow().as_ref().and_then(|h| {
+            let p = h.profiles();
+            match hash { Some(x) => p.linked_login_for_email_hash(x), None => Some(p.sign_in_login_for_email_login(e_login)) }
+        });
+        match linked {
+            Some(l) if !l.eq_ignore_ascii_case(e_login) => cfg.allowed_logins.iter().find(|a| a.eq_ignore_ascii_case(&l)).cloned().unwrap_or(l),
+            _ => e_login.to_string(),
+        }
     }
 
     /// Ends a sign-in: mint the session for `login` if they may sign in, then go to Studio.
@@ -888,7 +1004,8 @@ impl Record {
                 Ok(e) => e,
                 Err(e) => return Ok(Some((page("Sign-in failed", &e.to_string(), 502)?, "-".into()))),
             };
-            return self.finish_sign_in(&cfg, &session::email_login(&email), now, "google");
+            let login = self.email_sign_in_login(&cfg, Some(&session::email_hash(&email)), &session::email_login(&email));
+            return self.finish_sign_in(&cfg, &login, now, "google");
         }
         let method = req.method();
         match (method.clone(), path.as_str()) {
@@ -932,7 +1049,9 @@ impl Record {
                     return Ok(Some((page("That doesn't look like an email address", "Go back and check it.", 400)?, "-".into())));
                 }
                 let login = session::email_login(&email);
-                if session::allowed(&login, &self.sign_in_allowed(&cfg)) {
+                // a linked email may sign in even if its e- account was never invited (it opens the linked account)
+                let resolved = self.email_sign_in_login(&cfg, Some(&session::email_hash(&email)), &login);
+                if session::allowed(&resolved, &self.sign_in_allowed(&cfg)) {
                     if let Some(token) = self.session_key().and_then(|k| session::mint_link(&k, &login, now)) {
                         let link = format!("{}/studio/login/email?token={}", cfg.issuer, oauth::enc(&token));
                         let outcome = match self.send_sign_in_link(email.trim(), &link).await { Ok(()) => "sent", Err(e) => { console_error!("sign-in link: {e}"); "failed" } };
@@ -968,6 +1087,7 @@ impl Record {
                 if !self.use_link_once(&token, now)? {
                     return Ok(Some((page("Link already used", "Each sign-in link works once. Open /studio/login to get a new one.", 400)?, "-".into())));
                 }
+                let login = self.email_sign_in_login(&cfg, None, &login);
                 self.finish_sign_in(&cfg, &login, now, "email")
             }
             (Method::Get, "/studio/login/github") => {
@@ -997,7 +1117,20 @@ impl Record {
                 let login = self.signed_in(req, &cfg, now);
                 let who = login.clone().unwrap_or_else(|| "-".into());
                 let env = self.env.var("NODACH_ENV").map(|v| v.to_string()).unwrap_or_default();
+                // B-profile-windows (98b b): every Studio write names the window's profile (x-nodach-profile). A profile
+                // that isn't one of the signed-in account's active profiles is refused here, for every write route, and
+                // logged as "profile mismatch". No header: an older page or another client; it counts as Personal.
+                let profile_hdr = req.headers().get(hub_core::authorship::PROFILE_HEADER).ok().flatten();
+                let profile_refused = match (&login, &profile_hdr) {
+                    (Some(l), Some(h)) if method == Method::Post && p.starts_with("/studio/api/") =>
+                        hub_core::authorship::profile_refusal(&self.hub.borrow().as_ref().unwrap().profiles(), l, h),
+                    _ => None,
+                };
                 let r = match (method, p, login) {
+                    (Method::Post, _, Some(l)) if profile_refused.is_some() => {
+                        self.log(now, p, "write", "profile mismatch", &l);
+                        json_status(&serde_json::json!({"error": profile_refused, "refused": true, "profile_mismatch": true}), 403)?
+                    }
                     (Method::Get, "/studio" | "/studio/", None) => Response::redirect(Url::parse(&format!("{}/studio/login", cfg.issuer))?)?,
                     (Method::Get, "/studio" | "/studio/", Some(_)) => studio_page(&env)?,
                     (Method::Get, "/studio/import", None) => Response::redirect(Url::parse(&format!("{}/studio/login", cfg.issuer))?)?,
@@ -1037,6 +1170,17 @@ impl Record {
                         json_status(&serde_json::json!({"login": l, "id": if email_account { format!("email:{l}") } else { format!("github:{l}") },
                             "label": acc.label_of(&l), "owner": acc.is_owner(&l), "spaces": acc.grants_of(&l)}), 200)?
                     }
+                    (Method::Get, "/studio/api/usage", Some(l)) => {
+                        // BQ-1 step 3: your meters (profiles and teamspaces you're a member or owner of); never anyone else's
+                        let v = self.usage_state(now).view_for(&l, profile_hdr.as_deref());
+                        json_status(&v, 200)?
+                    }
+                    (Method::Get, "/studio/api/teamspaces", Some(l)) => {
+                        // BQ-1 step 2: the teamspaces you're in (with your role) or invited to; never anyone else's.
+                        // 114b a: owners get their support access log; a hub owner gets the others by id and name only.
+                        let v = self.hub.borrow().as_ref().unwrap().teamspaces_at(now).view_for(&l);
+                        json_status(&v, 200)?
+                    }
                     (Method::Get, "/studio/api/profiles", Some(l)) => {
                         // I2: your account, profiles, connections (refs only) and findings; never someone else's
                         let v = self.hub.borrow().as_ref().unwrap().profiles().view_for(&l);
@@ -1051,9 +1195,107 @@ impl Record {
                         h.set("cache-control", "no-store")?;
                         Response::ok(STUDIO_GENESIS)?.with_headers(h)
                     }
+                    (Method::Post, "/studio/api/link-sign-in", Some(l)) => {
+                        // F-two-accounts-one-person: "also sign in as me with this email". Owner only; the address is
+                        // hashed here and dropped; the record gets account.link {identity: email:sha256:<hash>}.
+                        if req.headers().get(session::CSRF_HEADER).ok().flatten().as_deref() != Some("1") {
+                            json_status(&serde_json::json!({"error": "missing x-nodach-studio header"}), 403)?
+                        } else {
+                            let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
+                            let email = body.get("email").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let unlink = body.get("unlink").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let key = self.connector_key()?;
+                            let before = self.hub.borrow().as_ref().unwrap().status().events;
+                            let res = hub_core::mcp::link_sign_in(self.hub.borrow_mut().as_mut().unwrap(), &l, &key, &email, unlink, "studio-settings", now);
+                            let added = self.hub.borrow().as_ref().unwrap().pull(before, usize::MAX).events;
+                            self.persist(&added)?;
+                            self.log(now, "/studio/api/link-sign-in", if unlink { "unlink sign-in" } else { "link sign-in" }, if res.is_ok() { "ok" } else { "refused" }, &l);
+                            match res {
+                                Ok(v) => json_status(&v, 200)?,
+                                Err(e) => json_status(&serde_json::json!({"error": e, "refused": true}), 403)?,
+                            }
+                        }
+                    }
+                    (Method::Get, "/studio/api/approvals", Some(l)) => {
+                        // BQ-two-device-confirm: every approval with its review link, checks, tests and confirms, plus
+                        // whether this browser is one of your registered devices
+                        match self.approvals_state() {
+                            None => json_status(&serde_json::json!({"error": "the hub has no signing seed yet"}), 503)?,
+                            Some(st) => {
+                                let device = self.device_of(req, &l).map(|(id, label)| serde_json::json!({"id": id, "label": label}));
+                                let approver = self.hub.borrow().as_ref().unwrap().access().is_owner(&l);
+                                json_status(&serde_json::json!({"approvals": st.list(), "device": device, "approver": approver, "now": mcp::iso(now), "now_ms": now}), 200)?
+                            }
+                        }
+                    }
+                    (Method::Post, "/studio/api/approvals/device", Some(l)) => {
+                        // register this browser as one of your devices: {label}; the hub picks the id and signs the cookie
+                        if req.headers().get(session::CSRF_HEADER).ok().flatten().as_deref() != Some("1") {
+                            json_status(&serde_json::json!({"error": "missing x-nodach-studio header"}), 403)?
+                        } else {
+                            let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
+                            let label = body.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                            let forget = body.get("forget").and_then(|v| v.as_bool()).unwrap_or(false);
+                            match (forget, self.approval_keys()) {
+                                (true, _) => {
+                                    self.log(now, "/studio/api/approvals/device", "forget device", "ok", &l);
+                                    with_cookies(json_status(&serde_json::json!({"device": null}), 200)?, &[hub_core::approvals::device_set_cookie(None)])?
+                                }
+                                (false, None) => json_status(&serde_json::json!({"error": "the hub has no signing seed yet"}), 503)?,
+                                (false, Some((_, dk))) => match hub_core::approvals::mint_device(&dk, &l, &random_hex(16)?, label) {
+                                    None => json_status(&serde_json::json!({"error": "name this device (letters, digits, spaces; up to 24), e.g. Phone"}), 400)?,
+                                    Some(v) => {
+                                        let (id, label) = hub_core::approvals::verify_device(&dk, &v, &l).unwrap_or_default();
+                                        self.log(now, "/studio/api/approvals/device", "register device", "ok", &l);
+                                        with_cookies(json_status(&serde_json::json!({"device": {"id": id, "label": label}}), 200)?,
+                                            &[hub_core::approvals::device_set_cookie(Some(&v))])?
+                                    }
+                                },
+                            }
+                        }
+                    }
+                    (Method::Post, "/studio/api/approvals/confirm", Some(l)) => {
+                        // one confirm from this device: {item}. The hub decides (hub_core::approvals) and writes the
+                        // signed confirm itself; the page never sends a device id
+                        if req.headers().get(session::CSRF_HEADER).ok().flatten().as_deref() != Some("1") {
+                            json_status(&serde_json::json!({"error": "missing x-nodach-studio header"}), 403)?
+                        } else {
+                            let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
+                            let item = body.get("item").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            match (self.approvals_state(), self.approval_keys()) {
+                                (Some(st), Some((ck, _))) => {
+                                    let device = self.device_of(req, &l);
+                                    let approver = self.hub.borrow().as_ref().unwrap().access().is_owner(&l);
+                                    match st.decide(&item, &l, device.as_ref().map(|d| d.0.as_str()), approver, now) {
+                                        Err(e) => {
+                                            self.log(now, "/studio/api/approvals/confirm", "confirm", "refused", &l);
+                                            json_status(&serde_json::json!({"error": e, "refused": true}), 403)?
+                                        }
+                                        Ok(step) => {
+                                            let (dev, label) = device.unwrap_or_default();
+                                            let sha = st.get(&item).map(|a| a.sha().to_string()).unwrap_or_default();
+                                            let c = hub_core::approvals::Confirm { login: l.clone(), device: dev, label, sha, at: now };
+                                            let (n, note) = match &step { hub_core::approvals::Step::Second => (2, String::new()),
+                                                hub_core::approvals::Step::First { restarted } => (1, restarted.as_ref().map(|r| format!(" {r}")).unwrap_or_default()) };
+                                            let ev = serde_json::json!({"ts": mcp::iso(now), "kind": "comment", "item": item, "branch": "main",
+                                                "body": c.body(&ck, &item, n, &note), "author": {"id": format!("github:{l}")}, "via": "approvals"});
+                                            let key = self.connector_key()?;
+                                            let made = self.hub.borrow_mut().as_mut().unwrap().write(&key, "approvals", ev, now)
+                                                .map_err(|e| Error::RustError(format!("{e:?}")))?;
+                                            self.persist(&made)?;
+                                            self.log(now, "/studio/api/approvals/confirm", "confirm", if n == 2 { "approved" } else { "first" }, &l);
+                                            let a = self.approvals_state().and_then(|s| s.get(&item).cloned());
+                                            json_status(&serde_json::json!({"step": n, "note": note.trim(), "approval": a}), 200)?
+                                        }
+                                    }
+                                }
+                                _ => json_status(&serde_json::json!({"error": "the hub has no signing seed yet"}), 503)?,
+                            }
+                        }
+                    }
                     (Method::Get, "/studio/api/events", Some(l)) => {
                         let q = |k: &str| url.query_pairs().find(|(a, _)| a == k).and_then(|(_, v)| v.parse::<usize>().ok());
-                        let (events, next, total, _) = self.hub.borrow().as_ref().unwrap().studio_events_for(&l, q("after").unwrap_or(0), q("limit").unwrap_or(500).clamp(1, 2000));
+                        let (events, next, total, _) = self.hub.borrow().as_ref().unwrap().studio_events_for(&l, q("after").unwrap_or(0), q("limit").unwrap_or(500).clamp(1, 2000), now);
                         json_status(&serde_json::json!({"events": events, "next": next, "total": total}), 200)?
                     }
                     (Method::Post, "/studio/api/run", Some(l)) => {
@@ -1065,8 +1307,10 @@ impl Record {
                             let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
                             let board = body.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
                             let start = body.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let res = self.run_flow(&board, &start, &l, now, None).await?;
-                            self.log(now, "/studio/api/run", "run", if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) { "ok" } else { "failed" }, &l);
+                            let res = self.run_flow(&board, &start, &l, now, None, profile_hdr.as_deref()).await?;
+                            let outcome = if res.get("refused_limit").and_then(|v| v.as_bool()).unwrap_or(false) { hub_core::usage::REFUSED_OUTCOME }
+                                else if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) { "ok" } else { "failed" };
+                            self.log(now, "/studio/api/run", "run", outcome, &l);
                             json_status(&res, 200)?
                         }
                     }
@@ -1079,11 +1323,24 @@ impl Record {
                             let ev = body.get("event").cloned().unwrap_or(serde_json::Value::Null);
                             let ok_ev = ev.get("kind").and_then(|v| v.as_str()).is_some() && ev.get("ts").and_then(|v| v.as_str()).is_some();
                             let kind = ev.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let subject = hub_core::access::subject(&ev);
-                            let allowed = self.hub.borrow().as_ref().unwrap().access().check_write(&l, &kind, subject.as_deref());
+                            // F-profile-kinds-spoofable: profile and access kinds only as yourself; members only as
+                            // themselves and inside their spaces (hub_core::authorship)
+                            let refused = hub_core::authorship::refusal(&self.hub.borrow().as_ref().unwrap().access(), &l, &ev);
+                            // BQ-1 step 2: teamspace roles (only an owner changes roles; guests touch only what is shared
+                            // with them; a write into a teamspace needs member or editor rights), logged on their own
+                            let team_refused = hub_core::authorship::teamspace_refusal(&self.hub.borrow().as_ref().unwrap().access(), &ev);
+                            // B-profile-windows: the event's author.profile must agree with the window and be the author's
+                            let wrong_profile = hub_core::authorship::write_profile_refusal(&self.hub.borrow().as_ref().unwrap().profiles(), &l, profile_hdr.as_deref(), &ev);
                             if !valid_doc_id(&doc_id) || !ok_ev {
                                 json_status(&serde_json::json!({"error": "need {doc_id, event:{kind, ts, ...}}"}), 400)?
-                            } else if let Err(e) = allowed {
+                            } else if let Some(e) = wrong_profile {
+                                self.log(now, "/studio/api/events", &kind, "profile mismatch", &l);
+                                json_status(&serde_json::json!({"error": e, "refused": true, "profile_mismatch": true}), 403)?
+                            } else if let Some(e) = team_refused {
+                                self.log(now, "/studio/api/events", &kind, "refused: teamspace", &l);
+                                json_status(&serde_json::json!({"error": e, "refused": true, "teamspace_refused": true}), 403)?
+                            } else if let Some(e) = refused {
+                                self.log(now, "/studio/api/events", &kind, "refused: author", &l);
                                 json_status(&serde_json::json!({"error": e, "refused": true}), 403)?
                             } else {
                                 let importer = self.importer_key()?;
@@ -1212,7 +1469,8 @@ impl Record {
                 let bearer = req.headers().get("authorization").ok().flatten();
                 let mut login = self.oauth.borrow().as_ref().unwrap().authenticate(bearer.as_deref(), now);
                 // F-46 follow-up: the deploy's smoke test drives /mcp with HUB_WRITE_TOKEN (already full-access via /push)
-                if login.is_none() && self.authorised(req) { login = Some("service:deploy-check".into()); }
+                // F-ci-token-refused: hub_core::access::SERVICE_LOGIN keeps the token's pre-A1 d rights (run records, policy reads)
+                if login.is_none() && self.authorised(req) { login = Some(token_login()); }
                 let Some(login) = login else {
                     self.log(now, "/mcp", "-", "401 sign-in needed", "-");
                     let h = Headers::new();
@@ -1231,6 +1489,7 @@ impl Record {
                 for m in &msgs {
                     let method = m.get("method").and_then(|v| v.as_str()).unwrap_or("-").to_string();
                     let tool = if method == "tools/call" { m.pointer("/params/name").and_then(|v| v.as_str()).unwrap_or("-").to_string() } else { method.clone() };
+                    let mut profile_mismatch = false;
                     let r = if tool == "hub_log" && m.get("id").is_some() {
                         let limit = m.pointer("/params/arguments/limit").and_then(|v| v.as_u64()).unwrap_or(50).clamp(1, 200) as usize;
                         // logged before reading, so the call that asks for the log appears in it
@@ -1358,9 +1617,22 @@ impl Record {
                     } else if tool == "import_studio_events" && m.get("id").is_some() {
                         // D-129 / Q99 A: Studio Web's events keep their own authors; the importer key vouches for the copy
                         let args = m.pointer("/params/arguments").cloned().unwrap_or_default();
+                        // F-profile-kinds-spoofable: the whole batch is refused if any doc claims an author it may not
+                        let refused = |docs: &Vec<(String, serde_json::Value)>| hub_core::authorship::batch_refusal(&self.hub.borrow().as_ref().unwrap().access(), &login, docs);
+                        // B-profile-windows: an event's author.profile must be one of its author's own active profiles
+                        let wrong_profile = |docs: &Vec<(String, serde_json::Value)>| hub_core::authorship::batch_profile_refusal(&self.hub.borrow().as_ref().unwrap().profiles(), &login, docs);
+                        // BQ-1 step 2: teamspace roles, judged on each event's own author
+                        let team_refused = |docs: &Vec<(String, serde_json::Value)>| hub_core::authorship::batch_teamspace_refusal(&self.hub.borrow().as_ref().unwrap().access(), docs);
                         let v = match mcp::import_docs(&args) {
                             Err(e) => mcp::tool_result(serde_json::json!({"error": e}), true),
-                            Ok(docs) => {
+                            Ok(docs) => if let Some(e) = wrong_profile(&docs) {
+                                profile_mismatch = true;
+                                mcp::tool_result(serde_json::json!({"error": e, "refused": true, "profile_mismatch": true}), true)
+                            } else if let Some(e) = team_refused(&docs) {
+                                mcp::tool_result(serde_json::json!({"error": e, "refused": true, "teamspace_refused": true}), true)
+                            } else if let Some(e) = refused(&docs) {
+                                mcp::tool_result(serde_json::json!({"error": e, "refused": true}), true)
+                            } else {
                                 let sent = docs.len();
                                 let importer = self.importer_key()?;
                                 let r = self.hub.borrow_mut().as_mut().unwrap().import(&importer, docs, now);
@@ -1378,14 +1650,7 @@ impl Record {
                         let mut b = self.hub.borrow_mut();
                         mcp::handle(b.as_mut().unwrap(), &login, &key, m, now)
                     };
-                    let outcome = match &r {
-                        None => "notification".to_string(),
-                        // a client probing for a method this hub does not offer (e.g. server/discover) is not a failure
-                        Some(v) if v.pointer("/error/code") == Some(&serde_json::json!(-32601)) => "not offered".to_string(),
-                        Some(v) if v.get("error").is_some() => format!("error {}", v.pointer("/error/code").cloned().unwrap_or_default()),
-                        Some(v) if v.pointer("/result/isError") == Some(&serde_json::Value::Bool(true)) => "tool error".to_string(),
-                        Some(_) => "ok".to_string(),
-                    };
+                    let outcome = mcp_log_outcome(r.as_ref(), profile_mismatch);
                     if tool != "hub_log" { self.log(now, "/mcp", &tool, &outcome, &login); }
                     if let Some(v) = r { replies.push(v); }
                 }
@@ -1421,10 +1686,13 @@ impl DurableObject for Record {
         self.state.storage().set_alarm(3_600_000 - now.rem_euclid(3_600_000) + 60_000).await?;
         let due = flows::due(&self.all_events(), now);
         for (board, start, slot) in &due {
-            let res = self.run_flow(board, start, "schedule", now, Some(slot)).await?;
+            let res = self.run_flow(board, start, "schedule", now, Some(slot), None).await?;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-            self.log(now, "/alarm", "schedule", if ok { "ok" } else { "failed" }, "schedule");
+            let refused = res.get("refused_limit").and_then(|v| v.as_bool()).unwrap_or(false);
+            self.log(now, "/alarm", "schedule", if refused { hub_core::usage::REFUSED_OUTCOME } else if ok { "ok" } else { "failed" }, "schedule");
         }
+        // BQ-1 step 3: storage is warn-only and grows with every write, so its notices are checked hourly
+        self.usage_notices(now);
         Response::ok(format!("ran {}", due.len()))
     }
 
@@ -1452,6 +1720,22 @@ impl DurableObject for Record {
         }
         let q = |k: &str| url.query_pairs().find(|(a, _)| a == k).and_then(|(_, v)| v.parse::<usize>().ok());
         match (req.method(), req.path().as_str()) {
+            // BQ-two-device-confirm: the deploy guard's question, public like the repository: is PR n at head sha
+            // approved on the hub from two devices? Only yes/no, the approval id and when; never device names.
+            (Method::Get, "/approvals/check") => {
+                let pr = url.query_pairs().find(|(a, _)| a == "pr").and_then(|(_, v)| v.parse::<u64>().ok()).unwrap_or(0);
+                let sha = url.query_pairs().find(|(a, _)| a == "sha").map(|(_, v)| v.to_string()).unwrap_or_default();
+                match self.approvals_state() {
+                    Some(st) => Response::from_json(&st.check_pr(pr, &sha)),
+                    None => Response::from_json(&serde_json::json!({"approved": false, "note": "no signing seed"})),
+                }
+            }
+            // what the approved-merge job acts on: approved pull requests not merged yet (token, like /pull)
+            (Method::Get, "/approvals/ready") if !self.can_read(&req) => Response::error("unauthorised", 401),
+            (Method::Get, "/approvals/ready") => {
+                let ready = self.approvals_state().map(|st| st.ready()).unwrap_or_default();
+                Response::from_json(&serde_json::json!({"ready": ready}))
+            }
             (Method::Get, "/status" | "/pull" | "/studio-export" | "/reliability") if !self.can_read(&req) => Response::error("unauthorised", 401),
             // P1 a (INC-261118-seed): what the watch job compares with its baseline. Counts and flags only, never content.
             (Method::Get, "/reliability") => Response::from_json(&self.reliability()?),
@@ -1486,5 +1770,75 @@ impl DurableObject for Record {
             }
             _ => Response::error("not found", 404),
         }
+    }
+}
+
+/// The login /mcp gives a caller holding HUB_WRITE_TOKEN (the CI executors); see hub_core::access::SERVICE_LOGIN.
+fn token_login() -> String { hub_core::access::SERVICE_LOGIN.to_string() }
+
+/// The hub log's outcome for one /mcp reply. F-ci-token-refused: a refused write is logged as "refused: access"
+/// (it was a bare "tool error" for five days, so nobody saw that every CI run record was being refused).
+fn mcp_log_outcome(r: Option<&serde_json::Value>, profile_mismatch: bool) -> String {
+    let t = serde_json::Value::Bool(true);
+    match r {
+        _ if profile_mismatch => "profile mismatch".to_string(),
+        Some(v) if v.pointer("/result/structuredContent/teamspace_refused") == Some(&t) => "refused: teamspace".to_string(),
+        Some(v) if v.pointer("/result/structuredContent/refused") == Some(&t) => "refused: access".to_string(),
+        None => "notification".to_string(),
+        // a client probing for a method this hub does not offer (e.g. server/discover) is not a failure
+        Some(v) if v.pointer("/error/code") == Some(&serde_json::json!(-32601)) => "not offered".to_string(),
+        Some(v) if v.get("error").is_some() => format!("error {}", v.pointer("/error/code").cloned().unwrap_or_default()),
+        Some(v) if v.pointer("/result/isError") == Some(&t) => "tool error".to_string(),
+        Some(_) => "ok".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! F-ci-token-refused (23 Nov): the Worker's own glue, run natively by ci (`cargo test` in hub/).
+    use super::*;
+    use hub_core::{access, mcp, Hub};
+    use foundation_core::event::KeyPair;
+    use serde_json::json;
+
+    fn call(hub: &mut Hub, login: &str, name: &str, args: serde_json::Value) -> serde_json::Value {
+        mcp::handle(hub, login, &KeyPair::from_seed([3; 32]), &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": args}}), 1_763_900_000_000).unwrap()
+    }
+
+    #[test]
+    fn the_token_identity_is_the_one_hub_core_trusts() {
+        assert_eq!(token_login(), access::SERVICE_LOGIN);
+        assert!(access::is_service(&token_login()));
+    }
+
+    #[test]
+    fn a_ci_run_record_through_the_workers_identity_is_written_on_an_owned_hub() {
+        // what hub-deploy / hub-staging's "Record the run in Studio" step does against production
+        let mut hub = Hub::new();
+        hub.set_owners(vec!["Morami49".into()]);
+        for (i, args) in [
+            json!({"kind": "item.create", "item": null, "body": {"id": "RUNS-hub-staging", "type": "asset", "title": "Staging deploys"}}),
+            json!({"kind": "comment", "item": "RUNS-hub-staging", "body": {"text": "run", "outcome": "success"}}),
+            json!({"kind": "comment", "item": "RUNS-hub-deploy", "body": {"text": "run", "outcome": "success"}}),
+        ].into_iter().enumerate() {
+            let r = call(&mut hub, &token_login(), "write_event", args);
+            assert_eq!(mcp_log_outcome(Some(&r), false), "ok", "write {i}: {r}");
+        }
+    }
+
+    #[test]
+    fn refusals_are_logged_as_refusals_not_tool_errors() {
+        let mut hub = Hub::new();
+        hub.set_owners(vec!["Morami49".into()]);
+        let r = call(&mut hub, &token_login(), "write_event", json!({"kind": "access.grant", "item": null, "body": {"login": "x", "prefixes": ["D-"]}}));
+        assert_eq!(mcp_log_outcome(Some(&r), false), "refused: access");
+        let r = call(&mut hub, "stranger", "write_event", json!({"kind": "comment", "item": "RUNS-hub-deploy", "body": {"text": "x"}}));
+        assert_eq!(mcp_log_outcome(Some(&r), false), "refused: access");
+        assert_eq!(mcp_log_outcome(Some(&json!({"result": {"isError": true, "structuredContent": {"error": "body must be an object"}}})), false), "tool error");
+        assert_eq!(mcp_log_outcome(Some(&json!({"result": {"structuredContent": {"teamspace_refused": true, "refused": true}}})), false), "refused: teamspace");
+        assert_eq!(mcp_log_outcome(None, false), "notification");
+        assert_eq!(mcp_log_outcome(Some(&json!({"error": {"code": -32601}})), false), "not offered");
+        assert_eq!(mcp_log_outcome(Some(&json!({"result": {}})), true), "profile mismatch");
     }
 }

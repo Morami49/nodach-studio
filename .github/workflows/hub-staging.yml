@@ -6,8 +6,10 @@ name: hub-staging
 # Staging train (F-staging-one-branch, 19 Nov): staging used to show one branch at a time, so parallel chats overwrote
 # each other. Each deploy now builds, in the runner only, origin/main plus every open non-draft PR branch of this
 # repository (never a fork) whose required checks passed on its head SHA, oldest PR first, plus the branch that
-# triggered the run (scripts/staging_train.py). A branch that conflicts is left out and its PR gets one comment saying
-# with what. The included PRs and SHAs go to the run summary and to the "staging-train" artifact, which automerge
+# triggered the run (scripts/staging_train.py). A draft PR labelled "try" rides the train too (F-staging-train-drafts).
+# Each run compares its train with the previous run's "staging-train" artifact and comments once on every open PR that
+# dropped out, saying why, so nothing Nowed is trying vanishes from staging silently. A branch that conflicts is left
+# out and its PR gets one comment saying with what. The included PRs and SHAs go to the run summary and to the "staging-train" artifact, which automerge
 # reads to know which heads were staged. Nothing is pushed: the merged tree exists only in the runner.
 # Escape hatch: Actions -> hub-staging -> Run workflow with single = true deploys one branch/commit alone (old mode).
 #
@@ -42,7 +44,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     # read-only token: this job builds branch code, so it may list PRs and checks but never write
-    permissions: {contents: read, pull-requests: read, checks: read}
+    permissions: {contents: read, pull-requests: read, checks: read, actions: read}
     defaults: {run: {working-directory: hub}}
     outputs:
       left_out: ${{ steps.train.outputs.left_out }}
@@ -50,7 +52,8 @@ jobs:
       SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
       BRANCH: ${{ github.event.workflow_run.head_branch || github.ref_name }}
       SINGLE: ${{ inputs.single && 'true' || 'false' }}
-      URL: https://clanstack-hub-staging.ndab-utube.workers.dev
+      URL: https://clanstack-hub-staging.ndab-utube.workers.dev   # the Worker itself: smoke tests and fallback only
+      STUDIO_URL: https://staging.nodach.com/studio                # BQ-domain-links: the address people and chats are given
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
@@ -70,24 +73,29 @@ jobs:
         run: |
           T="$RUNNER_TEMP/train"; mkdir -p "$T"
           # the scripts come from the checked-out workflow ref (main for ci-triggered runs), never from a PR branch
-          cp scripts/staging_train.py scripts/should_automerge.py "$T/"
+          cp scripts/staging_train.py scripts/should_automerge.py scripts/smoke_hub.py "$T/"
           gh api "repos/$R/pulls?state=open&base=main&per_page=100" --paginate --jq '.[]' | jq -s . > "$T/prs.json"
           echo '{}' > "$T/checks.json"
           if [ "$SINGLE" != true ]; then
-            for sha in $(jq -r '.[] | select(.head.repo.full_name == env.R and .draft == false) | .head.sha' "$T/prs.json") "$SHA"; do
+            for sha in $(jq -r '.[] | select(.head.repo.full_name == env.R and (.draft == false or any(.labels[]?; .name == "try"))) | .head.sha' "$T/prs.json") "$SHA"; do
               runs=$(gh api "repos/$R/commits/$sha/check-runs?per_page=100" --jq '[.check_runs[] | {name, conclusion}]') || runs='[]'
               jq --arg s "$sha" --argjson r "$runs" '.[$s] = $r' "$T/checks.json" > "$T/c.tmp" && mv "$T/c.tmp" "$T/checks.json"
             done
           fi
           git cat-file -e "$SHA^{commit}" 2>/dev/null || git fetch -q origin "$SHA"
-          args=(--repo "$R" --base origin/main --prs "$T/prs.json" --checks "$T/checks.json" --trigger-branch "$BRANCH" --trigger-sha "$SHA" --out "$T/train.json")
+          # the previous deploy's train, to name PRs that dropped out (best effort: none on the first run or if expired)
+          prev_url=$(gh api "repos/$R/actions/artifacts?name=staging-train&per_page=10" --jq '[.artifacts[] | select(.expired == false)][0].archive_download_url // empty' 2>/dev/null) || prev_url=""
+          if [ -n "$prev_url" ] && gh api "$prev_url" > "$T/prev.zip" 2>/dev/null; then
+            mkdir -p "$T/prev" && unzip -o -q "$T/prev.zip" -d "$T/prev" 2>/dev/null || true
+          fi
+          args=(--repo "$R" --base origin/main --prs "$T/prs.json" --checks "$T/checks.json" --trigger-branch "$BRANCH" --trigger-sha "$SHA" --out "$T/train.json" --prev "$T/prev/train.json")
           [ "$SINGLE" = true ] && args+=(--single)
           python3 "$T/staging_train.py" "${args[@]}" > /dev/null
           head=$(jq -r .head "$T/train.json")
           git checkout -q --detach "$head"
           echo "DEPLOY_SHA=$head" >> "$GITHUB_ENV"
           echo "TRAIN_NOTE=$(jq -r '"\(.mode): " + ([.included[] | (if .pr then "#\(.pr) " else "" end) + .branch + "@" + .sha[0:7]] | join(", ") | if . == "" then "main only" else . end) + (if (.left_out | length) > 0 then "; left out: " + ([.left_out[] | .branch + " (" + .why + ")"] | join(", ")) else "" end)' "$T/train.json")" >> "$GITHUB_ENV"
-          echo "left_out=$(jq -c '[.left_out[] | select(.pr != null and .comment != null) | {pr, comment}]' "$T/train.json")" >> "$GITHUB_OUTPUT"
+          echo "left_out=$(jq -c '[(.left_out[], (.dropped_out // [])[]) | select(.pr != null and .comment != null) | {pr, comment}]' "$T/train.json")" >> "$GITHUB_OUTPUT"
           {
             echo "## Staging $(jq -r .mode "$T/train.json"): $(echo "$head" | cut -c1-7)"
             echo; echo "| PR | branch | head SHA |"; echo "|---|---|---|"
@@ -95,6 +103,10 @@ jobs:
             if [ "$(jq '.left_out | length' "$T/train.json")" != 0 ]; then
               echo; echo "### Left out"
               jq -r '.left_out[] | "- \(if .pr then "#\(.pr) " else "" end)\(.branch) `\(.sha[0:7])`: \(.why)\(if (.conflicts_with | length) > 0 then " with " + (.conflicts_with | join(", ")) else "" end)"' "$T/train.json"
+            fi
+            if [ "$(jq '.dropped_out // [] | length' "$T/train.json")" != 0 ]; then
+              echo; echo "### Dropped out since the previous deploy"
+              jq -r '.dropped_out[] | "- #\(.pr) \(.branch): \(.why)"' "$T/train.json"
             fi
             if [ "$(jq '.not_candidates // [] | length' "$T/train.json")" != 0 ]; then
               echo; echo "### Not candidates"
@@ -123,6 +135,9 @@ jobs:
           NODE_SECRET_GEMINI: ${{ secrets.NODE_SECRET_GEMINI }}
           NODE_SECRET_ADZUNA_ID: ${{ secrets.NODE_SECRET_ADZUNA_ID }}
           NODE_SECRET_ADZUNA_KEY: ${{ secrets.NODE_SECRET_ADZUNA_KEY }}
+          # BQ-1 step 4: Stripe TEST MODE only, staging only (the hub refuses any key that isn't sk_test_/rk_test_)
+          NODE_SECRET_STRIPE_TEST: ${{ secrets.NODE_SECRET_STRIPE_TEST }}
+          NODE_SECRET_STRIPE_TEST_WEBHOOK: ${{ secrets.NODE_SECRET_STRIPE_TEST_WEBHOOK }}
           GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
           GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
@@ -147,20 +162,17 @@ jobs:
           for n in NODE_SECRET_REED NODE_SECRET_GEMINI NODE_SECRET_ADZUNA_ID NODE_SECRET_ADZUNA_KEY; do
             v="${!n}"; [ -n "$v" ] && printf '%s' "$v" | $W secret put "$n" --env staging || true
           done
+          # Stripe test mode (money v1): only a test key is ever put; a live key is skipped here and refused by the hub
+          case "$NODE_SECRET_STRIPE_TEST" in sk_test_*|rk_test_*) printf '%s' "$NODE_SECRET_STRIPE_TEST" | $W secret put NODE_SECRET_STRIPE_TEST --env staging || true;; "") ;; *) echo "::warning::NODE_SECRET_STRIPE_TEST isn't a test key: not deployed";; esac
+          [ -n "$NODE_SECRET_STRIPE_TEST_WEBHOOK" ] && printf '%s' "$NODE_SECRET_STRIPE_TEST_WEBHOOK" | $W secret put NODE_SECRET_STRIPE_TEST_WEBHOOK --env staging || true
       - if: steps.ready.outputs.go == 'yes'
         name: Smoke-test staging
+        # F-staging-smoke-silent (23 Nov, run 45222430169): the inline `test "$(curl ...)" = 302` chain exited 1 with no
+        # output while the Worker was still rolling out the secret puts above. The script retries through that settle
+        # window and, when it does fail, names the check, the URL, the code it got and the start of the body.
         run: |
-          set -e
-          short=$(echo "$DEPLOY_SHA" | cut -c1-7)
-          for i in $(seq 1 18); do curl -fsS "$URL/health" | grep -q "ok $short" && break; echo "not live yet ($i/18)"; sleep 10; done
-          curl -fsS "$URL/health" | grep -q "ok $short"
-          # Studio needs sign-in; its API refuses anyone who isn't signed in
-          test "$(curl -s -o /dev/null -w '%{http_code}' "$URL/studio")" = 302
-          test "$(curl -s -o /dev/null -w '%{http_code}' "$URL/studio/api/me")" = 401
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$URL/studio/api/events" -d '{}')" = 401
-          # the connector still starts sign-in
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$URL/mcp" -d '{}')" = 401
-          echo "staging smoke test passed for $short ($TRAIN_NOTE)"
+          python3 "$RUNNER_TEMP/train/smoke_hub.py" --url "$URL" --build "$(echo "$DEPLOY_SHA" | cut -c1-7)"
+          echo "staging smoke test passed ($TRAIN_NOTE)"
       - name: Record the run in Studio
         if: always() && steps.ready.outputs.go == 'yes'
         working-directory: .
@@ -170,13 +182,13 @@ jobs:
           STATUS: ${{ job.status }}
         run: |
           short=$(echo "${DEPLOY_SHA:-$SHA}" | cut -c1-7)
-          if [ "$STATUS" = success ]; then text="Staging now runs $short (triggered by $BRANCH; $TRAIN_NOTE); smoke test passed. Try it: $URL/studio"; outcome=success
+          if [ "$STATUS" = success ]; then text="Staging now runs $short (triggered by $BRANCH; $TRAIN_NOTE); smoke test passed. Try it: $STUDIO_URL (if nodach.com is down: $URL/studio)"; outcome=success
           else text="Staging deploy of $short (triggered by $BRANCH; ${TRAIN_NOTE:-train not built}) $STATUS; production is unaffected."; outcome=failure; fi
           RUN_SHA="${DEPLOY_SHA:-$SHA}" python3 scripts/run_record.py hub-staging --title "Staging deploys" --outcome "$outcome" --text "$text" \
             --policy auto --undo "Nothing to undo: staging has its own test record; production only changes from main." \
             --field "build=$short" --field "branch=$BRANCH" || echo "could not record the run (hub unreachable or no token)"
   notify-left-out:
-    # one comment per left-out PR, never repeated; runs no branch code, so it alone may write to PRs
+    # one comment per left-out or dropped-out PR, never repeated; runs no branch code, so it alone may write to PRs
     needs: staging
     if: always() && needs.staging.outputs.left_out != '' && needs.staging.outputs.left_out != '[]'
     runs-on: ubuntu-latest
