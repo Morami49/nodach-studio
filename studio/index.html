@@ -239,6 +239,7 @@ h3{font:600 15px/1.3 var(--body);margin:0}
 .ubar{height:10px;border-radius:999px;background:var(--surface);border:1px solid var(--line);overflow:hidden}
 .ubar>i{display:block;height:100%;background:var(--ok)}
 .ubar.warn>i{background:var(--warn)} .ubar.full>i{background:var(--bad)}
+#v-approvals .ok{color:var(--ok)} #v-approvals .bad{color:var(--bad)}
 .urow{display:grid;grid-template-columns:120px 1fr 190px;gap:10px;align-items:center;font-size:13px}
 .log{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}
 .log li{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:13px}
@@ -327,7 +328,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
   </div>
   <div id="subnav" data-nodach-part="studio.subnav">
     <div class="sub" data-sub="private" role="toolbar" aria-label="Private">
-      <button data-sv="map">ActionMap</button><button data-sv="list">List</button><button data-sv="tree">Version tree</button><button data-sv="queue">My queue</button><button data-sv="flight">In flight</button><button data-sv="ask">Ask</button><button data-sv="capture">Capture</button><button data-sv="pack">Pack</button>
+      <button data-sv="map">ActionMap</button><button data-sv="list">List</button><button data-sv="tree">Version tree</button><button data-sv="queue">My queue</button><button data-sv="approvals">Approvals</button><button data-sv="flight">In flight</button><button data-sv="ask">Ask</button><button data-sv="capture">Capture</button><button data-sv="pack">Pack</button>
     </div>
     <div class="sub" data-sub="teams" role="toolbar" aria-label="Teamspaces" hidden>
       <button data-sv="spaces">Teamspaces</button><button data-sv="builders">Builders</button><button data-sv="money">Money</button><button data-sv="hub">Hub</button><span data-slot="live"></span><span data-slot="show"></span>
@@ -351,6 +352,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
     <button data-v="list">List</button>
     <button data-v="ask">Ask<span class="badge" id="askBadge" hidden></span></button>
     <button data-v="queue">My queue<span class="badge" id="queueBadge" hidden></span></button>
+    <button data-v="approvals">Approvals</button>
     <button data-v="flight">In flight</button>
     <button data-v="capture">Capture</button>
     <button data-v="tree">Tree</button>
@@ -546,6 +548,15 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
         <label for="runOutcome">Outcome</label><select id="runOutcome"><option value="">all</option><option value="success">succeeded</option><option value="failure">failed</option></select>
         <span class="mute" id="runCount"></span></div>
       <ul class="log" id="runList" data-nodach-part="runs.list"></ul>
+    </div>
+  </section>
+
+  <section class="view" id="v-approvals" hidden data-nodach-part="studio.approvals">
+    <div class="stack" style="max-width:900px">
+      <h2>Approvals</h2>
+      <p class="mute" style="margin:0">A held change merges only after you approve it from two of your devices: confirm here, then confirm again on another device within 10 minutes. The hub then removes the hold label and merges exactly the version you approved (BQ-two-device-confirm).</p>
+      <div class="card" id="apDevice"></div>
+      <div id="apList" class="stack"></div>
     </div>
   </section>
 
@@ -2629,9 +2640,9 @@ $("#tyAdd").onclick = async () => {
   if (id){ for (const k of ["#tyKey","#tyLabel"]) $(k).value = ""; $("#tyNote").textContent = proposed ? `Proposed as ${proposed}. It applies only on staging.` : `Added ${label}.`; toast(proposed ? `Type ${label} proposed` : `Type ${label} added`, [id]); } };
 
 /* ---------------------------------------------------------------- views + time */
-const VIEWS = ["map","command","list","ask","queue","flight","capture","tree","pack","money","hub","runs","builders","self","explore","spaces","usage"];
+const VIEWS = ["map","command","list","ask","queue","flight","capture","tree","pack","money","hub","runs","builders","self","explore","spaces","usage","approvals"];
 /* NAV-2: sections are saved filters over one graph. Private is home and reaches everything; each view has one section. */
-const SECTIONS = {private:["map","list","tree","queue","flight","ask","capture","pack"], teams:["spaces","builders","money","hub"], settings:["runs","usage","self"],
+const SECTIONS = {private:["map","list","tree","queue","approvals","flight","ask","capture","pack"], teams:["spaces","builders","money","hub"], settings:["runs","usage","self"],
   search:["command"], explore:["explore"]};
 const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).flatMap(([k, vs]) => vs.map(v => [v, k])));
 function show(v){ if (!VIEWS.includes(v)) v = "map"; if (v === "spaces" && tsCanvasOk()) return teamsWorld(S.ts); S.view=v; document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-current", b.dataset.v===v));
@@ -2818,7 +2829,7 @@ $("#asof").oninput = e => { const evs=[...S.events].sort(byTsThenId); const v=+e
   S.asof = v>=evs.length ? null : (v===0 ? "0" : evs[v-1].ts); refresh(); };
 $("#theme").onclick = () => { const r=document.documentElement, dark=matchMedia("(prefers-color-scheme: dark)").matches;
   r.dataset.theme = (r.dataset.theme || (dark?"dark":"light"))==="dark" ? "light" : "dark"; renderMap(false); if (S.view==="tree") renderTree(); if (S.view==="capture") redraw(); };
-function refreshView(){ if (S.view==="map") renderMap(false); if (S.view==="list") renderList(); if (S.view==="ask") renderAsk(); if (S.view==="queue") renderQueue(); if (S.view==="flight") renderFlight(); if (S.view==="tree") renderTree(); if (S.view==="pack") renderPack(); if (S.view==="money") renderMoney(); if (S.view==="hub") renderHub(); if (S.view==="runs") renderRuns(); if (S.view==="builders") renderBuilders(); if (S.view==="self") renderSelf(); if (S.view==="command") renderCommands(); if (S.view==="spaces") renderSpaces(); if (S.view==="usage") renderUsage(); }
+function refreshView(){ if (S.view==="map") renderMap(false); if (S.view==="list") renderList(); if (S.view==="ask") renderAsk(); if (S.view==="queue") renderQueue(); if (S.view==="flight") renderFlight(); if (S.view==="tree") renderTree(); if (S.view==="pack") renderPack(); if (S.view==="money") renderMoney(); if (S.view==="hub") renderHub(); if (S.view==="runs") renderRuns(); if (S.view==="builders") renderBuilders(); if (S.view==="self") renderSelf(); if (S.view==="command") renderCommands(); if (S.view==="spaces") renderSpaces(); if (S.view==="usage") renderUsage(); if (S.view==="approvals") renderApprovals(); }
 function refresh(){
   if (S.bulk) return;   // a bulk action redraws once at the end
   CODES = stableCodes(); F = fold();
@@ -2967,6 +2978,68 @@ async function renderUsage(){
     const {id, proposed} = await proposeSelf(LIMITS_ID, "plan.limits · free monthly limits", "Nodach's free monthly limits per profile and per teamspace. Changed from Settings → Usage.", v, "plan",
       `Limits: ${v.ai_calls} AI calls, ${v.runs} runs, ${fmtBytes(v.storage_bytes)} a month`);
     if (id){ $("#useNote").textContent = proposed ? `Proposed as ${proposed}. It applies only on staging.` : "Saved as a new version of the limits node."; toast(proposed ? "Limits proposed" : "Limits saved", [id]); if (!proposed) renderUsage(); } };
+}
+
+/* ---------------------------------------------------------------- approvals (BQ-two-device-confirm, slice 1)
+   Held changes wait here. Each approval shows what it approves (the PR and its exact head), the review page, the
+   checks and the tests. A confirm is one click on one registered device; the hub signs it and decides (same device
+   twice, an expired first confirm and anyone but an approver are refused there, not here). Devices are this
+   browser's signed cookie, set by the hub: the page never sees or sends a device id. */
+let APPROVALS = null;
+const apPost = (path, body) => fetch(path, {method:"POST", credentials:"same-origin",
+  headers:{"content-type":"application/json", "x-nodach-studio":"1", ...NodachProfile.headers()}, body:JSON.stringify(body)});
+const apTime = ms => new Date(ms).toLocaleTimeString("en-GB", {hour:"2-digit", minute:"2-digit"});
+function apCard(a, dev){
+  const t = a.target || {}, pr = t.pr ? `#${t.pr}` : esc(t.item || "");
+  const checks = (a.checks || []).map(c => `<li data-check="${esc(c.name)}"><span class="${c.conclusion === "success" ? "ok" : "bad"}">${c.conclusion === "success" ? "✓" : "✗"}</span> ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.name)}</a>` : esc(c.name)} <span class="mute">${esc(c.conclusion)}</span></li>`).join("");
+  const tests = a.tests ? `<div class="row" data-tests><b>Tests:</b> <span class="${a.tests.passed ? "ok" : "bad"}">${esc(a.tests.summary || "")}</span>${a.tests.url ? ` <a href="${esc(a.tests.url)}" target="_blank" rel="noopener">results</a>` : ""}</div>` : "";
+  const first = a.first, done = a.approved;
+  const state = a.state === "merged" ? `<b class="ok">Merged</b>${a.merged?.merged_sha ? ` <span class="mono mute">${esc(String(a.merged.merged_sha).slice(0,7))}</span>` : ""}`
+    : done ? `<span><b class="ok">Approved</b> from ${done.map(c => esc(c.label)).join(" and ")} · the hub merges it within 10 minutes</span>`
+    : first ? `<span><b>1 of 2.</b> Confirmed on ${esc(first.label)} at ${apTime(first.at)}. Confirm on another device before ${apTime(first.at + a.window_ms)}.</span>`
+    : `<span><b>Waiting</b> for your first confirm</span>`;
+  const here = first && dev && first.device === dev.id && (APPROVALS.now_ms ?? Date.now()) <= first.at + a.window_ms;
+  const can = !done && a.state !== "merged";
+  return `<div class="card" data-approval="${esc(a.id)}" data-state="${esc(a.state)}">
+    <h3>${esc(a.title || a.id)} <span class="mute mono" style="font-size:12px">${esc(a.id)}</span></h3>
+    <div class="row"><span>Approves ${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${pr}</a>` : pr} at <span class="mono" data-sha>${esc(String(t.sha || "").slice(0,7))}</span></span>
+      ${a.review_url ? `<a data-review href="${esc(a.review_url)}" target="_blank" rel="noopener">Open the review page</a>` : `<span class="bad">No review page linked yet</span>`}</div>
+    ${checks ? `<ul class="aplist" style="margin:4px 0;padding-left:18px">${checks}</ul>` : `<p class="mute" style="margin:0">No checks reported yet.</p>`}
+    ${tests}
+    <div class="row" data-ap-state>${state}</div>
+    ${can ? `<div class="row"><button class="apConfirm" data-id="${esc(a.id)}" ${dev && !here ? "" : "disabled"}>${here ? "Confirmed here: use your other device" : `Confirm on ${esc(dev?.label || "this device")}`}</button>
+      <span class="mute apNote" role="status"></span></div>` : ""}
+  </div>`;
+}
+async function renderApprovals(){
+  const D = $("#apDevice"), L = $("#apList");
+  if (!window.__nodach?.standalone){
+    D.innerHTML = `<p class="mute" style="margin:0" id="apAway">Approvals are kept by the hub: open Studio at staging.nodach.com/studio (or studio.nodach.com) to approve.</p>`;
+    L.innerHTML = ""; return;
+  }
+  try { const r = await fetch("/studio/api/approvals", {credentials:"same-origin", cache:"no-store", headers:{...NodachProfile.headers()}}); APPROVALS = r.ok ? await r.json() : null; } catch { APPROVALS = null; }
+  if (S.view !== "approvals") return;
+  if (!APPROVALS){ D.innerHTML = `<p class="bad" style="margin:0">Couldn't read approvals from the hub.</p>`; L.innerHTML = ""; return; }
+  const dev = APPROVALS.device;
+  D.innerHTML = `<h3>This device</h3>` + (dev
+    ? `<div class="row"><span id="apDevName">Registered as <b>${esc(dev.label)}</b>.</span><button id="apForget">Forget this device</button></div>`
+    : `<p class="mute" style="margin:0">This browser isn't one of your devices yet. Name it once (for example Phone or Laptop); the hub remembers it in this browser.</p>
+       <div class="row"><input id="apLabel" maxlength="24" placeholder="Phone" aria-label="Name this device"><button id="apRegister">Register this device</button><span class="mute" id="apDevNote" role="status"></span></div>`)
+    + (APPROVALS.approver ? "" : `<p class="bad" style="margin:4px 0 0">You're not an approver on this hub: you can see approvals but not confirm them.</p>`);
+  const list = APPROVALS.approvals || [];
+  L.innerHTML = list.length ? list.map(a => apCard(a, dev)).join("") : `<div class="card"><p class="mute" style="margin:0" id="apNone">Nothing waits for your approval.</p></div>`;
+  const reg = $("#apRegister"); if (reg) reg.onclick = async () => {
+    const r = await apPost("/studio/api/approvals/device", {label:$("#apLabel").value}); const v = await r.json().catch(() => ({}));
+    if (r.ok) renderApprovals(); else $("#apDevNote").textContent = v.error || "Couldn't register this device.";
+  };
+  const fg = $("#apForget"); if (fg) fg.onclick = async () => { await apPost("/studio/api/approvals/device", {forget:true}); renderApprovals(); };
+  L.querySelectorAll(".apConfirm").forEach(b => b.onclick = async () => {
+    b.disabled = true; const note = b.parentElement.querySelector(".apNote");
+    const r = await apPost("/studio/api/approvals/confirm", {item:b.dataset.id}); const v = await r.json().catch(() => ({}));
+    if (!r.ok){ note.textContent = v.error || "The hub refused this confirm."; note.classList.add("bad"); b.disabled = false; return; }
+    toast(v.step === 2 ? "Approved from two devices: the hub merges it next" : (v.note || "Confirmed (1 of 2): now confirm on your other device"));
+    renderApprovals();
+  });
 }
 
 /* ---------------------------------------------------------------- teamspaces view (FUN-1 v2, BQ-1 step 2)
