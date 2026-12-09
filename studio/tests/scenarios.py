@@ -3147,6 +3147,174 @@ async def s109_k1_broken_version_falls_back(b):
 SCENARIOS += [s108_k1_code_node_under_switch, s109_k1_broken_version_falls_back]
 
 
+# ---------------------------------------------------------------- BQ-k1-map: code nodes draw on their own node; approvals read plainly
+K1_MAP = r"""nodach.on("prop", async () => {
+  const r = await nodach.propose({kind: "comment", item: "DEF-alpha", body: {text: "From the card of CODE-terms"}});
+  nodach.draw('<p id="said">' + (r && r.ok ? "written" : "not written") + '</p>');
+});
+nodach.ready(async ctx => {
+  const terms = await nodach.read({type: "term"}), decisions = await nodach.read({type: "decision"}), all = await nodach.read({});
+  const others = all.filter(n => n.type !== "term").length;
+  if (ctx.surface === "node") nodach.draw('<b id="n">' + terms.length + ' terms</b>');
+  else if (ctx.surface === "card") nodach.draw('<b id="c">Card: ' + terms.length + ' terms · ' + decisions.length + ' decisions · ' + others + ' others</b><button id="prop" data-act="prop">Suggest a comment</button>');
+  else nodach.draw('<b id="p">Panel: ' + terms.length + ' terms</b>');
+});"""
+
+
+async def k1_in(p, slot_sel, sel):
+    try:
+        return await p.frame_locator(f"{slot_sel} iframe").first.locator(sel).inner_text(timeout=5000)
+    except Exception:
+        return ""
+
+
+async def k1_click(p, slot_sel, sel):
+    """Click inside a box the way a person does, at its place on screen. Playwright's own click inside a frame misses
+    when the map is zoomed (the frame is scaled), so it goes through the mouse."""
+    inner = await p.frame_locator(f"{slot_sel} iframe").first.locator(sel).evaluate("e => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }")
+    x, y = await p.evaluate("([s, ix, iy]) => { const f = document.querySelector(s + ' iframe'), r = f.getBoundingClientRect(), k = r.width / f.offsetWidth;"
+                            " return [r.x + (f.clientLeft + ix) * k, r.y + (f.clientTop + iy) * k]; }", [slot_sel, inner[0], inner[1]])
+    await p.mouse.click(x, y)
+
+
+async def click_node_top(p, cid):
+    """A code node's face is a sealed box that takes its own clicks: open the node by its label, at the top."""
+    await p.locator(f'.react-flow__node[data-id="{cid}"]').click(position={"x": 30, "y": 8}); await p.wait_for_timeout(700)
+
+
+def k1_map_hub():
+    H = team_hub(); H["authors"] = True
+    for slug in ("alpha", "beta"):
+        k1_add(H, "item.create", None, {"id": "DEF-" + slug, "type": "term", "title": slug.title(), "body": "A test term.", "status": "agreed", "refs": []})
+    k1_add(H, "item.create", None, {"id": "D-secret", "type": "decision", "title": "Not for code nodes", "body": "x", "status": "agreed", "refs": []})
+    return H
+
+
+async def s_k1_map_draws_in_node(b):
+    """BQ-k1-map: CODE-terms, approved by Nowed with the reads it names (terms only), sits on the Definitions planet
+    as meta.code.planet says. It draws its count of terms inside its own node there, sealed like the dock's panel.
+    He opens it: the open card holds a bigger box of its own, where it reads terms but gets no decisions or anything
+    else, whatever it asks for. From the card it proposes a comment, which is written only when he confirms. A code
+    node that names no planet sits on the Code planet. Closing the card takes its box away."""
+    H = k1_map_hub()
+    code = k1_code(K1_MAP); code.update({"planet": "term", "reads": ["term"], "summary": "Counts the terms on the Definitions planet."})
+    k1_add(H, "item.create", None, {"id": "CODE-terms", "type": "code", "title": "Term counter", "status": "open", "refs": ["BQ-k1-map"], "meta": {"code": code}}, via="claude-connector")
+    k1_add(H, "status", "CODE-terms", {"status": "approved", "sha256": code["sha256"], "reads": ["term"]})
+    lone = k1_code("nodach.ready(ctx => nodach.draw('<b id=\"n\">lone ' + ctx.surface + '</b>'));")
+    k1_add(H, "item.create", None, {"id": "CODE-lone", "type": "code", "title": "No planet named", "status": "open", "refs": [], "meta": {"code": lone}})
+    k1_add(H, "status", "CODE-lone", {"status": "approved", "sha256": lone["sha256"]})
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, "home")
+    planets = await world_ids(o)
+    await click_node(o, "pl:home:definitions"); await o.wait_for_timeout(1500)
+    on_defs = await world_ids(o)
+    face = await k1_in(o, '[data-k1slot="CODE-terms"][data-k1surface="node"]', "#n")
+    face_sandbox = await o.evaluate("(document.querySelector('[data-k1slot=\"CODE-terms\"][data-k1surface=\"node\"] iframe') || {}).getAttribute?.('sandbox') || ''")
+    await shot(o, "s_k1_map-1-draws-in-its-node")
+    await click_node_top(o, "CODE-terms"); await o.wait_for_timeout(1500)
+    card = await k1_in(o, '[data-k1slot="CODE-terms"][data-k1surface="card"]', "#c")
+    card_info = await o.evaluate("(document.querySelector('[data-k1slot=\"CODE-terms\"][data-k1surface=\"card\"] .k1-cinfo') || {}).innerText || ''")
+    state = await o.evaluate("NodachK1.state()")
+    await shot(o, "s_k1_map-2-draws-in-its-open-card")
+    await k1_click(o, '[data-k1slot="CODE-terms"][data-k1surface="card"]', "#prop"); await o.wait_for_timeout(600)
+    ask = await o.evaluate("(document.querySelector('[data-k1slot=\"CODE-terms\"] [data-k1ask]') || {}).innerText || ''")
+    no_write_yet = not any(x["event"]["kind"] == "comment" for x in H["posts"])
+    await shot(o, "s_k1_map-3-card-proposal-asks-first")
+    await o.click('[data-k1slot="CODE-terms"][data-k1surface="card"] [data-k1="yes"]'); await o.wait_for_timeout(900)
+    com = [x["event"] for x in H["posts"] if x["event"]["kind"] == "comment"]
+    said = await k1_in(o, '[data-k1slot="CODE-terms"][data-k1surface="card"]', "#said")
+    await click_node_top(o, "CODE-terms"); await o.wait_for_timeout(700)   # closes the card
+    after_close = await o.evaluate("NodachK1.state().boxes.map(b => b.surface).sort()")
+    await fly_to_system(o, "home")
+    await click_node(o, "pl:home:code"); await o.wait_for_timeout(1500)
+    lone_face = await k1_in(o, '[data-k1slot="CODE-lone"][data-k1surface="node"]', "#n")
+    n_terms = int(face.split(" ")[0]) if face.split(" ")[0].isdigit() else -1
+    c = card.replace("Card: ", "").split(" · ")
+    ok = ("pl:home:definitions" in planets and "pl:home:code" in planets and "CODE-terms" in on_defs and "CODE-lone" not in on_defs
+          and n_terms >= 2 and face_sandbox == "allow-scripts"
+          and len(c) == 3 and c[0] == f"{n_terms} terms" and c[1] == "0 decisions" and c[2] == "0 others"
+          and "Running here, sealed" in card_info
+          and sorted(set(x["surface"] for x in state["boxes"] if x["id"] == "CODE-terms")) == ["card", "panel"]
+          and state["running"] and next(r for r in state["running"] if r["id"] == "CODE-terms")["reads"] == ["term"]
+          and "proposes a comment on DEF-alpha" in ask and no_write_yet
+          and len(com) == 1 and com[0]["item"] == "DEF-alpha" and com[0]["body"]["text"] == "From the card of CODE-terms" and said == "written"
+          and "card" not in after_close and lone_face == "lone node" and not o.errors)
+    return ok, (f"planets={[x for x in planets if x.startswith('pl:home')]}, on definitions={[x for x in on_defs if x.startswith('CODE')]}, face={face!r} sandbox={face_sandbox!r}, card={card!r}, "
+                f"card info={card_info[:60]!r}, boxes={state['boxes']}, ask={ask[:70]!r}, no write before confirm={no_write_yet}, comments={[(e['item'], e['body'].get('text')) for e in com]}, said={said!r}, "
+                f"after close={after_close}, lone={lone_face!r}, errors={o.errors[:2]}")
+
+
+async def s_k1_map_approval_shows_tests(b):
+    """BQ-k1-map: an agent writes CODE-agenda and its testing Brief reports that both scenarios passed on its branch
+    for that exact version (an older version's failing report doesn't count). Nowed opens the code node on the map:
+    the approval says in plain words what it does, that it may read terms and nothing else, and that all 2 scenarios
+    passed in BRIEF-agenda-tests; the source is folded away, one click opens it. He approves in the card: the
+    approval names the reads, and the node starts drawing. The agent then widens the reads without changing the
+    source: the device keeps the approved reads and asks again. Without a summary, test results or declared reads, the
+    approval says so; with a failed scenario it says which, and the button reads Approve anyway."""
+    H = k1_map_hub()
+    code = k1_code(K1_MAP); code.update({"reads": ["term"], "summary": "Counts the terms and shows the count in its node."})
+    k1_add(H, "item.create", None, {"id": "CODE-agenda", "type": "code", "title": "Agenda", "status": "open", "refs": ["BQ-k1-map"], "meta": {"code": code}}, via="claude-connector")
+    k1_add(H, "item.create", None, {"id": "BRIEF-agenda-tests", "type": "brief", "title": "Test CODE-agenda", "body": "Run its scenarios", "status": "done", "refs": ["CODE-agenda"],
+                                    "meta": {"goal": "test it", "tests": {"code": "CODE-agenda", "sha256": code["sha256"], "branch": "sw-agenda"}}}, via="claude-connector")
+    k1_add(H, "comment", "BRIEF-agenda-tests", {"text": "Ran both", "report": {"did": "ran the scenarios", "why": "testing Brief", "results": [
+        {"scenario": "s_k1_agenda_draws_count", "passed": True}, {"scenario": "s_k1_agenda_reads_terms_only", "passed": True, "note": "0 decisions seen"}]}}, via="claude-connector")
+    k1_add(H, "item.create", None, {"id": "BRIEF-agenda-old", "type": "brief", "title": "Test an older CODE-agenda", "body": "x", "status": "done", "refs": [],
+                                    "meta": {"tests": {"code": "CODE-agenda", "sha256": "0" * 64, "branch": "sw-old"}}}, via="claude-connector")
+    k1_add(H, "comment", "BRIEF-agenda-old", {"text": "old", "report": {"did": "x", "why": "x", "results": [{"scenario": "s_old_broke", "passed": False}]}}, via="claude-connector")
+    bare = k1_code("nodach.ready(() => nodach.draw('bare'));")
+    k1_add(H, "item.create", None, {"id": "CODE-bare", "type": "code", "title": "Bare", "status": "open", "refs": [], "meta": {"code": bare}}, via="claude-connector")
+    risky = k1_code("nodach.ready(() => nodach.draw('risky'));"); risky.update({"reads": [], "summary": "Shows a word."})
+    k1_add(H, "item.create", None, {"id": "CODE-risky", "type": "code", "title": "Risky", "status": "open", "refs": [], "meta": {"code": risky}}, via="claude-connector")
+    k1_add(H, "item.create", None, {"id": "BRIEF-risky-tests", "type": "brief", "title": "Test CODE-risky", "body": "x", "status": "done", "refs": [],
+                                    "meta": {"tests": {"code": "CODE-risky", "sha256": risky["sha256"], "branch": "sw-risky"}}}, via="claude-connector")
+    k1_add(H, "comment", "BRIEF-risky-tests", {"text": "one failed", "report": {"did": "x", "why": "x", "results": [
+        {"scenario": "s_k1_risky_draws", "passed": True}, {"scenario": "s_k1_risky_on_phone", "passed": False, "note": "box too tall"}]}}, via="claude-connector")
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, "home"); await click_node(o, "pl:home:code"); await o.wait_for_timeout(900)
+    await click_node_top(o, "CODE-agenda"); await o.wait_for_timeout(900)
+    S = '[data-k1slot="CODE-agenda"][data-k1surface="card"]'
+    card = await o.evaluate(f"(document.querySelector('{S} [data-k1approve]') || {{}}).innerText || ''")
+    parts = await o.evaluate(f"""(() => {{ const q = s => (document.querySelector('{S} ' + s) || {{}}); return {{
+        summary: q('[data-k1summary]').innerText, reads: q('[data-k1reads]').innerText, tests: q('[data-k1tests]').dataset?.k1tests,
+        rows: [...document.querySelectorAll('{S} [data-k1test]')].map(x => x.innerText), folded: !q('[data-k1src]').open,
+        button: q('[data-k1=approve]').innerText }}; }})()""")
+    face_before = await o.evaluate("!!document.querySelector('[data-k1slot=\"CODE-agenda\"] iframe')")
+    await shot(o, "s_k1_map-4-approval-in-plain-words")
+    await o.click(f"{S} [data-k1src] summary"); await o.wait_for_timeout(200)
+    src_open = await o.evaluate(f"(() => {{ const d = document.querySelector('{S} [data-k1src]'); return d.open && d.innerText.includes('nodach.ready'); }})()")
+    await shot(o, "s_k1_map-5-source-one-click-away")
+    await o.click(f'{S} [data-k1="approve"]'); await o.wait_for_timeout(1800)
+    appr = [x["event"] for x in H["posts"] if x["event"]["kind"] == "status" and x["event"].get("item") == "CODE-agenda"]
+    card_runs = await k1_in(o, S, "#c")
+    await shot(o, "s_k1_map-6-approved-runs-in-card")
+    # the agent widens the reads, same source: the device keeps the approved reads and asks again
+    wide = dict(code); wide["reads"] = ["decision", "term"]
+    k1_add(H, "item.edit", "CODE-agenda", {"meta": {"code": wide}}, via="claude-connector")
+    await o.reload(); await o.wait_for_timeout(2000)
+    st_wide = await o.evaluate("NodachK1.state().running.filter(r => r.id === 'CODE-agenda')")
+    dock = await o.evaluate("(document.querySelector('#k1Dock [data-k1approve=\"CODE-agenda\"] [data-k1reads]') || {}).innerText || ''")
+    # the other two, in the dock
+    bare_t = await o.evaluate("(document.querySelector('#k1Dock [data-k1approve=\"CODE-bare\"]') || {}).innerText || ''")
+    risky_t = await o.evaluate("(document.querySelector('#k1Dock [data-k1approve=\"CODE-risky\"]') || {}).innerText || ''")
+    await shot(o, "s_k1_map-7-dock-no-tests-and-failed-test")
+    ok = ("Counts the terms" in parts["summary"] and parts["reads"].strip() == "Terms, nothing else" and parts["tests"] == "passed"
+          and "All 2 scenarios passed in BRIEF-agenda-tests" in card and "sw-agenda" in card and "s_old_broke" not in card
+          and parts["rows"] == ["Passed · s_k1_agenda_draws_count", "Passed · s_k1_agenda_reads_terms_only 0 decisions seen"]
+          and parts["folded"] and src_open and parts["button"] == "Approve and run" and not face_before
+          and len(appr) == 1 and appr[0]["body"].get("reads") == ["term"] and appr[0]["body"].get("sha256") == code["sha256"] and not appr[0].get("via")
+          and card_runs.startswith("Card: ") and "0 decisions" in card_runs
+          and len(st_wide) == 1 and st_wide[0]["reads"] == ["term"] and dock.strip() == "Decisions, Terms, nothing else"
+          and "Its author didn't say" in bare_t and "everything you can read" in bare_t and "No testing Brief has reported" in bare_t and "Approve without test results" in bare_t
+          and "1 of 2 scenarios failed" in risky_t and "Failed · s_k1_risky_on_phone box too tall" in risky_t and "nothing on the record" in risky_t and "Approve anyway" in risky_t
+          and not o.errors)
+    return ok, (f"parts={parts}, card has tests={'All 2 scenarios passed' in card}, source opens={src_open}, face before={face_before}, approval={[(e['body'].get('reads'), e.get('via')) for e in appr]}, "
+                f"card runs={card_runs!r}, after widening={st_wide}, dock reads={dock!r}, bare={bare_t[:160]!r}, risky={risky_t[:200]!r}, errors={o.errors[:2]}")
+
+
+SCENARIOS += [s_k1_map_draws_in_node, s_k1_map_approval_shows_tests]
+
+
 async def s106_old_words_keep_their_meaning(b):
     """BQ-term-dating (357a a): 'capability' became 'permission' on 8 Dec. Nowed opens a reply from 18 Nov that says
     'capability': under its text Studio says what the word meant on that date and links the node that holds that
