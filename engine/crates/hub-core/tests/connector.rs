@@ -175,10 +175,13 @@ fn mcp_initialize_list_and_tools() {
     let r = handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), T0).unwrap();
     assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
     assert!(r["result"]["instructions"].as_str().unwrap().contains("call begin_answer"), "every chat is told to use the guard");
+    // BQ-domain-links: chats copy addresses from here, so they must be the nodach.com ones
+    let ins = r["result"]["instructions"].as_str().unwrap();
+    assert!(ins.contains("https://studio.nodach.com") && ins.contains("https://staging.nodach.com/studio"), "{ins}");
     assert!(handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), T0).is_none());
     let tools = handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), T0).unwrap();
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["hub_status", "read_events", "hub_log", "read_private", "write_private", "write_private_batch", "send_invite", "link_sign_in", "read_profiles", "begin_answer", "end_answer", "resume", "read_claims", "import_studio_events", "write_event"]);
+    assert_eq!(names, ["hub_status", "read_events", "read_item", "hub_log", "read_private", "write_private", "write_private_batch", "send_invite", "link_sign_in", "read_profiles", "begin_answer", "end_answer", "resume", "read_claims", "in_flight", "import_studio_events", "write_event"]);
 
     let call = |hub: &mut Hub, name: &str, args: Value| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}}), T0 + 60_000).unwrap()["result"].clone();
     let w = call(&mut hub, "write_event", json!({"kind": "answer", "item": "Q-duress", "body": {"code": "Q86", "text": "A"}}));
@@ -203,6 +206,13 @@ fn mcp_initialize_list_and_tools() {
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "delete-everything", "body": {}}))["isError"], true);
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "comment", "body": {"text": "no item"}}))["isError"], true);
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "body": {"title": "no id"}}))["isError"], true);
+    // BQ-k1-host: agents may write code versions, never approve them
+    let code = call(&mut hub, "write_event", json!({"kind": "item.create", "body": {"id": "CODE-hello", "type": "code", "title": "Hello",
+        "meta": {"code": {"lang": "js", "api": 1, "source": "nodach.ready(() => {})", "sha256": "x"}}}}));
+    assert_eq!(code["isError"], false);
+    let appr = call(&mut hub, "write_event", json!({"kind": "status", "item": "CODE-hello", "body": {"status": "approved", "sha256": "x"}}));
+    assert_eq!(appr["isError"], true);
+    assert!(appr["structuredContent"]["error"].as_str().unwrap().contains("person's click"));
     let unknown = handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 4, "method": "resources/list"}), T0).unwrap();
     assert_eq!(unknown["error"]["code"], -32601);
 }
@@ -232,6 +242,8 @@ fn import_docs_checks_input_and_import_keeps_authors() {
     assert!(import_docs(&json!({"docs": []})).is_err());
     assert!(import_docs(&json!({"docs": [{"doc_id": "a/b", "event": {"ts": "x", "kind": "comment"}}]})).is_err());
     assert!(import_docs(&json!({"docs": [{"doc_id": "a", "event": {"kind": "comment"}}]})).is_err());
+    let approve = json!({"ts": "2026-12-08T10:00:00.000Z", "kind": "status", "item": "CODE-x", "body": {"status": "approved", "sha256": "ab"}});
+    assert!(import_docs(&json!({"docs": [{"doc_id": "a", "event": approve}]})).unwrap_err().contains("person's click"));
     let ev = json!({"ts": "2026-11-08T22:19:01.000Z", "kind": "comment", "item": "F-58", "branch": "main",
                     "author": {"id": "claude", "label": "Claude", "role": "agent"}, "body": {"text": "hi"}});
     let docs = import_docs(&json!({"docs": [{"doc_id": "claude-11082219-q01", "event": ev}]})).unwrap();
@@ -316,6 +328,7 @@ fn guard_replays_the_17_nov_double_answer() {
     let sa = a["session"].as_str().unwrap().to_string();
     assert_eq!(a["claimed"], json!(["A-spec-identity"]));
     assert!(a.get("duplicate_of").is_none());
+    assert!(a.get("resume").is_none() && a["resume_omitted"].is_string(), "short mode: no digest unless asked (BQ-hub-short-mode)");
     // a second chat, a minute later, same message with different spacing
     let b = call(&mut hub, "begin_answer", json!({"message": "D. on point 3,  i cannot afford a solicitor's check yet", "role": "builder", "items": ["A-spec-identity", "R-2"]}), T0 + 60_000)["structuredContent"].clone();
     let sb = b["session"].as_str().unwrap().to_string();
@@ -334,6 +347,8 @@ fn guard_replays_the_17_nov_double_answer() {
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "item.edit", "item": "A-spec-identity", "body": {"title": "y"}}), T0 + 66_000)["isError"], false);
     let c = call(&mut hub, "begin_answer", json!({"message": msg, "role": "auditor"}), T0 + 67_000)["structuredContent"].clone();
     assert_eq!(c["duplicate_of"]["reply"], "R-261117-7");
+    let first = call(&mut hub, "begin_answer", json!({"message": "a new chat's first message", "role": "builder", "resume": true}), T0 + 67_500)["structuredContent"].clone();
+    assert!(first["resume"]["rules"].is_array() && first.get("resume_omitted").is_none(), "resume:true still returns the full digest");
     let sc = c["session"].as_str().unwrap();
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "status", "item": "D-1", "session": sc, "body": {"status": "done"}}), T0 + 68_000)["isError"], true, "auditors don't change status");
     // an explorer writes to its own branch, created on first use
@@ -395,4 +410,152 @@ fn link_sign_in_hashes_the_address_and_is_owner_only() {
     let r = call(&mut hub, "Morami49", json!({"email": "owner.test@gmail.com", "unlink": true}));
     assert_eq!(r["isError"], false, "{r}");
     assert_eq!(hub.profiles().sign_in_login_for_email_hash(&h), hub_core::session::login_for_hash(&h));
+}
+
+#[test]
+fn a_brief_pauses_redirects_and_resumes_an_agent() {
+    // BQ-in-flight-briefs (215b a, 215c c): Nowed briefs an agent account; it works under a session tied to the Brief.
+    // Pausing it stops the agent's next write (a report still goes through); a member without 'run agents' can't steer.
+    let mut hub = Hub::new();
+    hub.set_owners(vec!["Morami49".into()]);
+    let key = KeyPair::from_seed([9u8; 32]);
+    let call = |hub: &mut Hub, who: &str, name: &str, args: Value, t: i64| handle(hub, who, &key, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": args}}), t).unwrap()["result"].clone();
+    let ok = |r: &Value| assert_eq!(r["isError"], false, "{r}");
+    ok(&call(&mut hub, "Morami49", "write_event", json!({"kind": "teamspace.create", "item": "TS-f", "body": {"id": "TS-f", "label": "Foundry"}}), T0));
+    for who in ["sam", "nassar"] {
+        ok(&call(&mut hub, "Morami49", "write_event", json!({"kind": "member.invite", "item": "TS-f", "body": {"teamspace": "TS-f", "profile": format!("P-{who}"), "role": "member"}}), T0));
+        ok(&call(&mut hub, who, "write_event", json!({"kind": "member.join", "item": "TS-f", "body": {"teamspace": "TS-f"}}), T0));
+    }
+    ok(&call(&mut hub, "Morami49", "write_event", json!({"kind": "item.create", "item": null, "body": {"id": "BRIEF-deploy", "type": "brief", "title": "Fix the deploy check",
+        "status": "open", "teamspace": "TS-f", "meta": {"goal": "Green deploy check", "done_means": "RUNS-hub-deploy passes", "limits": {"touch": ["scripts/"], "risk": "low"},
+        "holder": "sam", "budget": "2 h", "deadline": "2026-11-28"}}}), T0));
+    ok(&call(&mut hub, "Morami49", "write_event", json!({"kind": "item.create", "item": null, "body": {"id": "N-check", "type": "idea", "title": "Deploy check", "teamspace": "TS-f"}}), T0));
+
+    let b = call(&mut hub, "sam", "begin_answer", json!({"message": "work BRIEF-deploy", "role": "builder", "items": ["N-check"], "brief": "BRIEF-deploy"}), T0 + 1000)["structuredContent"].clone();
+    let sid = b["session"].as_str().unwrap().to_string();
+    assert_eq!((b["brief"]["status"].as_str(), b["brief"]["goal"].as_str()), (Some("open"), Some("Green deploy check")), "{b}");
+    let flight = call(&mut hub, "Morami49", "in_flight", json!({}), T0 + 2000)["structuredContent"].clone();
+    assert_eq!(flight["in_flight"][0]["id"], "BRIEF-deploy");
+    assert_eq!(flight["in_flight"][0]["claims"][0]["session"], json!(sid), "In flight shows who holds it now");
+    let w = call(&mut hub, "sam", "write_event", json!({"kind": "item.edit", "item": "N-check", "session": sid, "body": {"title": "Deploy check v2"}}), T0 + 3000);
+    ok(&w);
+    assert_eq!(w["structuredContent"]["brief"]["status"], "open");
+
+    // a member can't steer; the Owner can, even though the agent's session is live
+    let r = call(&mut hub, "nassar", "write_event", json!({"kind": "status", "item": "BRIEF-deploy", "body": {"status": "paused"}}), T0 + 4000);
+    assert_eq!(r["structuredContent"]["refused"], true, "{r}");
+    assert!(r.to_string().contains("run agents"), "{r}");
+    ok(&call(&mut hub, "Morami49", "write_event", json!({"kind": "comment", "item": "BRIEF-deploy", "body": {"text": "Only touch smoke_hub.py", "redirect": true}}), T0 + 5000));
+    let w = call(&mut hub, "sam", "write_event", json!({"kind": "item.edit", "item": "N-check", "session": sid, "body": {"title": "v3"}}), T0 + 6000);
+    assert_eq!(w["structuredContent"]["brief"]["redirect"]["text"], "Only touch smoke_hub.py", "the next write tells the agent: {w}");
+    ok(&call(&mut hub, "Morami49", "write_event", json!({"kind": "status", "item": "BRIEF-deploy", "body": {"status": "paused"}}), T0 + 7000));
+
+    // paused: the agent's next step is refused; its report is not; it can't resume itself or start a new session
+    let w = call(&mut hub, "sam", "write_event", json!({"kind": "item.edit", "item": "N-check", "session": sid, "body": {"title": "v4"}}), T0 + 8000);
+    assert_eq!(w["structuredContent"]["refused"], true);
+    assert!(w["structuredContent"]["error"].as_str().unwrap().contains("paused by Morami49"), "{w}");
+    ok(&call(&mut hub, "sam", "write_event", json!({"kind": "comment", "item": "BRIEF-deploy", "session": sid,
+        "body": {"text": "Stopped after the title edit", "report": {"did": "renamed N-check", "why": "the brief's goal"}}}), T0 + 9000));
+    assert_eq!(call(&mut hub, "sam", "write_event", json!({"kind": "status", "item": "BRIEF-deploy", "session": sid, "body": {"status": "running"}}), T0 + 9500)["isError"], true);
+    assert_eq!(call(&mut hub, "sam", "begin_answer", json!({"message": "again", "role": "builder", "brief": "BRIEF-deploy"}), T0 + 10_000)["isError"], true);
+    let flight = call(&mut hub, "Morami49", "in_flight", json!({}), T0 + 11_000)["structuredContent"].clone();
+    assert_eq!(flight["in_flight"][0]["status"], "paused");
+    assert_eq!(flight["in_flight"][0]["last_report"]["report"]["did"], "renamed N-check");
+
+    // resumed: work goes on; stopped: it leaves In flight
+    ok(&call(&mut hub, "Morami49", "write_event", json!({"kind": "status", "item": "BRIEF-deploy", "body": {"status": "running"}}), T0 + 12_000));
+    ok(&call(&mut hub, "sam", "write_event", json!({"kind": "item.edit", "item": "N-check", "session": sid, "body": {"title": "v5"}}), T0 + 13_000));
+    ok(&call(&mut hub, "Morami49", "write_event", json!({"kind": "status", "item": "BRIEF-deploy", "body": {"status": "stopped"}}), T0 + 14_000));
+    assert_eq!(call(&mut hub, "Morami49", "in_flight", json!({}), T0 + 15_000)["structuredContent"]["in_flight"], json!([]));
+}
+
+#[test]
+fn a_fork_catches_up_and_reads_one_item() {
+    // AUD-process-261127 L: an edited message forks the chat. Fork 1 wrote R-261128-258; fork 2 only knows R-261128-257.
+    let mut hub = Hub::new();
+    hub.set_owners(vec!["Morami49".into()]);
+    let key = KeyPair::from_seed([9u8; 32]);
+    let call = |hub: &mut Hub, name: &str, args: Value, t: i64| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": args}}), t).unwrap()["result"].clone();
+    let w = |hub: &mut Hub, args: Value, t: i64| assert_eq!(call(hub, "write_event", args, t)["isError"], false);
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "R-261128-257", "type": "reply", "title": "send the mind map"}}), T0);
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "D-grid-rules", "type": "decision", "title": "Grid rules", "body": "v1"}}), T0 + 1000);
+    w(&mut hub, json!({"kind": "answer", "item": "R-261128-257", "body": {"code": "257a b", "text": "screenshot"}}), T0 + 2000);
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "R-261128-258", "type": "reply", "title": "yes, I can read it"}}), T0 + 3000);
+    w(&mut hub, json!({"kind": "item.edit", "item": "D-grid-rules", "body": {"body": "v2"}}), T0 + 4000);
+    let b = call(&mut hub, "begin_answer", json!({"message": "the same edited message", "role": "builder", "last_reply": "R-261128-257"}), T0 + 5000)["structuredContent"].clone();
+    assert_eq!(b["next_reply"], "R-251108-259", "one past the highest number, dated today: {b}");
+    let ids: Vec<&str> = b["catch_up"]["writes"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str().or(x["item"].as_str())).collect();
+    assert_eq!(ids, ["D-grid-rules", "R-261128-257", "R-261128-258", "D-grid-rules"], "{b}");
+    let item = call(&mut hub, "read_item", json!({"id": "D-grid-rules"}), T0 + 6000)["structuredContent"].clone();
+    assert_eq!((item["body"].as_str(), item["history_total"].as_u64()), (Some("v2"), Some(1)));
+    assert_eq!(call(&mut hub, "read_item", json!({"id": "D-nope"}), T0 + 6000)["isError"], true);
+}
+
+#[test]
+fn an_ai_reading_an_old_record_learns_what_its_words_meant_then() {
+    // BQ-term-dating (357a a): 'capability' became 'permission'; a reply written before still says 'capability'
+    let mut hub = Hub::new();
+    hub.set_owners(vec!["Morami49".into()]);
+    let key = KeyPair::from_seed([9u8; 32]);
+    let call = |hub: &mut Hub, name: &str, args: Value, t: i64| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": args}}), t).unwrap()["result"].clone();
+    let w = |hub: &mut Hub, args: Value, t: i64| assert_eq!(call(hub, "write_event", args, t)["isError"], false);
+    let day = 86_400_000;
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "DEF-capability", "type": "term", "title": "Capability", "body": "What a key may do."}}), T0);
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "R-old", "type": "reply", "title": "Grants", "body": "A grant hands over a capability."}}), T0 + 1000);
+    let until = iso(T0 + 2 * day)[..10].to_string();
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "DEF-permission", "type": "term", "title": "Permission", "body": "What a key may do.",
+        "meta": {"formerly": [{"word": "capability", "until": until}]}}}), T0 + 2 * day);
+    w(&mut hub, json!({"kind": "item.edit", "item": "DEF-capability", "body": {"body": "An underlying function."}}), T0 + 2 * day + 1000);
+    w(&mut hub, json!({"kind": "item.create", "item": null, "body": {"id": "R-new", "type": "reply", "title": "Capabilities", "body": "A new capability: relays."}}), T0 + 3 * day);
+    let old = call(&mut hub, "read_item", json!({"id": "R-old"}), T0 + 4 * day)["structuredContent"].clone();
+    assert_eq!(old["words_on_its_date"][0]["word"], "capability", "{old}");
+    assert_eq!(old["words_on_its_date"][0]["old_meaning_now_at"], "DEF-permission");
+    let new = call(&mut hub, "read_item", json!({"id": "R-new"}), T0 + 4 * day)["structuredContent"].clone();
+    assert!(new.get("words_on_its_date").is_none(), "{new}");
+    let r = call(&mut hub, "resume", json!({}), T0 + 4 * day)["structuredContent"].clone();
+    assert_eq!(r["words_changed"][0]["word"], "capability", "{r}");
+    let page = call(&mut hub, "read_events", json!({"after": 0, "limit": 50}), T0 + 4 * day)["structuredContent"].clone();
+    let noted: Vec<&str> = page["events"].as_array().unwrap().iter().filter(|d| d.get("words_on_its_date").is_some())
+        .filter_map(|d| d["event"]["body"]["id"].as_str()).collect();
+    // the term's own first event used the old meaning too, so it gets the note as well
+    assert_eq!(noted, ["DEF-capability", "R-old"], "{page}");
+}
+
+#[test]
+fn a_running_session_learns_of_a_decision_made_after_it_began() {
+    // BQ-session-sync C (F-sessions-diverge 3): the K1 session began before D-one-approval was settled, so it still asked
+    // Nowed to test on staging. Now its next write carries the decision, and Nowed's answer on its claimed item.
+    let mut hub = Hub::new();
+    hub.set_owners(vec!["Morami49".into()]);
+    let key = KeyPair::from_seed([9u8; 32]);
+    let call = |hub: &mut Hub, name: &str, args: Value, t: i64| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": args}}), t).unwrap()["result"].clone();
+    let ok = |r: &Value| { assert_eq!(r["isError"], false, "{r}"); r["structuredContent"].clone() };
+    ok(&call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "body": {"id": "BQ-k1", "type": "build", "title": "K1"}}), T0));
+    ok(&call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "body": {"id": "G-old", "type": "rule", "title": "already known"}}), T0));
+    let k1 = ok(&call(&mut hub, "begin_answer", json!({"message": "build K1", "role": "builder", "items": ["BQ-k1"]}), T0 + 1000));
+    let sid = k1["session"].as_str().unwrap().to_string();
+    let w = ok(&call(&mut hub, "write_event", json!({"kind": "comment", "item": "BQ-k1", "session": sid, "body": {"text": "step 1"}}), T0 + 2000));
+    assert_eq!(w["since_you_began"]["count"], 0, "nothing new yet, and the session's own writes never count: {w}");
+
+    // another chat settles a decision and Nowed answers on K1's item
+    let other = ok(&call(&mut hub, "begin_answer", json!({"message": "one approval?", "role": "builder", "items": ["D-one-approval"]}), T0 + 3000));
+    ok(&call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "session": other["session"],
+        "body": {"id": "D-one-approval", "type": "decision", "title": "One approval per change", "status": "agreed"}}), T0 + 4000));
+    // Nowed answers in Studio Web (claims lock the item for other sessions; his own answer comes in by Studio's sync)
+    hub.import(&key, vec![("web-1".into(), json!({"ts": iso(T0 + 5000), "kind": "answer", "item": "BQ-k1", "branch": "main",
+        "body": {"code": "370b a", "text": "an agent runs the staging trial"}, "author": {"id": "github:Morami49", "role": "owner"}}))], T0 + 5000).unwrap();
+    ok(&call(&mut hub, "write_event", json!({"kind": "answer", "item": "G-old", "body": {"code": "x", "text": "not K1's item"}}), T0 + 5500));
+
+    let w = ok(&call(&mut hub, "write_event", json!({"kind": "comment", "item": "BQ-k1", "session": sid, "body": {"text": "step 2"}}), T0 + 6000));
+    let s = &w["since_you_began"];
+    assert_eq!(s["count"], 2, "{w}");
+    assert_eq!((s["writes"][0]["kind"].as_str(), s["writes"][0]["id"].as_str()), (Some("new"), Some("D-one-approval")));
+    assert_eq!((s["writes"][1]["kind"].as_str(), s["writes"][1]["code"].as_str()), (Some("answer"), Some("370b a")));
+    assert_eq!(s["since"], json!(iso(T0 + 1000)));
+    let plain = ok(&call(&mut hub, "write_event", json!({"kind": "comment", "item": "BQ-k1", "body": {"text": "no session"}}), T0 + 7000));
+    assert!(plain.get("since_you_began").is_none(), "only a session has a start to compare with");
 }

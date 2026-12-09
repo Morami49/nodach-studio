@@ -36,6 +36,18 @@
 //!                            x-nodach-profile: <id> (B-profile-windows) names the window's profile; one that isn't an
 //!                            active profile of the signed-in account is refused 403 {profile_mismatch: true} on every
 //!                            POST /studio/api/* route and logged as outcome "profile mismatch".
+//! GET  /studio/api/teamspaces → {teamspaces:[{id,label,role,invited,members,invites,support_log?,access?}], others:[{id,label,
+//!                            support_until}]}: the ones you're in or invited to (BQ-1 step 2); owners of a teamspace get
+//!                            its support access log; a hub owner gets the other teamspaces by id and name only (114b a).
+//!                            The hub owner reads inside those only through support.access {teamspace, reason}: logged,
+//!                            shown to that teamspace's owners, open for 24 hours. Writes that break a teamspace rule (hub_core::teamspaces) are refused 403
+//!                            {teamspace_refused: true} with the rule in words and logged as outcome "refused: teamspace".
+//!                            BQ-access-model: `access` is {switches, rank, held, roles, all_switches, overrides?, agent_allow?}
+//!                            (hub_core::roles): your switches there, the roles you may see and, if you manage roles, overrides.
+//! GET  /studio/api/usage → this month's meters for your profiles (the window's first) and teamspaces, the free limits
+//!                            and the limits node (BQ-1 step 3, hub_core::usage). At 100% of a limit AI calls and flow runs
+//!                            are refused with "Monthly free limit reached; a top-up will be available soon", logged as
+//!                            outcome "refused: limit"; storage is warn-only. Notices at 80%/100% go to the owners' queue.
 //! GET  /studio/api/private  ?path=data/users/<you>/... → {events:[{doc_id,event}]}: your private items (I1, Q53 A)
 //! POST /studio/api/private  {path, doc_id, event}: one private event, sealed with your own key (hub_core::private)
 //! POST /studio/api/private/batch  {items:[{path, key, event}]}: up to 200 private events, checked whole (M1 d)
@@ -97,6 +109,9 @@ fn random_hex(n: usize) -> Result<String> {
     getrandom::getrandom(&mut b).map_err(|e| Error::RustError(e.to_string()))?;
     Ok(hex::encode(b))
 }
+
+/// BQ-1 step 3: one flow run's AI-call allowance (None: no limit applies) and the calls made so far.
+struct AiBudget { left: Option<u64>, used: u64 }
 
 fn json_status(v: &serde_json::Value, status: u16) -> Result<Response> {
     let h = Headers::new();
@@ -559,7 +574,9 @@ impl Record {
         Ok(flows::as_items(body, cfg.get("list").and_then(|v| v.as_str()).unwrap_or("")))
     }
 
-    async fn step_ai(&self, cfg: &serde_json::Value, items: Vec<serde_json::Value>, login: &str) -> std::result::Result<Vec<serde_json::Value>, String> {
+    /// BQ-1 step 3: `budget` is the run's AI-call allowance (None: no limit, e.g. the hub owner's Developer profile) and
+    /// how many calls this step has made. One answered item is one AI call; at the limit the step stops with the refusal.
+    async fn step_ai(&self, cfg: &serde_json::Value, items: Vec<serde_json::Value>, login: &str, budget: &mut AiBudget) -> std::result::Result<Vec<serde_json::Value>, String> {
         let key = self.node_secret(cfg.get("secret").and_then(|v| v.as_str()).unwrap_or("GEMINI"))?;
         let model = cfg.get("model").and_then(|v| v.as_str()).unwrap_or("gemini-flash-latest");
         if !model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.') {
@@ -586,6 +603,7 @@ impl Record {
         let mut used: Option<String> = None;
         for (i, mut it) in items.into_iter().enumerate() {
             if i < max {
+                if budget.left.is_some_and(|l| budget.used >= l) { return Err(hub_core::usage::REFUSAL.to_string()); }
                 let body = serde_json::json!({"contents": [{"parts": [{"text": flows::render(prompt, &flows::with_vars(&it, &vars))}]}]}).to_string();
                 let mut last = String::new();
                 let mut text = None;
@@ -602,6 +620,7 @@ impl Record {
                     }
                 }
                 let text = text.ok_or(format!("{last} (tried again and with the lighter model; try later)"))?;
+                budget.used += 1;
                 if let Some(m) = it.as_object_mut() { m.insert(set.clone(), serde_json::json!(text)); }
             }
             out.push(it);
@@ -675,7 +694,55 @@ impl Record {
         Ok(())
     }
 
-    async fn run_flow(&self, board: &str, start: &str, login: &str, now: i64, slot: Option<&str>) -> Result<serde_json::Value> {
+    /// Each login's Private tier size in bytes (sealed rows included: they are still held). Never their contents.
+    fn private_sizes(&self) -> std::collections::BTreeMap<String, u64> {
+        #[derive(Deserialize)]
+        struct R { owner: String, n: f64 }
+        let rows: Vec<R> = self.private_tables().and_then(|sql| sql.exec("SELECT owner, SUM(LENGTH(blob)) AS n FROM private GROUP BY owner", None)?.to_array())
+            .unwrap_or_default();
+        rows.into_iter().map(|r| (r.owner, r.n.max(0.0) as u64)).collect()
+    }
+
+    /// BQ-1 step 3: this month's meters and limits, as the record and the private store say now.
+    fn usage_state(&self, now: i64) -> hub_core::usage::State {
+        let private = self.private_sizes();
+        self.hub.borrow().as_ref().unwrap().usage(&hub_core::usage::month_ms(now), &private)
+    }
+
+    /// Raise the 80% / 100% notices that are due (each once per scope, meter and month: its id says which).
+    fn usage_notices(&self, now: i64) {
+        let st = self.usage_state(now);
+        for n in st.due_notices() {
+            let id = n.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if id.is_empty() || self.hub.borrow().as_ref().unwrap().knows_item(&id) { continue; }
+            let outcome = match self.runner_write("item.create", None, n, "usage meter", now) { Ok(_) => "raised".to_string(), Err(e) => format!("failed: {}", e.chars().take(100).collect::<String>()) };
+            self.log(now, "/usage", "notice", &outcome, &id);
+        }
+    }
+
+    /// For the live responder (51a, PR #56): call before each answer with the session item. Ok(scope) to go ahead and
+    /// put `"usage": hub_core::usage::usage_body(&scope, 0, 1)` in the answer's body; Err(words) at the limit, logged
+    /// as "refused: limit". (Answers without the field are still counted, on the session's meter.)
+    #[allow(dead_code)]
+    fn usage_allow_ai(&self, item: &str, now: i64) -> std::result::Result<String, String> {
+        let st = self.usage_state(now);
+        let scope = st.scope_of(item).unwrap_or_else(|| "hub".into());
+        match st.allow(&scope, hub_core::usage::Meter::AiCalls, 1) {
+            Ok(()) => Ok(scope),
+            Err(e) => { self.log(now, "/live-responder", "ai", hub_core::usage::REFUSED_OUTCOME, &scope); Err(e) }
+        }
+    }
+
+    async fn run_flow(&self, board: &str, start: &str, login: &str, now: i64, slot: Option<&str>, profile: Option<&str>) -> Result<serde_json::Value> {
+        // BQ-1 step 3: a run is refused at the monthly free limit (the hub owner's Developer profile is exempt)
+        use hub_core::usage::{self as us, Meter};
+        let meter = self.usage_state(now);
+        let scope = meter.scope_for_run(board, profile, login);
+        if let Err(e) = meter.allow(&scope, Meter::Runs, 1) {
+            return Ok(serde_json::json!({"ok": false, "error": e, "refused_limit": true, "scope": scope, "board": board, "start": start, "steps": []}));
+        }
+        let mut budget = AiBudget { left: meter.left(&scope, Meter::AiCalls), used: 0 };
+        let mut refused_limit = false;
         let evs = self.all_events();
         let flow = flows::fold(&evs, board);
         let order = match flows::plan(&flow, start) {
@@ -696,7 +763,7 @@ impl Record {
                 "fetch" => self.step_fetch(&node.config).await,
                 "filter" => flows::filter(input, &node.config),
                 "calc" => flows::calc(input, &node.config),
-                "ai" => self.step_ai(&node.config, input, login).await,
+                "ai" => self.step_ai(&node.config, input, login, &mut budget).await,
                 "post" => self.step_post(&node.config, input, login, now).await,
                 other => Err(format!("unknown step {other}")),
             };
@@ -705,12 +772,18 @@ impl Record {
                     steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "count": items.len(), "sample": flows::sample(&items, 3)}));
                     outs.insert(id.clone(), items);
                 }
-                Err(e) => { failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "error": e})); }
+                Err(e) => {
+                    if e == us::REFUSAL { refused_limit = true; self.log(now, "/flow", "ai", us::REFUSED_OUTCOME, &scope); }
+                    failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "error": e}));
+                }
             }
         }
-        let mut summary = serde_json::json!({"board": board, "start": start, "ok": !failed, "by": login, "steps": steps});
+        let mut summary = serde_json::json!({"board": board, "start": start, "ok": !failed, "by": login, "steps": steps,
+            "usage": us::usage_body(&scope, 1, budget.used)});
+        if refused_limit { summary["refused_limit"] = serde_json::json!(true); summary["error"] = serde_json::json!(us::REFUSAL); }
         if let Some(sl) = slot { summary["slot"] = serde_json::json!(sl); }
         let _ = self.runner_write("flow.run", None, summary.clone(), login, now);
+        self.usage_notices(now);
         Ok(summary)
     }
 
@@ -1072,6 +1145,17 @@ impl Record {
                         json_status(&serde_json::json!({"login": l, "id": if email_account { format!("email:{l}") } else { format!("github:{l}") },
                             "label": acc.label_of(&l), "owner": acc.is_owner(&l), "spaces": acc.grants_of(&l)}), 200)?
                     }
+                    (Method::Get, "/studio/api/usage", Some(l)) => {
+                        // BQ-1 step 3: your meters (profiles and teamspaces you're a member or owner of); never anyone else's
+                        let v = self.usage_state(now).view_for(&l, profile_hdr.as_deref());
+                        json_status(&v, 200)?
+                    }
+                    (Method::Get, "/studio/api/teamspaces", Some(l)) => {
+                        // BQ-1 step 2: the teamspaces you're in (with your role) or invited to; never anyone else's.
+                        // 114b a: owners get their support access log; a hub owner gets the others by id and name only.
+                        let v = self.hub.borrow().as_ref().unwrap().teamspaces_at(now).view_for(&l);
+                        json_status(&v, 200)?
+                    }
                     (Method::Get, "/studio/api/profiles", Some(l)) => {
                         // I2: your account, profiles, connections (refs only) and findings; never someone else's
                         let v = self.hub.borrow().as_ref().unwrap().profiles().view_for(&l);
@@ -1109,7 +1193,7 @@ impl Record {
                     }
                     (Method::Get, "/studio/api/events", Some(l)) => {
                         let q = |k: &str| url.query_pairs().find(|(a, _)| a == k).and_then(|(_, v)| v.parse::<usize>().ok());
-                        let (events, next, total, _) = self.hub.borrow().as_ref().unwrap().studio_events_for(&l, q("after").unwrap_or(0), q("limit").unwrap_or(500).clamp(1, 2000));
+                        let (events, next, total, _) = self.hub.borrow().as_ref().unwrap().studio_events_for(&l, q("after").unwrap_or(0), q("limit").unwrap_or(500).clamp(1, 2000), now);
                         json_status(&serde_json::json!({"events": events, "next": next, "total": total}), 200)?
                     }
                     (Method::Post, "/studio/api/run", Some(l)) => {
@@ -1121,8 +1205,10 @@ impl Record {
                             let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
                             let board = body.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
                             let start = body.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let res = self.run_flow(&board, &start, &l, now, None).await?;
-                            self.log(now, "/studio/api/run", "run", if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) { "ok" } else { "failed" }, &l);
+                            let res = self.run_flow(&board, &start, &l, now, None, profile_hdr.as_deref()).await?;
+                            let outcome = if res.get("refused_limit").and_then(|v| v.as_bool()).unwrap_or(false) { hub_core::usage::REFUSED_OUTCOME }
+                                else if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) { "ok" } else { "failed" };
+                            self.log(now, "/studio/api/run", "run", outcome, &l);
                             json_status(&res, 200)?
                         }
                     }
@@ -1138,6 +1224,9 @@ impl Record {
                             // F-profile-kinds-spoofable: profile and access kinds only as yourself; members only as
                             // themselves and inside their spaces (hub_core::authorship)
                             let refused = hub_core::authorship::refusal(&self.hub.borrow().as_ref().unwrap().access(), &l, &ev);
+                            // BQ-1 step 2: teamspace roles (only an owner changes roles; guests touch only what is shared
+                            // with them; a write into a teamspace needs member or editor rights), logged on their own
+                            let team_refused = hub_core::authorship::teamspace_refusal(&self.hub.borrow().as_ref().unwrap().access(), &ev);
                             // B-profile-windows: the event's author.profile must agree with the window and be the author's
                             let wrong_profile = hub_core::authorship::write_profile_refusal(&self.hub.borrow().as_ref().unwrap().profiles(), &l, profile_hdr.as_deref(), &ev);
                             if !valid_doc_id(&doc_id) || !ok_ev {
@@ -1145,6 +1234,9 @@ impl Record {
                             } else if let Some(e) = wrong_profile {
                                 self.log(now, "/studio/api/events", &kind, "profile mismatch", &l);
                                 json_status(&serde_json::json!({"error": e, "refused": true, "profile_mismatch": true}), 403)?
+                            } else if let Some(e) = team_refused {
+                                self.log(now, "/studio/api/events", &kind, "refused: teamspace", &l);
+                                json_status(&serde_json::json!({"error": e, "refused": true, "teamspace_refused": true}), 403)?
                             } else if let Some(e) = refused {
                                 self.log(now, "/studio/api/events", &kind, "refused: author", &l);
                                 json_status(&serde_json::json!({"error": e, "refused": true}), 403)?
@@ -1275,7 +1367,8 @@ impl Record {
                 let bearer = req.headers().get("authorization").ok().flatten();
                 let mut login = self.oauth.borrow().as_ref().unwrap().authenticate(bearer.as_deref(), now);
                 // F-46 follow-up: the deploy's smoke test drives /mcp with HUB_WRITE_TOKEN (already full-access via /push)
-                if login.is_none() && self.authorised(req) { login = Some("service:deploy-check".into()); }
+                // F-ci-token-refused: hub_core::access::SERVICE_LOGIN keeps the token's pre-A1 d rights (run records, policy reads)
+                if login.is_none() && self.authorised(req) { login = Some(token_login()); }
                 let Some(login) = login else {
                     self.log(now, "/mcp", "-", "401 sign-in needed", "-");
                     let h = Headers::new();
@@ -1426,11 +1519,15 @@ impl Record {
                         let refused = |docs: &Vec<(String, serde_json::Value)>| hub_core::authorship::batch_refusal(&self.hub.borrow().as_ref().unwrap().access(), &login, docs);
                         // B-profile-windows: an event's author.profile must be one of its author's own active profiles
                         let wrong_profile = |docs: &Vec<(String, serde_json::Value)>| hub_core::authorship::batch_profile_refusal(&self.hub.borrow().as_ref().unwrap().profiles(), &login, docs);
+                        // BQ-1 step 2: teamspace roles, judged on each event's own author
+                        let team_refused = |docs: &Vec<(String, serde_json::Value)>| hub_core::authorship::batch_teamspace_refusal(&self.hub.borrow().as_ref().unwrap().access(), docs);
                         let v = match mcp::import_docs(&args) {
                             Err(e) => mcp::tool_result(serde_json::json!({"error": e}), true),
                             Ok(docs) => if let Some(e) = wrong_profile(&docs) {
                                 profile_mismatch = true;
                                 mcp::tool_result(serde_json::json!({"error": e, "refused": true, "profile_mismatch": true}), true)
+                            } else if let Some(e) = team_refused(&docs) {
+                                mcp::tool_result(serde_json::json!({"error": e, "refused": true, "teamspace_refused": true}), true)
                             } else if let Some(e) = refused(&docs) {
                                 mcp::tool_result(serde_json::json!({"error": e, "refused": true}), true)
                             } else {
@@ -1451,15 +1548,7 @@ impl Record {
                         let mut b = self.hub.borrow_mut();
                         mcp::handle(b.as_mut().unwrap(), &login, &key, m, now)
                     };
-                    let outcome = match &r {
-                        _ if profile_mismatch => "profile mismatch".to_string(),
-                        None => "notification".to_string(),
-                        // a client probing for a method this hub does not offer (e.g. server/discover) is not a failure
-                        Some(v) if v.pointer("/error/code") == Some(&serde_json::json!(-32601)) => "not offered".to_string(),
-                        Some(v) if v.get("error").is_some() => format!("error {}", v.pointer("/error/code").cloned().unwrap_or_default()),
-                        Some(v) if v.pointer("/result/isError") == Some(&serde_json::Value::Bool(true)) => "tool error".to_string(),
-                        Some(_) => "ok".to_string(),
-                    };
+                    let outcome = mcp_log_outcome(r.as_ref(), profile_mismatch);
                     if tool != "hub_log" { self.log(now, "/mcp", &tool, &outcome, &login); }
                     if let Some(v) = r { replies.push(v); }
                 }
@@ -1495,10 +1584,13 @@ impl DurableObject for Record {
         self.state.storage().set_alarm(3_600_000 - now.rem_euclid(3_600_000) + 60_000).await?;
         let due = flows::due(&self.all_events(), now);
         for (board, start, slot) in &due {
-            let res = self.run_flow(board, start, "schedule", now, Some(slot)).await?;
+            let res = self.run_flow(board, start, "schedule", now, Some(slot), None).await?;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-            self.log(now, "/alarm", "schedule", if ok { "ok" } else { "failed" }, "schedule");
+            let refused = res.get("refused_limit").and_then(|v| v.as_bool()).unwrap_or(false);
+            self.log(now, "/alarm", "schedule", if refused { hub_core::usage::REFUSED_OUTCOME } else if ok { "ok" } else { "failed" }, "schedule");
         }
+        // BQ-1 step 3: storage is warn-only and grows with every write, so its notices are checked hourly
+        self.usage_notices(now);
         Response::ok(format!("ran {}", due.len()))
     }
 
@@ -1560,5 +1652,75 @@ impl DurableObject for Record {
             }
             _ => Response::error("not found", 404),
         }
+    }
+}
+
+/// The login /mcp gives a caller holding HUB_WRITE_TOKEN (the CI executors); see hub_core::access::SERVICE_LOGIN.
+fn token_login() -> String { hub_core::access::SERVICE_LOGIN.to_string() }
+
+/// The hub log's outcome for one /mcp reply. F-ci-token-refused: a refused write is logged as "refused: access"
+/// (it was a bare "tool error" for five days, so nobody saw that every CI run record was being refused).
+fn mcp_log_outcome(r: Option<&serde_json::Value>, profile_mismatch: bool) -> String {
+    let t = serde_json::Value::Bool(true);
+    match r {
+        _ if profile_mismatch => "profile mismatch".to_string(),
+        Some(v) if v.pointer("/result/structuredContent/teamspace_refused") == Some(&t) => "refused: teamspace".to_string(),
+        Some(v) if v.pointer("/result/structuredContent/refused") == Some(&t) => "refused: access".to_string(),
+        None => "notification".to_string(),
+        // a client probing for a method this hub does not offer (e.g. server/discover) is not a failure
+        Some(v) if v.pointer("/error/code") == Some(&serde_json::json!(-32601)) => "not offered".to_string(),
+        Some(v) if v.get("error").is_some() => format!("error {}", v.pointer("/error/code").cloned().unwrap_or_default()),
+        Some(v) if v.pointer("/result/isError") == Some(&t) => "tool error".to_string(),
+        Some(_) => "ok".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! F-ci-token-refused (23 Nov): the Worker's own glue, run natively by ci (`cargo test` in hub/).
+    use super::*;
+    use hub_core::{access, mcp, Hub};
+    use foundation_core::event::KeyPair;
+    use serde_json::json;
+
+    fn call(hub: &mut Hub, login: &str, name: &str, args: serde_json::Value) -> serde_json::Value {
+        mcp::handle(hub, login, &KeyPair::from_seed([3; 32]), &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": args}}), 1_763_900_000_000).unwrap()
+    }
+
+    #[test]
+    fn the_token_identity_is_the_one_hub_core_trusts() {
+        assert_eq!(token_login(), access::SERVICE_LOGIN);
+        assert!(access::is_service(&token_login()));
+    }
+
+    #[test]
+    fn a_ci_run_record_through_the_workers_identity_is_written_on_an_owned_hub() {
+        // what hub-deploy / hub-staging's "Record the run in Studio" step does against production
+        let mut hub = Hub::new();
+        hub.set_owners(vec!["Morami49".into()]);
+        for (i, args) in [
+            json!({"kind": "item.create", "item": null, "body": {"id": "RUNS-hub-staging", "type": "asset", "title": "Staging deploys"}}),
+            json!({"kind": "comment", "item": "RUNS-hub-staging", "body": {"text": "run", "outcome": "success"}}),
+            json!({"kind": "comment", "item": "RUNS-hub-deploy", "body": {"text": "run", "outcome": "success"}}),
+        ].into_iter().enumerate() {
+            let r = call(&mut hub, &token_login(), "write_event", args);
+            assert_eq!(mcp_log_outcome(Some(&r), false), "ok", "write {i}: {r}");
+        }
+    }
+
+    #[test]
+    fn refusals_are_logged_as_refusals_not_tool_errors() {
+        let mut hub = Hub::new();
+        hub.set_owners(vec!["Morami49".into()]);
+        let r = call(&mut hub, &token_login(), "write_event", json!({"kind": "access.grant", "item": null, "body": {"login": "x", "prefixes": ["D-"]}}));
+        assert_eq!(mcp_log_outcome(Some(&r), false), "refused: access");
+        let r = call(&mut hub, "stranger", "write_event", json!({"kind": "comment", "item": "RUNS-hub-deploy", "body": {"text": "x"}}));
+        assert_eq!(mcp_log_outcome(Some(&r), false), "refused: access");
+        assert_eq!(mcp_log_outcome(Some(&json!({"result": {"isError": true, "structuredContent": {"error": "body must be an object"}}})), false), "tool error");
+        assert_eq!(mcp_log_outcome(Some(&json!({"result": {"structuredContent": {"teamspace_refused": true, "refused": true}}})), false), "refused: teamspace");
+        assert_eq!(mcp_log_outcome(None, false), "notification");
+        assert_eq!(mcp_log_outcome(Some(&json!({"error": {"code": -32601}})), false), "not offered");
+        assert_eq!(mcp_log_outcome(Some(&json!({"result": {}})), true), "profile mismatch");
     }
 }
