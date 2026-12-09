@@ -17,8 +17,8 @@ used. The hub is the memory, so nothing has to live in a long session.
      whose `after` items are all done and that no other session claims (`read_claims`). Order comes from `after`, not
      from the weeks. An item with no BQ yet gets one, written from the plan and its refs, by the session that reaches it.
    - Keep the plan true. When you finish early, start the next ready item and move later weeks earlier. When you run
-     late, move dependent weeks later. Either way, use `item.edit` on `meta.list` plus a one-line comment. Never more
-     than two gates (Nowed's clicks) in one week, and nothing jumps a gate.
+     late, move dependent weeks later. Either way, use `item.edit` on `meta.list` plus a one-line comment. Nothing
+     jumps a gate (Nowed's click), but there's no weekly limit on gates: send each one as soon as it's ready (358a a).
    - Read the item's body and the comments and answers on it. They say what "done" means and what was already decided.
 4. Call `begin_answer` with role `builder`. Pass every item you expect to change, including your reply id, and
    `last_reply` (the last R- reply this chat knows). Pass the returned session to every `write_event`. If the result's
@@ -99,6 +99,21 @@ docker run --rm -v "$PWD":/src -w /src mcr.microsoft.com/playwright/python:v1.55
 # scripts
 for t in scripts/test_*.py; do python3 "$t" || echo "FAIL $t"; done
 ```
+
+**Naming new tests (G-test-names).** Never take "the next number": parallel sessions both took s106. Name a new Studio
+scenario after the BQ item it tests, `s_<bq>_<what it checks>` (for `BQ-k1-map`: `async def s_k1_map_code_node(b)`),
+and add it to `SCENARIOS` as usual. `STUDIO_ONLY=s_k1_map_code_node` runs that one, `STUDIO_ONLY=s_k1_map` runs every
+`s_k1_map_…` scenario, and numbered ids still match exactly (`s58`). The runner stops before running anything if two
+scenarios share an id or a name breaks the pattern. Existing numbered scenarios keep their names. The same goes for
+any other numbered thing nothing claims (Rust tests, script tests, fixtures): name it after its BQ item.
+
+**Fresh branches.** When `main` moves, the `keep-fresh` job merges it into every open PR branch whose merge is clean
+(never a force-push). A PR it can't merge gets one comment; merge main in by hand there. Label a PR `freeze` to keep
+the job off its branch.
+
+**Since you began.** With a session, every `write_event` result carries `since_you_began`: new `G-`/`RULE-` rules,
+`D-` decisions and answers on your claimed items written after your `begin_answer`. When its `count` is above 0,
+read those items and follow them from your next step.
 
 The local host has no Rust, so it uses the Docker commands above. A cloud session can run them directly instead:
 `cargo test` in `engine/`, and `python3 studio/tests/scenarios.py studio/index.html` after

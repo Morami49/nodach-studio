@@ -30,6 +30,7 @@ pub mod briefs;
 pub mod catchup;
 pub mod access;
 pub mod digest;
+pub mod terms;
 pub mod authorship;
 pub mod teamspaces;
 pub mod roles;
@@ -257,7 +258,14 @@ impl Hub {
     /// The resume digest for `login`: active rules, open questions, latest replies (see digest.rs).
     pub fn digest_for(&self, login: &str, now: i64) -> serde_json::Value {
         let (docs, _, _, _) = self.studio_events_for(login, 0, usize::MAX, now);
-        digest::fold(docs.iter().filter_map(|d| d.get("event")))
+        let mut d = digest::fold(docs.iter().filter_map(|d| d.get("event")));
+        // BQ-term-dating rule 6: every reader learns which words changed meaning, and when
+        let changed = terms::Terms::fold(docs.iter().filter_map(|d| d.get("event"))).changed();
+        if !changed.is_empty() {
+            d["words_changed"] = serde_json::json!(changed);
+            d["words_changed_note"] = serde_json::json!("Old records keep their words. Before 'until', 'word' meant 'meant_before' (now at 'old_meaning_now_at'); read_item and read_events add the same note to each old record that uses it.");
+        }
+        d
     }
 
     /// Session claims and Studio branches (multi-chat guard), folded from every Studio-shaped event in order.

@@ -16,6 +16,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from playwright.async_api import async_playwright
@@ -143,7 +144,11 @@ def nav_init(classic=True, env=None):
     # W0: the map is always the Galaxy (R-261125-201 took Whole graph out of the interface); scenarios written for the
     # whole graph still reach it through a test-only switch until the W steps move them (s92+ clear it)
     act += ';localStorage.setItem("studio.test.wholeGraph","1")'
-    js = 'try{if(!sessionStorage.getItem("navInit")){sessionStorage.setItem("navInit","1");' + act + '}}catch(e){}'
+    # F-s58-classic-lost: the "first load" mark used to live in sessionStorage alone, and about 1 run in 10 (after s57)
+    # Chromium came back from a reload with it gone while localStorage was kept, so this ran again and removed the
+    # Classic tabs choice s58 had just saved. window.name survives a reload in the same tab, so it carries the mark too.
+    js = ('try{if(!/(^|;)navInit(;|$)/.test(window.name) && !sessionStorage.getItem("navInit")){'
+          'window.name = (window.name ? window.name + ";" : "") + "navInit"; sessionStorage.setItem("navInit","1");' + act + '}}catch(e){}')
     return js + (f'window.__nodachEnv={json.dumps(env)};' if env else '')
 
 
@@ -1219,8 +1224,10 @@ async def s47_live_browser_speech_opt_in(b):
     await p.click("#liveBtn"); await p.wait_for_timeout(150)
     await p.click("#liveStart")
     await until(lambda: any(e["kind"] == "item.create" for e in st.events))
-    await p.wait_for_function("!!NodachLive.session()", timeout=8000)   # CI: the session id is set just after the write lands
-    sid = await p.evaluate("NodachLive.session()")
+    sid = next(e["body"]["id"] for e in st.events if e["kind"] == "item.create")
+    # The store sees the event before the page's write() resolves and before its snapshot folds it in; on a slow CI
+    # runner a line spoken in that gap was refused as "Start a session first" (run 44745314132). Wait for the page.
+    await p.wait_for_function("id => NodachLive.session() === id && F.items.get(id)?.status === 'live'", arg=sid, timeout=15000)
     unticked = not await p.is_checked("#liveSpeechOk"); mic_off = await p.locator("#liveMic").is_disabled()
     starts0 = await p.evaluate("window.__speech.starts")
     note = await p.inner_text("#liveSpeechNote")
@@ -2269,6 +2276,8 @@ async def open_teams_canvas(b, H, login, owner):
     p = await open_teams_hub(b, H, login, owner)
 
     async def vendor(route):
+        # STUDIO_SLOW_CANVAS=3 serves the canvas module 3 s late, as a slow runner does (F-s92-back-flaky)
+        if os.environ.get("STUDIO_SLOW_CANVAS"): await asyncio.sleep(float(os.environ["STUDIO_SLOW_CANVAS"]))
         f = VENDOR / route.request.url.split("?")[0].rsplit("/", 1)[-1]
         if f.exists():
             return await route.fulfill(body=f.read_bytes(), content_type="text/javascript" if f.suffix == ".js" else "text/css")
@@ -2403,6 +2412,16 @@ async def s91_insydr_member_sees_only_insydr(b):
 SCENARIOS += [s90_galaxy_travel_as_owner, s91_insydr_member_sees_only_insydr]
 
 # ---------------------------------------------------------------- PLAN-world-ui W0: the map is a place you're in
+async def settle(p, cond, at_least, timeout=15000):
+    """Wait until cond holds in the page (up to timeout ms, then carry on so the check reports what it saw), but never
+    less than at_least ms, so a step that passed before still gives the page the same time to settle."""
+    t0 = time.monotonic()
+    try: await p.wait_for_function(cond, timeout=timeout)
+    except Exception: pass
+    left = at_least - (time.monotonic() - t0) * 1000
+    if left > 0: await p.wait_for_timeout(left)
+
+
 async def s92_galaxy_is_home_and_places_have_links(b):
     """W0: with no choice saved, the map opens on the Galaxy. Each place Nowed flies to gets an address (#/system,
     #/system/planet, #/system/planet/node); Back goes to where he was, reload keeps him there, and a pasted link to a
@@ -2417,7 +2436,8 @@ async def s92_galaxy_is_home_and_places_have_links(b):
     first = await o.evaluate("({hash: location.hash, bar: !!document.querySelector('#worldBar')})")
     here = await o.locator(f'.react-flow__node[data-id="sys:{ts}"]').all_text_contents()
     await shot(o, "s92-1-opens-on-galaxy")
-    await o.locator(f'.react-flow__node[data-id="sys:{ts}"]').focus(); await o.keyboard.press("Enter"); await o.wait_for_timeout(700)
+    await o.locator(f'.react-flow__node[data-id="sys:{ts}"]').focus(); await o.keyboard.press("Enter")
+    await settle(o, f"location.hash === {json.dumps('#/' + ts)}", 700)
     by_keys = await o.evaluate("location.hash")
     await shot(o, "s92-2-keyboard-flies-to-system")
     await click_node(o, f"pl:{ts}:t:idea"); await o.wait_for_timeout(600)
@@ -2436,9 +2456,12 @@ async def s92_galaxy_is_home_and_places_have_links(b):
     await back_to(f"#/{ts}")
     back2 = await o.evaluate("location.hash")
     await shot(o, "s92-4-back-twice-to-system")
-    await o.reload(); await o.wait_for_timeout(2600)
+    # F-s92-back-flaky: a reload and a pasted link are full page loads; on a slow runner the canvas module and the data
+    # land later than the fixed 2.6-2.8 s this used to wait, so wait for the place itself (the page now waits for both)
+    await o.reload(); await settle(o, f"!!S.world && S.world.sys === {json.dumps(ts)}", 2600)
     kept = await o.evaluate("({hash: location.hash, sys: S.world && S.world.sys})")
-    await o.goto(f"http://hub.test/studio#/{ts}/idea/{ids['Plan']}"); await o.wait_for_timeout(2800)
+    await o.goto(f"http://hub.test/studio#/{ts}/idea/{ids['Plan']}")
+    await settle(o, f"S.sel === {json.dumps(ids['Plan'])} && (document.querySelector('#worldCrumbs') || {{}}).innerText?.includes('Ideas')", 2800)
     pasted = await o.evaluate("({sel: S.sel, crumbs: (document.querySelector('#worldCrumbs') || {}).innerText || ''})")
     await shot(o, "s92-5-pasted-link-opens-node")
     await o.locator('#worldCrumbs [data-wgo=""]').click(); await o.wait_for_timeout(600)
@@ -2901,18 +2924,322 @@ async def s104_definitions_planet(b):
 SCENARIOS += [s104_definitions_planet]
 
 
+async def s105_switch_a_layout(b):
+    """BQ-switches slice 1: Nowed makes a switch on Home → Switches; it forks a record branch and turns on. He drags a
+    node on the Definitions planet: the move is written to the switch's branch, he sees it, Nassar still sees main.
+    Off shows main again; merge makes it everyone's. A switch whose end date has passed shows as ended and its
+    layout isn't applied."""
+    H = team_hub(); H["authors"] = True
+    n = [0]
+    def add(kind, item, body, branch="main"):
+        n[0] += 1
+        H["docs"].append({"doc_id": f"sw{n[0]}", "event": {"ts": f"2026-11-29T10:{n[0]:02d}:00.000Z", "kind": kind, "item": item, "body": body, "branch": branch,
+                          "author": {"id": "github:Morami49", "label": "Morami49", "role": "owner"}}})
+    for slug in ("alpha", "beta"):
+        add("item.create", None, {"id": "DEF-" + slug, "type": "term", "title": slug.title(), "body": "A test term.", "status": "agreed", "refs": []})
+    # an old switch whose end date has passed, with a layout on its branch
+    add("branch.create", None, {"name": "sw-old", "fork_ts": "2026-11-29T10:02:30.000Z", "from": "main"})
+    add("item.create", None, {"id": "SW-old", "type": "setting", "title": "Old try", "status": "on", "refs": [],
+                              "meta": {"rswitch": {"branch": "sw-old", "owner": "github:Morami49", "audience": "owner", "touches": "layouts", "ends": "2026-01-01"}}})
+    add("canvas.layout", None, {"board": "planet:home:definitions", "moves": {"DEF-beta": [900, 900]}}, branch="sw-old")
+    pos = lambda p, i: p.evaluate(f"(document.querySelector('.react-flow__node[data-id=\"{i}\"]') || {{style:{{}}}}).style.transform || ''")
+    async def defs(p):
+        await click_node(p, "pl:home:definitions"); await p.wait_for_timeout(700)
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, "home")
+    await click_node(o, "pl:home:switches"); await o.wait_for_timeout(600)
+    old_label = await o.evaluate("(document.querySelector('[data-id=\"sw:SW-old\"]') || {}).innerText || ''")
+    await open_ctl(o, "ctl:switch")
+    await o.fill("#wcSwTitle", "Definitions in a new order")
+    await act(o, "ctl:switch", "swnew", 900)
+    made = [(x["event"]["kind"], x["event"].get("branch"), (x["event"]["body"].get("meta") or {}).get("rswitch", {}).get("branch") or x["event"]["body"].get("name")) for x in H["posts"]]
+    sid = next((x["event"]["body"]["id"] for x in H["posts"] if x["event"]["kind"] == "item.create"), "")
+    br = next((x["event"]["body"]["name"] for x in H["posts"] if x["event"]["kind"] == "branch.create"), "")
+    banner = await o.locator("#swBanner").count()
+    await o.click('#worldCrumbs [data-wgo="home"]:not([data-wpl])'); await o.wait_for_timeout(600)
+    await defs(o)
+    a0, b0 = await pos(o, "DEF-alpha"), await pos(o, "DEF-beta")
+    box = await o.locator('.react-flow__node[data-id="DEF-alpha"]').bounding_box()
+    await o.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2); await o.mouse.down()
+    await o.mouse.move(box["x"] + box["width"] / 2 + 260, box["y"] + box["height"] / 2 + 40, steps=12); await o.mouse.up()
+    await o.wait_for_timeout(900)
+    lay = [x["event"] for x in H["posts"] if x["event"]["kind"] == "canvas.layout"]
+    a1 = await pos(o, "DEF-alpha")
+    await shot(o, "s105-1-switch-on-moved")
+    # Nassar sees main
+    nn = await open_teams_canvas(b, H, "nassar", False)
+    await fly_to_system(nn, "home"); await defs(nn)
+    a_other = await pos(nn, "DEF-alpha")
+    # off: Nowed sees main again
+    await o.click("#swBannerOff"); await o.wait_for_timeout(900)
+    a_off = await pos(o, "DEF-alpha")
+    # on, then merge: everyone sees it
+    await o.click('#worldCrumbs [data-wgo="home"]:not([data-wpl])'); await o.wait_for_timeout(500)
+    await click_node(o, "pl:home:switches"); await o.wait_for_timeout(500)
+    await open_ctl(o, "sw:" + sid); await act(o, "sw:" + sid, "swon", 900)
+    await open_ctl(o, "sw:" + sid); await act(o, "sw:" + sid, "swmerge", 900)
+    kinds = [x["event"]["kind"] + ":" + str(x["event"]["body"].get("status") or x["event"]["body"].get("name") or "") for x in H["posts"]]
+    m2 = await open_teams_canvas(b, H, "nassar", False)
+    await fly_to_system(m2, "home"); await defs(m2)
+    a_merged = await pos(m2, "DEF-alpha")
+    await shot(o, "s105-2-merged")
+    ok = (("branch.create", "main", br) in made and sid.startswith("SW-") and br.startswith("sw-") and banner == 1
+          and len(lay) == 1 and lay[0].get("branch") == br and lay[0]["body"].get("board") == "planet:home:definitions"
+          and a1 != a0 and a_other == a0 and a_off == a0 and "status:off" in kinds and "status:on" in kinds
+          and f"branch.merge:{br}" in kinds and "status:merged" in kinds and a_merged == a1
+          and "ENDED (date passed)" in old_label and b0 and "900" not in b0 and not o.errors and not nn.errors)
+    return ok, (f"made={made}, banner={banner}, layout={[(e.get('branch'), e['body'].get('board')) for e in lay]}, before={a0}, moved={a1}, "
+                f"nassar={a_other}, off={a_off}, merged for nassar={a_merged}, kinds={kinds}, old={old_label!r}, beta={b0}, errors={(o.errors + nn.errors)[:2]}")
+
+
+SCENARIOS += [s105_switch_a_layout]
+
+
+# ---------------------------------------------------------------- BQ-k1-host: the tiny host runs code nodes from the record
+def k1_code(source, owner="github:Morami49"):
+    import hashlib
+    return {"lang": "js", "api": 1, "source": source, "sha256": hashlib.sha256(source.encode()).hexdigest(), "owner": owner}
+
+
+def k1_add(H, kind, item, body, branch="main", via=None, who="Morami49"):
+    n = len(H["docs"]) + 1
+    e = {"ts": f"2026-12-08T{10 + n // 60:02d}:{n % 60:02d}:00.000Z", "kind": kind, "item": item, "body": body, "branch": branch,
+         "author": {"id": f"github:{who}", "label": who, "role": "owner"}}
+    if via:
+        e["via"] = via
+    H["docs"].append({"doc_id": f"k1d{n}", "event": e})
+
+
+K1_HELLO = r"""let view = "";
+nodach.on("prop", async () => {
+  const r = await nodach.propose({kind: "comment", item: "DEF-alpha", body: {text: "Hello from CODE-hello"}});
+  nodach.draw(view + '<p id="said">' + (r && r.ok ? "written" : "not written") + '</p>');
+});
+nodach.ready(async ctx => {
+  const terms = await nodach.read({type: "term"});
+  let net = "blocked"; try { await fetch("http://hub.test/health"); net = "reached"; } catch (e) {}
+  const page = typeof document === "undefined" && typeof parent === "undefined" ? "sealed" : "open";
+  const store = typeof localStorage === "undefined" ? "sealed" : "open";
+  const rtc = typeof RTCPeerConnection === "undefined" ? "none" : "there";
+  view = '<b id="hello">Hello from the record</b><p id="facts">' + terms.length + ' terms · network ' + net + ' · page ' + page + ' · storage ' + store + ' · webrtc ' + rtc + '</p>'
+    + '<button id="prop" data-act="prop">Suggest a comment</button>'
+    + '<a id="leak" href="http://hub.test/leak?x=1">a link out</a><img id="pic" src="http://hub.test/pic.png" alt="outside image">'
+    + '<span id="tricky" onclick="parent.postMessage(1, \'*\')">no handlers</span><script>parent.postMessage({k1:1, t:"ack"}, "*")</script>';
+  nodach.draw(view);
+});"""
+
+
+async def k1_text(p, sel):
+    try:
+        return await p.frame_locator("#k1Dock iframe").first.locator(sel).inner_text(timeout=4000)
+    except Exception:
+        return ""
+
+
+async def s108_k1_code_node_under_switch(b):
+    """BQ-k1-host: an agent writes CODE-hello through the connector onto Nowed's switch that touches code, and even
+    'approves' it there. Nothing runs: the connector's approval doesn't count. Nowed reads the source in the dock and
+    approves; it runs sealed (no network, no page, no storage, no WebRTC; what it draws loses links, outside images,
+    handlers and scripts) and draws its panel; it proposes a comment, which is written only when he confirms. Nassar
+    sees nothing of it until the switch is merged; then it runs for him too."""
+    H = team_hub(); H["authors"] = True
+    for slug in ("alpha", "beta"):
+        k1_add(H, "item.create", None, {"id": "DEF-" + slug, "type": "term", "title": slug.title(), "body": "A test term.", "status": "agreed", "refs": []})
+    k1_add(H, "branch.create", None, {"name": "sw-k1", "fork_ts": "2026-12-08T10:03:00.000Z", "from": "main", "switch": "SW-k1"})
+    k1_add(H, "item.create", None, {"id": "SW-k1", "type": "setting", "title": "Try CODE-hello", "status": "on", "refs": ["D-switches"],
+                                    "meta": {"rswitch": {"branch": "sw-k1", "owner": "github:Morami49", "audience": "owner", "touches": "code", "ends": "2099-01-01"}}})
+    code = k1_code(K1_HELLO)
+    k1_add(H, "item.create", None, {"id": "CODE-hello", "type": "code", "title": "Hello panel", "status": "open", "refs": ["BQ-k1-host"],
+                                    "meta": {"code": code}}, branch="sw-k1", via="claude-connector")
+    k1_add(H, "status", "CODE-hello", {"status": "approved", "sha256": code["sha256"]}, branch="sw-k1", via="claude-connector")
+    o = await open_teams_hub(b, H, "Morami49", True)
+    asked = []
+    o.ctx.on("request", lambda r: asked.append(r.url) if "/leak" in r.url or "/pic.png" in r.url or r.url.endswith("/health") else None)
+    await o.wait_for_timeout(600)
+    waiting = await o.evaluate("(document.querySelector('#k1Dock') || {}).innerText || ''")
+    ran_before = await o.evaluate("NodachK1.state().running.length")
+    await shot(o, "s108-1-waiting-for-approval")
+    n0 = await open_teams_hub(b, H, "nassar", False)
+    nassar_before = await n0.evaluate("[!!document.querySelector('#k1Dock:not([hidden])'), NodachK1.state().running.length]")
+    await o.click('#k1Dock [data-k1="approve"]'); await o.wait_for_timeout(1500)
+    appr = [x["event"] for x in H["posts"] if x["event"]["kind"] == "status" and x["event"].get("item") == "CODE-hello"]
+    hello = await k1_text(o, "#hello"); facts = await k1_text(o, "#facts")
+    state = await o.evaluate("NodachK1.state()")
+    box = o.frame_locator("#k1Dock iframe").first
+    stripped = await box.locator("#root").evaluate("r => [r.querySelectorAll('a,script,img[src]').length, r.querySelector('#tricky')?.getAttribute('onclick')]")
+    await box.locator("#tricky").click(); await o.wait_for_timeout(200)
+    await shot(o, "s108-2-running-sealed")
+    await o.frame_locator("#k1Dock iframe").first.locator("#prop").click(); await o.wait_for_timeout(500)
+    ask = await o.evaluate("(document.querySelector('#k1Dock [data-k1ask]') || {}).innerText || ''")
+    no_write_yet = not any(x["event"]["kind"] == "comment" for x in H["posts"])
+    await shot(o, "s108-3-proposal-asks-first")
+    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(900)
+    com = [x["event"] for x in H["posts"] if x["event"]["kind"] == "comment"]
+    said = await k1_text(o, "#said")
+    # merge (the switch's merge button is s105's; here the record gets the same two events)
+    k1_add(H, "branch.merge", None, {"name": "sw-k1", "into": "main", "switch": "SW-k1"})
+    k1_add(H, "status", "SW-k1", {"status": "merged"})
+    n1 = await open_teams_hub(b, H, "nassar", False)
+    await n1.wait_for_timeout(1200)
+    nassar_after = await k1_text(n1, "#hello")
+    await shot(n1, "s108-4-merged-runs-for-nassar")
+    ok = ("waiting for your approval" in waiting and ran_before == 0 and nassar_before == [False, 0]
+          and len(appr) == 1 and appr[0].get("branch") == "sw-k1" and appr[0]["body"].get("sha256") == code["sha256"] and not appr[0].get("via")
+          and hello == "Hello from the record" and facts.split(" terms")[0].isdigit() and int(facts.split(" terms")[0]) >= 2 and "network blocked" in facts and "page sealed" in facts and "storage sealed" in facts and "webrtc none" in facts
+          and stripped == [0, None] and not asked
+          and state["running"] and state["running"][0]["sha"] == code["sha256"]
+          and "proposes a comment on DEF-alpha" in ask and no_write_yet
+          and len(com) == 1 and com[0]["item"] == "DEF-alpha" and com[0]["body"]["text"] == "Hello from CODE-hello" and com[0]["branch"] == "main" and said == "written"
+          and nassar_after == "Hello from the record" and not o.errors and not n0.errors and not n1.errors)
+    return ok, (f"waiting={'waiting for your approval' in waiting}, ran before approval={ran_before}, nassar before={nassar_before}, approval={[(e.get('branch'), e.get('via')) for e in appr]}, "
+                f"hello={hello!r}, facts={facts!r}, stripped={stripped}, outside requests={asked}, running={state['running']}, ask={ask[:80]!r}, no write before confirm={no_write_yet}, comments={[(e['item'], e['body'].get('text')) for e in com]}, "
+                f"said={said!r}, nassar after merge={nassar_after!r}, errors={(o.errors + n0.errors + n1.errors)[:2]}")
+
+
+async def s109_k1_broken_version_falls_back(b):
+    """BQ-k1-host: CODE-count v1 runs for Nowed on main. He approves v2, which throws soon after it starts: his device
+    goes back to v1 by itself and a finding lands on the record. v3 never answers the host's hello: back to v1
+    again, a second finding. After a reload the device still runs v1 and doesn't retry the bad versions. 'Pause on this
+    device' stops every module here."""
+    H = team_hub(); H["authors"] = True
+    vs = [k1_code(src) for src in (
+        "nodach.ready(() => nodach.draw('<b id=\"v\">v1 works</b>'));",
+        "nodach.ready(() => { nodach.draw('<b id=\"v\">v2</b>'); setTimeout(() => { throw new Error('v2 broke'); }, 200); });",
+        "nodach.draw('v3 never calls nodach.ready');",
+    )]
+    k1_add(H, "item.create", None, {"id": "CODE-count", "type": "code", "title": "Counter", "status": "open", "refs": [], "meta": {"code": vs[0]}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": vs[0]["sha256"]})
+    o = await open_teams_hub(b, H, "Morami49", True)
+    await o.ctx.add_init_script("window.__k1Timing = {hello: 1500, health: 2500};")
+    await o.reload(); await o.wait_for_timeout(3500)
+    v1 = await k1_text(o, "#v")
+    slots1 = await o.evaluate("NodachK1.state().slots['CODE-count']")
+    k1_add(H, "item.edit", "CODE-count", {"meta": {"code": vs[1]}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": vs[1]["sha256"]})
+    await o.reload(); await o.wait_for_timeout(2500)
+    after2 = await o.evaluate("NodachK1.state()")
+    v_after2 = await k1_text(o, "#v")
+    fell = await o.evaluate("(document.querySelector('#k1Dock [data-k1fell]') || {}).innerText || ''")
+    await shot(o, "s109-1-fell-back-with-finding")
+    k1_add(H, "item.edit", "CODE-count", {"meta": {"code": vs[2]}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": vs[2]["sha256"]})
+    await o.reload(); await o.wait_for_timeout(3500)
+    after3 = await o.evaluate("NodachK1.state()")
+    await o.reload(); await o.wait_for_timeout(1500)
+    after_reload = await o.evaluate("NodachK1.state()")
+    v_reload = await k1_text(o, "#v")
+    finds = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("type") == "finding"]
+    await o.click('#k1Dock [data-k1="pause"]'); await o.wait_for_timeout(500)
+    paused = await o.evaluate("[NodachK1.state().running.length, document.querySelectorAll('#k1Dock iframe').length]")
+    sha8 = [v["sha256"][:8] for v in vs]
+    ok = (v1 == "v1 works" and slots1["current"]["sha"] == vs[0]["sha256"]
+          and after2["running"] and after2["running"][0]["sha"] == vs[0]["sha256"] and vs[1]["sha256"] in after2["slots"]["CODE-count"]["bad"]
+          and v_after2 == "v1 works" and sha8[1] in fell and "v2 broke" in fell and sha8[0] in fell
+          and after3["running"] and after3["running"][0]["sha"] == vs[0]["sha256"] and vs[2]["sha256"] in after3["slots"]["CODE-count"]["bad"]
+          and after_reload["running"] and after_reload["running"][0]["sha"] == vs[0]["sha256"] and v_reload == "v1 works"
+          and sorted(f["id"] for f in finds) == sorted([f"F-k1-count-{sha8[1]}", f"F-k1-count-{sha8[2]}"])
+          and all("CODE-count" in f["refs"] for f in finds) and any("didn't answer" in f["body"] for f in finds)
+          and paused == [0, 0] and not [e for e in o.errors if "v2 broke" not in e])
+    return ok, (f"v1={v1!r}, after v2 running={after2['running']}, shown={v_after2!r}, fell={fell[:120]!r}, after v3 running={after3['running']}, "
+                f"after reload={after_reload['running']} shown={v_reload!r}, findings={[f['id'] for f in finds]}, paused={paused}, errors={o.errors[:2]}")
+
+
+SCENARIOS += [s108_k1_code_node_under_switch, s109_k1_broken_version_falls_back]
+
+
+async def s106_old_words_keep_their_meaning(b):
+    """BQ-term-dating (357a a): 'capability' became 'permission' on 8 Dec. Nowed opens a reply from 18 Nov that says
+    'capability': under its text Studio says what the word meant on that date and links the node that holds that
+    meaning now. A reply written after the change gets no note. The context pack lists the word that changed."""
+    H = team_hub(); H["authors"] = True
+    n = [0]
+    def add(kind, item, body, ts):
+        n[0] += 1
+        H["docs"].append({"doc_id": f"tm{n[0]}", "event": {"ts": ts, "kind": kind, "item": item, "body": body, "branch": "main",
+                          "author": {"id": "github:Morami49", "label": "Morami49", "role": "owner"}}})
+    add("item.create", None, {"id": "R-old", "type": "idea", "title": "Grants", "body": "A grant hands over a capability."}, "2026-11-18T10:00:00.000Z")
+    add("item.create", None, {"id": "DEF-capability", "type": "term", "title": "Capability", "body": "What a key may do.", "status": "agreed"}, "2026-11-29T22:40:00.000Z")
+    add("item.create", None, {"id": "DEF-permission", "type": "term", "title": "Permission", "body": "What a key may do.", "status": "agreed",
+                              "meta": {"formerly": [{"word": "capability", "until": "2026-12-08"}]}}, "2026-12-08T15:40:00.000Z")
+    add("item.edit", "DEF-capability", {"body": "An underlying function of Nodach."}, "2026-12-08T15:40:01.000Z")
+    add("item.create", None, {"id": "R-new", "type": "idea", "title": "Relays", "body": "A new capability: relays."}, "2026-12-09T10:00:00.000Z")
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    async def note(i):
+        await o.evaluate(f"select({json.dumps(i)})"); await o.wait_for_timeout(500)
+        return await o.evaluate("(document.querySelector('#inspTerms') || {}).innerText || ''")
+    old, new = await note("R-old"), await note("R-new")
+    await note("R-old"); await shot(o, "s108-1-old-word-note")
+    pack = await o.evaluate("renderPack(), document.querySelector('#pack').textContent")
+    ok = ("capability meant Permission: What a key may do." in old and "DEF-permission" in old and "2026-11-18" in old and new == ""
+          and '"capability" until 2026-12-08 meant: Permission' in pack and not o.errors)
+    return ok, f"old={old!r}, new={new!r}, pack has it={'until 2026-12-08' in pack}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s106_old_words_keep_their_meaning]
+
+
+def scenario_id(name: str) -> str:
+    """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item
+    (G-test-names: s_k1_map_code_node → s_k1_map_code_node), so parallel sessions never race for the next number."""
+    head = name.split("_")[0]
+    return name if head == "s" else head
+
+
+def selected(name: str, only: str | None) -> bool:
+    """STUDIO_ONLY is a comma list. A numbered id matches exactly (s1 is not s10); for a named scenario a token matches
+    its whole name or a prefix ending at an underscore, so STUDIO_ONLY=s_k1 runs every s_k1_… scenario."""
+    if not only:
+        return True
+    sid = scenario_id(name)
+    for tok in (t.strip() for t in only.split(",")):
+        if tok and (tok == sid or (sid == name and name.startswith(tok + "_"))):
+            return True
+    return False
+
+
+def check_names(scenarios) -> list[str]:
+    """Problems with the scenario list: a name that is neither sNN_… nor s_<bq>_…, or two scenarios with one id."""
+    seen, bad = {}, []
+    for sc in scenarios:
+        n = sc.__name__
+        head = n.split("_")[0]
+        if not (head == "s" and len(n) > 2) and not (head[:1] == "s" and head[1:].isdigit()):
+            bad.append(f"{n}: name it s_<bq item>_<what it checks> (G-test-names)")
+        sid = scenario_id(n)
+        if sid in seen:
+            bad.append(f"{n}: id {sid} is taken by {seen[sid]}; name new scenarios after their BQ item (G-test-names)")
+        seen.setdefault(sid, n)
+    return bad
+
+
 async def main():
     results = []
+    bad = check_names(SCENARIOS)
+    if bad:
+        print("Scenario names clash:\n  " + "\n  ".join(bad))
+        sys.exit(1)
     async with async_playwright() as pw:
         # STUDIO_CHROME: use an installed Chrome instead of Playwright's (e.g. where its download is blocked)
         b = await pw.chromium.launch(executable_path=os.environ["STUDIO_CHROME"]) if os.environ.get("STUDIO_CHROME") else await pw.chromium.launch()
         only = os.environ.get("STUDIO_ONLY")
-        for sc in [x for x in SCENARIOS if not only or x.__name__.split("_")[0] in only.split(",")]:
+        # STUDIO_THROTTLE=6 slows every page's CPU sixfold, like a busy CI runner: the way to make timing flakes show
+        # up locally (#54, F-s92-back-flaky, F-s58-classic-lost) before trusting a fix
+        if os.environ.get("STUDIO_THROTTLE"):
+            rate, new_context = float(os.environ["STUDIO_THROTTLE"]), b.new_context
+            async def throttled_context(*a, **k):
+                ctx = await new_context(*a, **k)
+                async def slow(page):
+                    try: await (await ctx.new_cdp_session(page)).send("Emulation.setCPUThrottlingRate", {"rate": rate})
+                    except Exception: pass
+                ctx.on("page", lambda page: asyncio.ensure_future(slow(page)))
+                return ctx
+            b.new_context = throttled_context
+        for sc in [x for x in SCENARIOS if selected(x.__name__, only)]:
             try:
                 ok, note = await sc(b)
             except Exception as e:
                 ok, note = False, f"crashed: {type(e).__name__}: {str(e)[:140]}"
-            results.append({"id": sc.__name__.split("_")[0], "who": sc.__doc__.strip().split(".")[0], "pass": bool(ok), "note": note})
+            results.append({"id": scenario_id(sc.__name__), "who": sc.__doc__.strip().split(".")[0], "pass": bool(ok), "note": note})
             print(("PASS " if ok else "FAIL ") + sc.__name__ + " — " + note)
         await b.close()
     (OUT / "results.json").write_text(json.dumps(results, indent=1, ensure_ascii=False))

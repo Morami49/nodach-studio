@@ -138,12 +138,12 @@ fn tools() -> Value {
                  "doc_id": {"type": "string"}, "event": {"type": "object"}}}}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true}},
         {"name": "write_event", "title": "Write a Studio event",
-         "description": "Add an event to the shared Clanstack record, e.g. an answer to a question, a comment, a status change or a new item. It appears in Studio Web on its next sync. Never use for private material. Profile kinds (account.link {identity}, profile.create {id,kind,label}, profile.revoke {profile}, profile.assign {profile,items}, connection.create {id,profile,tool,scope,secret_ref}, connection.revoke {connection}) are checked first and refused with the reason if they break a rule.",
+         "description": "Add an event to the shared Clanstack record, e.g. an answer to a question, a comment, a status change or a new item. It appears in Studio Web on its next sync. Never use for private material. Profile kinds (account.link {identity}, profile.create {id,kind,label}, profile.revoke {profile}, profile.assign {profile,items}, connection.create {id,profile,tool,scope,secret_ref}, connection.revoke {connection}) are checked first and refused with the reason if they break a rule. With a session, the result's since_you_began lists new G-/RULE- rules, D- decisions and answers on your claimed items written since your begin_answer: read and follow them before your next step.",
          "inputSchema": {"type": "object", "required": ["kind", "body"], "properties": {
              "kind": {"type": "string", "enum": WRITE_KINDS},
              "item": {"type": ["string", "null"], "description": "target item id, e.g. Q-duress; null for item.create"},
              "idempotency_key": {"type": "string", "maxLength": 200, "description": "optional; repeating a write with the same key returns the first write instead of adding another (use one per intended change, e.g. R-261109-1/3)"},
-             "session": {"type": "string", "description": "the session id from begin_answer; its role and branch apply. Without one, the write still respects other sessions' claims."},
+             "session": {"type": "string", "description": "the session id from begin_answer; its role and branch apply, and the result carries since_you_began. Without one, the write still respects other sessions' claims."},
              "body": {"type": "object", "description": "event body, e.g. {text} for a comment, {code,text} for an answer, {status} for a status, {id,type,title,body,status,refs} for item.create"}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false}}
     ])
@@ -162,6 +162,10 @@ pub fn import_docs(args: &Value) -> Result<Vec<(String, Value)>, String> {
         if !ok_id { return Err(format!("docs[{i}].doc_id is not a Studio doc id")); }
         if ev.get("ts").and_then(Value::as_str).is_none() || ev.get("kind").and_then(Value::as_str).is_none() {
             return Err(format!("docs[{i}].event needs ts and kind"));
+        }
+        let (kind, item) = (ev.get("kind").and_then(Value::as_str).unwrap_or(""), ev.get("item").and_then(Value::as_str));
+        if let Some(e) = crate::authorship::connector_code_refusal(kind, item, ev.get("body").unwrap_or(&Value::Null)) {
+            return Err(format!("docs[{i}]: {e}"));
         }
         out.push((id.to_string(), ev.clone()));
     }
@@ -203,7 +207,14 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             if id.is_empty() { return text_result(json!({"error": "id is required"}), true); }
             let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
             match crate::catchup::item_view(docs.iter().filter_map(|d| d.get("event")), id) {
-                Some(v) => text_result(v, false),
+                Some(mut v) => {
+                    // BQ-term-dating rule 7: what this record's changed words meant on its date
+                    let t = crate::terms::Terms::fold(docs.iter().filter_map(|d| d.get("event")));
+                    let text = [v.get("title"), v.get("body")].iter().filter_map(|x| x.and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
+                    let notes = t.notes(&text, v.get("created").and_then(Value::as_str).unwrap_or(""));
+                    if !notes.is_empty() { v["words_on_its_date"] = json!(notes); }
+                    text_result(v, false)
+                }
                 None => text_result(json!({"error": format!("{id} isn't on the record, or you can't read it")}), true),
             }
         }
@@ -232,7 +243,17 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             let after = args.get("after").and_then(Value::as_u64).unwrap_or(0) as usize;
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, 200) as usize;
             // A1 d: a member gets only the spaces they were given and their own writes
-            let (events, next, total, skipped) = hub.studio_events_for(login, after, limit, now);
+            let (mut events, next, total, skipped) = hub.studio_events_for(login, after, limit, now);
+            // BQ-term-dating rule 7: an old event that uses a word whose meaning has since changed says what it meant then
+            let (all, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+            let t = crate::terms::Terms::fold(all.iter().filter_map(|d| d.get("event")));
+            if !t.changes.is_empty() {
+                for d in events.iter_mut() {
+                    let Some(e) = d.get("event") else { continue };
+                    let notes = t.notes(&crate::terms::event_text(e), e.get("ts").and_then(Value::as_str).unwrap_or(""));
+                    if !notes.is_empty() { d["words_on_its_date"] = json!(notes); }
+                }
+            }
             // F-55: say what was skipped, so nobody guesses (a key's first fact is its identity, not a Studio event)
             text_result(json!({"events": events, "next": next, "total": total, "skipped_non_studio": skipped,
                 "note": "Events that are not Studio events (e.g. a key's identity fact) are skipped and counted in skipped_non_studio. Private items are never in this shared record: they are kept apart, encrypted, and only read_private serves them to their owner."}), false)
@@ -244,6 +265,9 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             }
             let body = match args.get("body") { Some(b) if b.is_object() => b.clone(), _ => return text_result(json!({"error": "body must be an object"}), true) };
             let item = args.get("item").cloned().unwrap_or(Value::Null);
+            if let Some(e) = crate::authorship::connector_code_refusal(kind, item.as_str(), &body) {
+                return text_result(json!({"error": e, "refused": true}), true);
+            }
             // A1 d: members write only inside the spaces they were given; only owners grant access
             let subject = if kind == "item.create" { body.get("id").and_then(Value::as_str).map(str::to_string) } else { item.as_str().map(str::to_string) };
             if let Err(e) = hub.access().check_write(login, kind, subject.as_deref()) {
@@ -315,6 +339,11 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                     let mut r = json!({"written": studio_doc_id(&made.last().map(|e| e.id.clone()).unwrap_or_default())});
                     if let Some(w) = warning { r["warning"] = json!(w); }
                     if let Some((b, since)) = &my_brief { r["brief"] = hub.briefs().notice(b, since); }
+                    // BQ-session-sync C: rules, decisions and answers on claimed items written since this session began
+                    if let Some(c) = session.and_then(|sid| hub.guard().claims.get(sid).cloned()) {
+                        let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+                        r["since_you_began"] = crate::catchup::since_you_began(docs.iter().filter_map(|d| d.get("event")), &c.session, &c.since, &c.items);
+                    }
                     text_result(r, false)
                 }
                 Err(e) => text_result(json!({"error": format!("{e:?}")}), true),
