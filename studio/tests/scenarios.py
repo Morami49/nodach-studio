@@ -3344,16 +3344,12 @@ async def s106_old_words_keep_their_meaning(b):
 SCENARIOS += [s106_old_words_keep_their_meaning]
 
 
-def sid(name):
-    return name if name.startswith("s_") else name.split("_")[0]
-
-
 async def main():
     results = []
     async with async_playwright() as pw:
         # STUDIO_CHROME: use an installed Chrome instead of Playwright's (e.g. where its download is blocked)
         b = await pw.chromium.launch(executable_path=os.environ["STUDIO_CHROME"]) if os.environ.get("STUDIO_CHROME") else await pw.chromium.launch()
-        only = [o for o in os.environ.get("STUDIO_ONLY", "").split(",") if o]
+        only = os.environ.get("STUDIO_ONLY")
         # STUDIO_THROTTLE=6 slows every page's CPU sixfold, like a busy CI runner: the way to make timing flakes show
         # up locally (#54, F-s92-back-flaky, F-s58-classic-lost) before trusting a fix
         if os.environ.get("STUDIO_THROTTLE"):
@@ -3366,13 +3362,12 @@ async def main():
                 ctx.on("page", lambda page: asyncio.ensure_future(slow(page)))
                 return ctx
             b.new_context = throttled_context
-        # G-test-names: a scenario named after its BQ (s_<bq>_<what>) is its own id; STUDIO_ONLY=s_k1_map runs all of that BQ's
-        for sc in [x for x in SCENARIOS if not only or any(o == sid(x.__name__) or (o.startswith("s_") and x.__name__.startswith(o)) for o in only)]:
+        for sc in [x for x in SCENARIOS if not only or x.__name__.split("_")[0] in only.split(",")]:
             try:
                 ok, note = await sc(b)
             except Exception as e:
                 ok, note = False, f"crashed: {type(e).__name__}: {str(e)[:140]}"
-            results.append({"id": sid(sc.__name__), "who": sc.__doc__.strip().split(".")[0], "pass": bool(ok), "note": note})
+            results.append({"id": sc.__name__.split("_")[0], "who": sc.__doc__.strip().split(".")[0], "pass": bool(ok), "note": note})
             print(("PASS " if ok else "FAIL ") + sc.__name__ + " — " + note)
         await b.close()
     (OUT / "results.json").write_text(json.dumps(results, indent=1, ensure_ascii=False))
