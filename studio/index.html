@@ -3523,7 +3523,7 @@ function swBody(it){
 }
 function swNewBody(){
   const can = S.owner && writable(), ends = ctlTyped("wcSwEnds", new Date(Date.now() + SW_DAYS * 864e5).toISOString().slice(0, 10));
-  return `<p class="mute">A switch tries a new layout on production. While it's on, only you see it. Merging it makes it everyone's; ending it throws it away.</p>
+  return `<p class="mute">A switch tries a new layout, or new code nodes, on production. While it's on, only you see it. Merging it makes it everyone's; ending it throws it away.</p>
     ${ctlIn("wcSwTitle", "What it changes, e.g. Definitions grouped by section", {max:120, dis:!can, label:"What the switch changes"})}
     <div class="row"><label>Touches ${ctlSel("wcSwTouches", [["layouts", "Layouts"], ["code", "Code nodes"]], "layouts", "What the switch touches")}</label></div>
     <div class="row"><label>Ends <input id="wcSwEnds" type="date" aria-label="End date" value="${esc(ends)}"${can ? "" : " disabled"}></label>
@@ -3759,7 +3759,7 @@ function renderWorld(relayout){
       pl.switches.forEach((it, i) => { const st = swState(it);
         ctl("sw:" + it.id, Math.floor(i / ROWS) * 330, (i % ROWS) * 84, "setting", `SWITCH · ${SW_WORD[st]} · ends ${it.meta.rswitch.ends}`,
           it.title, {filled:st === "on", dim:!["on", "off"].includes(st), body:() => swBody(it)}); });
-      if (S.owner) ctl("ctl:switch", -420, 0, "idea", "+ NEW SWITCH", "Try a new layout that only you see", {action:true, body:swNewBody});
+      if (S.owner) ctl("ctl:switch", -420, 0, "idea", "+ NEW SWITCH", "Try a new layout or code node that only you see", {action:true, body:swNewBody});
     }
     else if (pl.roles){   // BQ-access-model step 2: each role is a node; open, it shows its switches and who holds it
       const T = TEAMS || foldTeams(S.events), mine = T.switches(myLogin(), s.id);
