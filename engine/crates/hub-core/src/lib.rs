@@ -22,11 +22,20 @@ pub mod mcp;
 pub mod oauth;
 pub mod session;
 pub mod flows;
+pub mod drill;
 pub mod private;
 pub mod profiles;
 pub mod guard;
+pub mod briefs;
+pub mod catchup;
 pub mod access;
 pub mod digest;
+pub mod terms;
+pub mod authorship;
+pub mod teamspaces;
+pub mod roles;
+pub mod usage;
+pub mod approvals;
 
 pub const IMPORT_KIND: &str = "studio.event";
 /// A Studio-shaped write made on a node other than Studio Web (PC, phone, an AI via the hub).
@@ -205,31 +214,78 @@ impl Hub {
     pub fn set_owners(&mut self, owners: Vec<String>) { self.owners = owners; }
 
     /// Who may see and change what, folded from the record's access grants (A1 d).
-    pub fn access(&self) -> access::State {
+    pub fn access(&self) -> access::State { self.access_at(None) }
+
+    /// The same rules with reads judged at `now` (ms): 114b a support access is open only inside its 24 hours.
+    pub fn access_at(&self, now: Option<i64>) -> access::State {
         let (docs, _, _, _) = self.studio_events(0, usize::MAX);
         let evs: Vec<Value> = docs.iter().filter_map(|d| d.get("event").cloned()).collect();
-        access::State::fold(&self.owners, &evs)
+        // BQ-1 step 2: teamspace roles and node shares, folded over the same events with the accounts from `profiles`
+        let pairs: Vec<(&str, &Value)> = docs.iter().filter_map(|d| Some((d.get("doc_id")?.as_str()?, d.get("event")?))).collect();
+        let mut teams = teamspaces::State::fold(self.profiles(), &self.owners, pairs);
+        if let Some(n) = now { teams = teams.with_now(n); }
+        access::State::fold(&self.owners, &evs).with_teams(teams)
+    }
+
+    /// Teamspace roles and shares alone (for /studio/api/teamspaces).
+    pub fn teamspaces(&self) -> teamspaces::State {
+        self.access().teams().cloned().unwrap_or_default()
+    }
+
+    /// Teamspace roles and shares with support access judged at `now` (ms).
+    pub fn teamspaces_at(&self, now: i64) -> teamspaces::State {
+        self.access_at(Some(now)).teams().cloned().unwrap_or_default()
+    }
+
+    /// BQ-1 step 3: this month's usage meters (per profile and teamspace) and the free limits, folded from the record.
+    /// `private_bytes` is each login's Private tier size, which only the hub's own store knows.
+    pub fn usage(&self, month: &str, private_bytes: &std::collections::BTreeMap<String, u64>) -> usage::State {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        let pairs: Vec<(&str, &Value)> = docs.iter().filter_map(|d| Some((d.get("doc_id")?.as_str()?, d.get("event")?))).collect();
+        let prof = self.profiles();
+        let teams = teamspaces::State::fold(prof.clone(), &self.owners, pairs.clone());
+        usage::State::fold(prof, teams, &self.owners, pairs, month, private_bytes)
     }
 
     /// One page of the shared record as `login` may see it: same cursor and total, members get only what's theirs.
-    pub fn studio_events_for(&self, login: &str, after: usize, limit: usize) -> (Vec<Value>, usize, usize, usize) {
+    /// 114b a: the hub owner too is filtered inside teamspaces (membership, shares, or a support access open at `now`).
+    pub fn studio_events_for(&self, login: &str, after: usize, limit: usize, now: i64) -> (Vec<Value>, usize, usize, usize) {
         let (docs, next, total, skipped) = self.studio_events(after, limit);
-        let acc = self.access();
-        if acc.is_owner(login) { return (docs, next, total, skipped); }
+        let acc = self.access_at(Some(now));
         let mine: Vec<Value> = docs.into_iter().filter(|d| d.get("event").map(|e| acc.visible(login, e)).unwrap_or(false)).collect();
         (mine, next, total, skipped)
     }
 
     /// The resume digest for `login`: active rules, open questions, latest replies (see digest.rs).
-    pub fn digest_for(&self, login: &str) -> serde_json::Value {
-        let (docs, _, _, _) = self.studio_events_for(login, 0, usize::MAX);
-        digest::fold(docs.iter().filter_map(|d| d.get("event")))
+    pub fn digest_for(&self, login: &str, now: i64) -> serde_json::Value {
+        let (docs, _, _, _) = self.studio_events_for(login, 0, usize::MAX, now);
+        let mut d = digest::fold(docs.iter().filter_map(|d| d.get("event")));
+        // BQ-term-dating rule 6: every reader learns which words changed meaning, and when
+        let changed = terms::Terms::fold(docs.iter().filter_map(|d| d.get("event"))).changed();
+        if !changed.is_empty() {
+            d["words_changed"] = serde_json::json!(changed);
+            d["words_changed_note"] = serde_json::json!("Old records keep their words. Before 'until', 'word' meant 'meant_before' (now at 'old_meaning_now_at'); read_item and read_events add the same note to each old record that uses it.");
+        }
+        d
     }
 
     /// Session claims and Studio branches (multi-chat guard), folded from every Studio-shaped event in order.
     pub fn guard(&self) -> guard::State {
         let (docs, _, _, _) = self.studio_events(0, usize::MAX);
         guard::State::fold(docs.iter().filter_map(|d| d.get("event")))
+    }
+
+    /// Briefs (BQ-in-flight-briefs), folded over the same Studio events.
+    pub fn briefs(&self) -> briefs::State {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        briefs::State::fold(docs.iter().filter_map(|d| d.get("event")))
+    }
+
+    /// Approvals with two-device confirm (BQ-two-device-confirm), folded over the same Studio events. `key` checks
+    /// the hub's signature on each confirm (approvals::confirm_key), so a confirm written any other way never counts.
+    pub fn approvals(&self, key: &[u8; 32]) -> approvals::State {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        approvals::State::fold(key, docs.iter().filter_map(|d| d.get("event")))
     }
 
     pub fn has_imported(&self, doc_id: &str) -> bool {
