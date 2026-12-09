@@ -206,6 +206,13 @@ fn mcp_initialize_list_and_tools() {
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "delete-everything", "body": {}}))["isError"], true);
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "comment", "body": {"text": "no item"}}))["isError"], true);
     assert_eq!(call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "body": {"title": "no id"}}))["isError"], true);
+    // BQ-k1-host: agents may write code versions, never approve them
+    let code = call(&mut hub, "write_event", json!({"kind": "item.create", "body": {"id": "CODE-hello", "type": "code", "title": "Hello",
+        "meta": {"code": {"lang": "js", "api": 1, "source": "nodach.ready(() => {})", "sha256": "x"}}}}));
+    assert_eq!(code["isError"], false);
+    let appr = call(&mut hub, "write_event", json!({"kind": "status", "item": "CODE-hello", "body": {"status": "approved", "sha256": "x"}}));
+    assert_eq!(appr["isError"], true);
+    assert!(appr["structuredContent"]["error"].as_str().unwrap().contains("person's click"));
     let unknown = handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 4, "method": "resources/list"}), T0).unwrap();
     assert_eq!(unknown["error"]["code"], -32601);
 }
@@ -235,6 +242,8 @@ fn import_docs_checks_input_and_import_keeps_authors() {
     assert!(import_docs(&json!({"docs": []})).is_err());
     assert!(import_docs(&json!({"docs": [{"doc_id": "a/b", "event": {"ts": "x", "kind": "comment"}}]})).is_err());
     assert!(import_docs(&json!({"docs": [{"doc_id": "a", "event": {"kind": "comment"}}]})).is_err());
+    let approve = json!({"ts": "2026-12-08T10:00:00.000Z", "kind": "status", "item": "CODE-x", "body": {"status": "approved", "sha256": "ab"}});
+    assert!(import_docs(&json!({"docs": [{"doc_id": "a", "event": approve}]})).unwrap_err().contains("person's click"));
     let ev = json!({"ts": "2026-11-08T22:19:01.000Z", "kind": "comment", "item": "F-58", "branch": "main",
                     "author": {"id": "claude", "label": "Claude", "role": "agent"}, "body": {"text": "hi"}});
     let docs = import_docs(&json!({"docs": [{"doc_id": "claude-11082219-q01", "event": ev}]})).unwrap();
@@ -513,4 +522,40 @@ fn an_ai_reading_an_old_record_learns_what_its_words_meant_then() {
         .filter_map(|d| d["event"]["body"]["id"].as_str()).collect();
     // the term's own first event used the old meaning too, so it gets the note as well
     assert_eq!(noted, ["DEF-capability", "R-old"], "{page}");
+}
+
+#[test]
+fn a_running_session_learns_of_a_decision_made_after_it_began() {
+    // BQ-session-sync C (F-sessions-diverge 3): the K1 session began before D-one-approval was settled, so it still asked
+    // Nowed to test on staging. Now its next write carries the decision, and Nowed's answer on its claimed item.
+    let mut hub = Hub::new();
+    hub.set_owners(vec!["Morami49".into()]);
+    let key = KeyPair::from_seed([9u8; 32]);
+    let call = |hub: &mut Hub, name: &str, args: Value, t: i64| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": args}}), t).unwrap()["result"].clone();
+    let ok = |r: &Value| { assert_eq!(r["isError"], false, "{r}"); r["structuredContent"].clone() };
+    ok(&call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "body": {"id": "BQ-k1", "type": "build", "title": "K1"}}), T0));
+    ok(&call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "body": {"id": "G-old", "type": "rule", "title": "already known"}}), T0));
+    let k1 = ok(&call(&mut hub, "begin_answer", json!({"message": "build K1", "role": "builder", "items": ["BQ-k1"]}), T0 + 1000));
+    let sid = k1["session"].as_str().unwrap().to_string();
+    let w = ok(&call(&mut hub, "write_event", json!({"kind": "comment", "item": "BQ-k1", "session": sid, "body": {"text": "step 1"}}), T0 + 2000));
+    assert_eq!(w["since_you_began"]["count"], 0, "nothing new yet, and the session's own writes never count: {w}");
+
+    // another chat settles a decision and Nowed answers on K1's item
+    let other = ok(&call(&mut hub, "begin_answer", json!({"message": "one approval?", "role": "builder", "items": ["D-one-approval"]}), T0 + 3000));
+    ok(&call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "session": other["session"],
+        "body": {"id": "D-one-approval", "type": "decision", "title": "One approval per change", "status": "agreed"}}), T0 + 4000));
+    // Nowed answers in Studio Web (claims lock the item for other sessions; his own answer comes in by Studio's sync)
+    hub.import(&key, vec![("web-1".into(), json!({"ts": iso(T0 + 5000), "kind": "answer", "item": "BQ-k1", "branch": "main",
+        "body": {"code": "370b a", "text": "an agent runs the staging trial"}, "author": {"id": "github:Morami49", "role": "owner"}}))], T0 + 5000).unwrap();
+    ok(&call(&mut hub, "write_event", json!({"kind": "answer", "item": "G-old", "body": {"code": "x", "text": "not K1's item"}}), T0 + 5500));
+
+    let w = ok(&call(&mut hub, "write_event", json!({"kind": "comment", "item": "BQ-k1", "session": sid, "body": {"text": "step 2"}}), T0 + 6000));
+    let s = &w["since_you_began"];
+    assert_eq!(s["count"], 2, "{w}");
+    assert_eq!((s["writes"][0]["kind"].as_str(), s["writes"][0]["id"].as_str()), (Some("new"), Some("D-one-approval")));
+    assert_eq!((s["writes"][1]["kind"].as_str(), s["writes"][1]["code"].as_str()), (Some("answer"), Some("370b a")));
+    assert_eq!(s["since"], json!(iso(T0 + 1000)));
+    let plain = ok(&call(&mut hub, "write_event", json!({"kind": "comment", "item": "BQ-k1", "body": {"text": "no session"}}), T0 + 7000));
+    assert!(plain.get("since_you_began").is_none(), "only a session has a start to compare with");
 }
