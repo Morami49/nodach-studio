@@ -1,0 +1,43 @@
+# keep-fresh (BQ-session-sync B, 371a a): whenever main moves, merge main into every open PR branch from this
+# repository when the merge is clean, so no PR drifts behind (8 Dec: #84 was 61 commits behind, #77 26).
+# - Never force-pushes: the merge commit is a child of the branch head, so the push is a fast-forward or it's refused
+#   (a branch that moved meanwhile is left for the next run).
+# - Never touches a PR labelled "freeze". Held PRs ("hold") are kept fresh; hold only stops merging.
+# - A PR whose merge isn't clean gets one comment per branch head, saying which files conflict.
+# - As the keeper App (389a a), its pushes start the PR's tests by themselves. With the built-in token (no App
+#   secrets), a push starts no workflows, so the job starts ci.yml on each branch it updated; hub-staging and
+#   automerge then follow from that CI run as usual.
+# Logic and tests: scripts/keep_fresh.py, scripts/test_keep_fresh.py.
+name: keep-fresh
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {contents: write, pull-requests: write, issues: write, actions: write}
+concurrency:
+  group: keep-fresh
+  cancel-in-progress: true   # a newer main supersedes this run
+jobs:
+  keep-fresh:
+    runs-on: ubuntu-latest
+    # F-keep-fresh-approval (389a a): pushes made with the built-in token left each PR's tests waiting for a maintainer.
+    # When the keeper App's secrets exist (added by hand: RULE-seeds-never-made-by-ci), the job acts as the App: the
+    # GitHub adapter's identity for the code-hosting port (D-ports). Its pushes start the PR's tests like anyone's, so
+    # the job doesn't start CI itself. Without the secrets it falls back to the built-in token, as before.
+    env:
+      HAS_APP: ${{ secrets.KEEPER_APP_ID != '' && secrets.KEEPER_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Mint the keeper App's token (nodach-studio-keeper)
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KEEPER_APP_ID }}
+          private-key: ${{ secrets.KEEPER_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+      - name: Merge main into open PR branches when clean
+        env: {GH_TOKEN: "${{ steps.app.outputs.token || github.token }}"}
+        run: python3 scripts/keep_fresh.py --repo "${{ github.repository }}" ${{ env.HAS_APP == 'true' && '--pushes-start-ci' || '' }}
