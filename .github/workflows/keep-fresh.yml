@@ -1,0 +1,28 @@
+# keep-fresh (BQ-session-sync B, 371a a): whenever main moves, merge main into every open PR branch from this
+# repository when the merge is clean, so no PR drifts behind (8 Dec: #84 was 61 commits behind, #77 26).
+# - Never force-pushes: the merge commit is a child of the branch head, so the push is a fast-forward or it's refused
+#   (a branch that moved meanwhile is left for the next run).
+# - Never touches a PR labelled "freeze". Held PRs ("hold") are kept fresh; hold only stops merging.
+# - A PR whose merge isn't clean gets one comment per branch head, saying which files conflict.
+# - A push made with this job's token starts no workflows, so the job starts ci.yml on each branch it updated;
+#   hub-staging and automerge then follow from that CI run as usual.
+# Logic and tests: scripts/keep_fresh.py, scripts/test_keep_fresh.py.
+name: keep-fresh
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {contents: write, pull-requests: write, issues: write, actions: write}
+concurrency:
+  group: keep-fresh
+  cancel-in-progress: true   # a newer main supersedes this run
+jobs:
+  keep-fresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Merge main into open PR branches when clean
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: python3 scripts/keep_fresh.py --repo "${{ github.repository }}"
