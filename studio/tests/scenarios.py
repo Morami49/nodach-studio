@@ -1571,7 +1571,7 @@ async def s57_esc_touch_keyboard(b):
 
 async def s58_classic_tabs(b):
     """NAV-2: the old tab row stays reachable under Settings → Classic tabs until each move is verified: turning it on
-    shows all 14 tabs (In flight joined, BQ-in-flight-briefs) and the old rail (each works), the choice survives a reload, and turning it off brings the bar back."""
+    shows all 15 tabs (In flight joined, BQ-in-flight-briefs; Approvals, BQ-two-device-confirm) and the old rail (each works), the choice survives a reload, and turning it off brings the bar back."""
     st = Store(); p = await open_page(b, st, {"classic": False})
     await nav_open(p); await p.click("#sections [data-s=settings]"); await p.wait_for_timeout(100)
     await p.check("#classicTabs"); await p.wait_for_timeout(150)
@@ -1588,7 +1588,7 @@ async def s58_classic_tabs(b):
     kept = await p.evaluate("document.querySelector('#hdr').classList.contains('classic') && !!document.querySelector('#tabs').offsetParent")
     await p.uncheck("#classicTabs"); await p.wait_for_timeout(150)
     back = await p.evaluate("!document.querySelector('#tabs').offsetParent && !!document.querySelector('#subnav [data-sub=settings] #pointBtn') && !!document.querySelector('#v-map #asof')")
-    ok = len(tabs) == 14 and works == tabs and in_rail and kept and back and not p.errors
+    ok = len(tabs) == 15 and works == tabs and in_rail and kept and back and not p.errors
     return ok, f"tabs={len(tabs)}, working={len(works)}, old rail={in_rail}, kept after reload={kept}, off restores bar={back}, errors={p.errors[:1]}"
 
 
@@ -3381,6 +3381,140 @@ async def s106_old_words_keep_their_meaning(b):
 
 
 SCENARIOS += [s106_old_words_keep_their_meaning]
+
+
+# ---------------------------------------------------------------- BQ-two-device-confirm slice 1: approvals on the hub
+AP_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+
+
+def ap_hub():
+    """A stand-in hub for approvals, shared by several browser contexts (each context is one device: like the real
+    hub's device cookie, its registration belongs to that browser). It applies the same rules as hub_core::approvals
+    (same device twice, an expired first confirm, someone else); the Rust tests prove the rules, this proves the page."""
+    return {"now": 1_796_800_000_000, "window": 10 * 60 * 1000, "devices": {}, "posts": [], "approvals": [{
+        "id": "APPROVAL-pr-121", "title": "Merge #121: Two-device confirm, slice 1", "state": "waiting", "window_ms": 600000,
+        "target": {"kind": "pr", "repo": "Morami49/nodach-studio", "pr": 121, "sha": AP_SHA, "url": "https://github.com/Morami49/nodach-studio/pull/121"},
+        "review_url": "https://claude.ai/code/artifact/two-device-review",
+        "checks": [{"name": "no-hold-label", "conclusion": "failure", "url": ""}] + [{"name": n, "conclusion": "success", "url": f"https://github.com/x/runs/{n}"}
+                   for n in ["engine", "hub", "studio", "actionmap", "scripts"]],
+        "tests": {"summary": "5 of 5 test suites passed", "url": "https://github.com/x/runs/engine", "passed": True},
+        "first": None, "approved": None, "merged": None}]}
+
+
+async def open_ap_device(b, H, name, login="Morami49", owner=True, phone=False):
+    import urllib.parse
+    html = ('<!doctype html><html lang=en><head><meta charset=utf-8><style>:root{color-scheme:light}body{margin:0;font:14px system-ui}[hidden]{display:none!important}</style>'
+            '<script>window.__nodachBuild="test";window.__nodachEnv="staging";window.__nodachPollMs=60000;</script>'
+            f'<script>{SHIM.read_text()}</script></head><body>{PAGE.read_text()}</body></html>')
+
+    async def serve(route):
+        req = route.request; path = urllib.parse.urlparse(req.url).path
+        js = lambda v, status=200: route.fulfill(status=status, body=json.dumps(v), content_type="application/json")
+        dev = H["devices"].get(name)
+        if path in ("/studio", "/studio/"): return await route.fulfill(body=html, content_type="text/html")
+        if path == "/health": return await route.fulfill(body="ok test", content_type="text/plain")
+        if path == "/studio/api/me": return await js({"login": login, "id": f"github:{login}", "owner": owner})
+        if path == "/studio/api/profiles": return await js({"account": {"id": f"acct:github:{login.lower()}"}, "profiles": PROFILES, "connections": []})
+        if path == "/studio/api/genesis": return await js(GENESIS)
+        if path == "/studio/api/events" and req.method == "GET": return await js({"events": [], "next": 0, "total": 0})
+        if path == "/studio/api/approvals":
+            return await js({"approvals": H["approvals"], "device": dev, "approver": owner, "now": "x", "now_ms": H["now"]})
+        if path == "/studio/api/approvals/device":
+            b_ = json.loads(req.post_data or "{}")
+            if b_.get("forget"): H["devices"].pop(name, None); return await js({"device": None})
+            H["devices"][name] = {"id": f"dev-{name}", "label": b_.get("label") or name}
+            return await js({"device": H["devices"][name]})
+        if path == "/studio/api/approvals/confirm":
+            b_ = json.loads(req.post_data or "{}"); H["posts"].append((name, b_)); a = H["approvals"][0]; now = H["now"]
+            refuse = lambda e: js({"error": e, "refused": True}, 403)
+            if req.headers.get("x-nodach-studio") != "1": return await refuse("missing x-nodach-studio header")
+            if not owner: return await refuse(f"only an approver confirms {a['id']}; {login} isn't one (someone else can't approve for Nowed)")
+            if not dev: return await refuse("this browser isn't a registered device yet")
+            f, note = a["first"], ""
+            if f and now > f["at"] + H["window"]:
+                note = f"The confirm from {f['label']} expired: this counts as a new first confirm."; f = None
+            if f and f["device"] == dev["id"]:
+                return await refuse(f"same device twice: {f['label']} already confirmed {a['id']}. Confirm on your other device.")
+            c = {"login": login, "device": dev["id"], "label": dev["label"], "sha": AP_SHA, "at": now}
+            if f: a["approved"] = [f, c]; a["state"] = "approved"; return await js({"step": 2, "note": "", "approval": a})
+            a["first"] = c; a["state"] = "confirmed-once"; return await js({"step": 1, "note": note, "approval": a})
+        if path == "/studio/api/private": return await js({"error": "no private store"}, 503)
+        return await route.fulfill(status=404, body="")
+    ctx = await b.new_context(**({"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True} if phone else {"viewport": {"width": 1280, "height": 900}}))
+    await ctx.add_init_script(nav_init(False))
+    await ctx.route("http://hub.test/**", serve)
+    page = await ctx.new_page(); errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    await page.goto("http://hub.test/studio"); await page.wait_for_timeout(1000)
+    await page.evaluate("show('approvals')"); await page.wait_for_timeout(400)
+    page.errors = errors
+    return page
+
+
+async def ap_card(p):
+    return await p.evaluate("""() => { const c = document.querySelector('[data-approval="APPROVAL-pr-121"]'); if (!c) return null;
+      return {state: c.dataset.state, text: c.querySelector('[data-ap-state]').innerText, review: c.querySelector('[data-review]')?.href || '',
+        sha: c.querySelector('[data-sha]').innerText, checks: [...c.querySelectorAll('[data-check]')].map(x => x.dataset.check),
+        tests: c.querySelector('[data-tests]')?.innerText || '', note: c.querySelector('.apNote')?.innerText || '',
+        btn: c.querySelector('.apConfirm') ? {text: c.querySelector('.apConfirm').innerText, disabled: c.querySelector('.apConfirm').disabled} : null}; }""")
+
+
+async def s_two_device_confirm_two_devices_approve(b):
+    """Nowed approves a held PR from his laptop, tries again on the laptop by mistake and is told to use his other
+    device, then confirms on his phone: the approval shows the review page, the exact head, checks and tests, and ends Approved."""
+    H = ap_hub()
+    lap = await open_ap_device(b, H, "laptop")
+    before = await ap_card(lap)
+    await shot(lap, "two-device-1-waiting")
+    await lap.fill("#apLabel", "Laptop"); await lap.click("#apRegister"); await lap.wait_for_timeout(300)
+    await lap.click(".apConfirm"); await lap.wait_for_timeout(400)
+    once = await ap_card(lap)
+    await shot(lap, "two-device-2-first-confirm")
+    # the page won't offer a second confirm here; a stale page (or a crafted request) that sends one is refused by the hub
+    stale = await lap.evaluate("""async () => { const r = await apPost('/studio/api/approvals/confirm', {item:'APPROVAL-pr-121'});
+      return {status: r.status, body: await r.json()}; }""")
+    twice = dict(once, note=stale["body"].get("error", "") if stale["status"] == 403 else "")
+    H["now"] += 3 * 60 * 1000
+    phone = await open_ap_device(b, H, "phone")
+    await phone.fill("#apLabel", "Phone"); await phone.click("#apRegister"); await phone.wait_for_timeout(300)
+    await phone.click(".apConfirm"); await phone.wait_for_timeout(400)
+    done = await ap_card(phone)
+    await shot(phone, "two-device-4-approved-on-phone")
+    ok = (before and before["btn"] and before["btn"]["disabled"] and before["review"].endswith("/artifact/two-device-review")
+          and before["sha"] == AP_SHA[:7] and before["checks"][:2] == ["no-hold-label", "engine"] and "5 of 5" in before["tests"]
+          and once["state"] == "confirmed-once" and "1 of 2" in once["text"] and "Laptop" in once["text"]
+          and once["btn"]["disabled"] and "use your other device" in once["btn"]["text"]
+          and "same device twice" in twice["note"] and twice["state"] == "confirmed-once"
+          and done["state"] == "approved" and "Laptop and Phone" in done["text"] and done["btn"] is None
+          and len(H["posts"]) == 3 and not lap.errors and not phone.errors)
+    return ok, f"before={before and before['btn']}, once={once and once['text'][:40]!r}, twice={twice and twice['note'][:40]!r}, done={done and done['text'][:50]!r}, errors={(lap.errors + phone.errors)[:1]}"
+
+
+async def s_two_device_confirm_refusals_shown(b):
+    """Someone else (a member, not an approver) sees the approval but the hub refuses their confirm and the page says
+    why; and when Nowed's second confirm comes after the 10 minutes, it starts again as a new first confirm."""
+    H = ap_hub()
+    H["devices"]["friend"] = {"id": "dev-friend", "label": "Friend laptop"}
+    fr = await open_ap_device(b, H, "friend", login="friend", owner=False)
+    notice = await fr.evaluate("document.querySelector('#apDevice').innerText")
+    await fr.click(".apConfirm"); await fr.wait_for_timeout(400)
+    other = await ap_card(fr)
+    await shot(fr, "two-device-5-someone-else-refused")
+    H["devices"]["laptop"] = {"id": "dev-laptop", "label": "Laptop"}; H["devices"]["phone"] = {"id": "dev-phone", "label": "Phone"}
+    lap = await open_ap_device(b, H, "laptop")
+    await lap.click(".apConfirm"); await lap.wait_for_timeout(400)
+    H["now"] += 11 * 60 * 1000
+    phone = await open_ap_device(b, H, "phone")
+    await phone.click(".apConfirm"); await phone.wait_for_timeout(400)
+    late = await ap_card(phone)
+    toast = await phone.evaluate("document.querySelector('.toast')?.innerText || ''")
+    await shot(phone, "two-device-6-expired-starts-again")
+    ok = ("not an approver" in notice and "someone else" in other["note"] and other["state"] == "waiting"
+          and late["state"] == "confirmed-once" and "Phone" in late["text"] and "expired" in toast and not fr.errors and not phone.errors)
+    return ok, f"notice={'not an approver' in notice}, other={other['note'][:50]!r}, late={late['text'][:40]!r}, toast={toast[:50]!r}"
+
+
+SCENARIOS += [s_two_device_confirm_two_devices_approve, s_two_device_confirm_refusals_shown]
 
 
 def scenario_id(name: str) -> str:

@@ -3,7 +3,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
-from policy import deploy_mode, drift_writes, fold, guarded_reasons, merged_change, merger, resolve  # noqa: E402
+from policy import deploy_mode, hub_approval, drift_writes, fold, guarded_reasons, merged_change, merger, resolve  # noqa: E402
 import json  # noqa: E402
 
 K = "SET-policy-branch-cleanup"
@@ -113,6 +113,33 @@ def test_merged_change_reads_the_merged_pr():
     def broken(*a):
         raise RuntimeError("502")
     assert merged_change("o/r", "abc", broken)[3] is False
+
+
+def test_two_device_confirm_the_hub_approval_is_the_approval():
+    # BQ-two-device-confirm: a guarded merge by the approved-merge job (merged_by is the bot) deploys on the hub approval
+    d = deploy_mode("auto", "workflow_run", ["HIGH RISK"], ["hub/src/lib.rs"], True, "github-actions[bot]", ("Morami49",), "APPROVAL-pr-121")
+    assert d["run"] is True and d["mode"] == "approved" and "two devices (APPROVAL-pr-121)" in d["reasons"][-1]
+    # without it, the bot's merge still asks
+    assert deploy_mode("auto", "workflow_run", ["HIGH RISK"], [], True, "github-actions[bot]", ("Morami49",), "")["mode"] == "ask"
+    # the job's dispatch says why it runs; policy off still means never
+    assert deploy_mode("auto", "workflow_dispatch", [], [], hub_approval="APPROVAL-pr-121")["mode"] == "approved"
+    assert deploy_mode("off", "workflow_dispatch", [], [], hub_approval="APPROVAL-pr-121")["run"] is False
+    # an unreadable change still asks, approval or not
+    assert deploy_mode("auto", "workflow_run", [], [], False, "", (), "APPROVAL-pr-121")["mode"] == "ask"
+
+
+def test_two_device_confirm_guard_reads_the_hubs_check():
+    seen = []
+    def fetch(u):
+        seen.append(u)
+        return {"approved": True, "id": "APPROVAL-pr-121"} if "sha=abc" in u else {"approved": False}
+    assert hub_approval(121, "abc", "https://hub.test", fetch) == "APPROVAL-pr-121"
+    assert seen == ["https://hub.test/approvals/check?pr=121&sha=abc"]
+    assert hub_approval(121, "moved", "https://hub.test", fetch) == "", "the approval covers one head only"
+    assert hub_approval(None, "abc", "https://hub.test", fetch) == "" and hub_approval(121, "", "https://hub.test", fetch) == ""
+    def down(u):
+        raise OSError("hub down")
+    assert hub_approval(121, "abc", "https://hub.test", down) == "", "a hub outage means no approval: the guard asks"
 
 
 if __name__ == "__main__":

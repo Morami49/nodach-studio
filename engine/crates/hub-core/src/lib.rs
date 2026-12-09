@@ -35,6 +35,7 @@ pub mod authorship;
 pub mod teamspaces;
 pub mod roles;
 pub mod usage;
+pub mod approvals;
 
 pub const IMPORT_KIND: &str = "studio.event";
 /// A Studio-shaped write made on a node other than Studio Web (PC, phone, an AI via the hub).
@@ -278,6 +279,13 @@ impl Hub {
     pub fn briefs(&self) -> briefs::State {
         let (docs, _, _, _) = self.studio_events(0, usize::MAX);
         briefs::State::fold(docs.iter().filter_map(|d| d.get("event")))
+    }
+
+    /// Approvals with two-device confirm (BQ-two-device-confirm), folded over the same Studio events. `key` checks
+    /// the hub's signature on each confirm (approvals::confirm_key), so a confirm written any other way never counts.
+    pub fn approvals(&self, key: &[u8; 32]) -> approvals::State {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        approvals::State::fold(key, docs.iter().filter_map(|d| d.get("event")))
     }
 
     pub fn has_imported(&self, doc_id: &str) -> bool {
