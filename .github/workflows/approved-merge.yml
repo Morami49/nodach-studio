@@ -1,0 +1,39 @@
+name: approved-merge
+# BQ-two-device-confirm, slice 1 (380c a, D-one-approval). Nowed approves held PRs on the hub (Studio → Approvals),
+# and the approval counts only once a second of his devices confirms within 10 minutes (hub_core::approvals).
+# This job is the mechanics after that, so nothing manual is left on GitHub for a merge:
+#   1. refresh: every open PR labelled "hold" gets an approval item on the hub (APPROVAL-pr-<n>) showing its head,
+#      review page, checks and tests, kept current as the PR moves (a move voids earlier confirms);
+#   2. merge: every approval the hub reports approved and not merged: if the PR's head is still exactly the approved
+#      head and the required tests passed, remove "hold", merge, mark the approval merged on the hub, start the deploy.
+# The deploy guard (scripts/policy.py deploy-guard) reads the hub's approval for the merged PR, not GitHub's merged_by.
+# NEEDS-APP (380b, pending): this uses the built-in GITHUB_TOKEN for now. Its events start no workflows, so the job
+# reports no-hold-label itself after removing the label, and starts hub-deploy itself. Once the App exists, swap the
+# token for the App's (nodach-studio-keeper, R-261209-389: actions/create-github-app-token with the secrets
+# KEEPER_APP_ID and KEEPER_APP_PRIVATE_KEY that Nowed adds by hand, RULE-seeds-never-made-by-ci) and both work-arounds go (see scripts/approved_merge.py).
+# Logic and tests: scripts/approved_merge.py, scripts/test_approved_merge.py.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+permissions: {contents: write, pull-requests: write, issues: write, checks: write, actions: write}
+concurrency: {group: approved-merge, cancel-in-progress: false}
+jobs:
+  approved-merge:
+    runs-on: ubuntu-latest
+    env:
+      HUB_URL: https://clanstack-hub.ndab-utube.workers.dev
+      HUB_TOKEN: ${{ secrets.HUB_WRITE_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Skip until the hub token exists
+        id: ready
+        run: |
+          if [ -z "$HUB_TOKEN" ]; then echo "no HUB_WRITE_TOKEN: skipping"; echo "go=no" >> "$GITHUB_OUTPUT"; else echo "go=yes" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.ready.outputs.go == 'yes'
+        name: Keep each held PR's approval on the hub current
+        run: python3 scripts/approved_merge.py refresh
+      - if: steps.ready.outputs.go == 'yes'
+        name: Merge what the hub says is approved from two devices
+        run: python3 scripts/approved_merge.py merge
