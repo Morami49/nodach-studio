@@ -9,8 +9,8 @@ name: approved-merge
 # The deploy guard (scripts/policy.py deploy-guard) reads the hub's approval for the merged PR, not GitHub's merged_by.
 # NEEDS-APP (380b, pending): this uses the built-in GITHUB_TOKEN for now. Its events start no workflows, so the job
 # reports no-hold-label itself after removing the label, and starts hub-deploy itself. Once the App exists, swap the
-# token for the App's (actions/create-github-app-token with the App ID and key secrets Nowed adds by hand,
-# RULE-seeds-never-made-by-ci) and both work-arounds go (see scripts/approved_merge.py).
+# token for the App's (nodach-studio-keeper, R-261209-389: actions/create-github-app-token with the secrets
+# KEEPER_APP_ID and KEEPER_APP_PRIVATE_KEY that Nowed adds by hand, RULE-seeds-never-made-by-ci) and both work-arounds go (see scripts/approved_merge.py).
 # Logic and tests: scripts/approved_merge.py, scripts/test_approved_merge.py.
 on:
   schedule:
