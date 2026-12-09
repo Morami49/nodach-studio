@@ -5,7 +5,8 @@ Runs whenever main moves (.github/workflows/keep-fresh.yml). For every open PR i
 - nothing to do if main is already in the branch;
 - if main merges in cleanly, a merge commit "Merge main into <branch>" is pushed, as a fast-forward of the branch
   (never a force-push: if the branch moved meanwhile, the push is refused and the next run tries again), then CI is
-  started on the branch, because a push made with the job's token starts no workflows by itself;
+  started on the branch, because a push made with the built-in token starts no workflows by itself (when the job
+  pushes as the keeper App, --pushes-start-ci, the push starts them and the job doesn't);
 - if it doesn't merge cleanly (conflicts, or the push is refused for another reason such as main changing workflow
   files, which the job's token may not push), the PR gets one comment saying so, once per branch head: a new
   comment comes only after the branch itself changes.
@@ -101,6 +102,8 @@ def main() -> int:
     ap.add_argument("--repo", required=True)
     ap.add_argument("--base", default="main")
     ap.add_argument("--dry-run", action="store_true")
+    # 389a a: when the job pushes as the keeper App, its pushes start the PR's tests themselves; don't start CI twice
+    ap.add_argument("--pushes-start-ci", action="store_true")
     a = ap.parse_args()
     cwd = os.getcwd()
     prs: list[dict] = []
@@ -129,10 +132,11 @@ def main() -> int:
             if p.returncode == 0:
                 report["updated"].append(n)
                 print(f"#{n} {br}: merged main ({m['main'][:12]}) as {m['commit'][:12]}")
-                try:
-                    gh("-X", "POST", f"repos/{a.repo}/actions/workflows/ci.yml/dispatches", "-f", f"ref={br}")
-                except subprocess.CalledProcessError as e:
-                    print(f"#{n} {br}: CI not started: {e.stderr.strip()[:200]}")
+                if not a.pushes_start_ci:
+                    try:
+                        gh("-X", "POST", f"repos/{a.repo}/actions/workflows/ci.yml/dispatches", "-f", f"ref={br}")
+                    except subprocess.CalledProcessError as e:
+                        print(f"#{n} {br}: CI not started: {e.stderr.strip()[:200]}")
                 continue
             if push_refusal(p.stderr) == "moved":
                 print(f"#{n} {br}: the branch moved while merging; left for the next run")
