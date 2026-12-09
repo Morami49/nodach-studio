@@ -100,6 +100,21 @@ docker run --rm -v "$PWD":/src -w /src mcr.microsoft.com/playwright/python:v1.55
 for t in scripts/test_*.py; do python3 "$t" || echo "FAIL $t"; done
 ```
 
+**Naming new tests (G-test-names).** Never take "the next number": parallel sessions both took s106. Name a new Studio
+scenario after the BQ item it tests, `s_<bq>_<what it checks>` (for `BQ-k1-map`: `async def s_k1_map_code_node(b)`),
+and add it to `SCENARIOS` as usual. `STUDIO_ONLY=s_k1_map_code_node` runs that one, `STUDIO_ONLY=s_k1_map` runs every
+`s_k1_map_…` scenario, and numbered ids still match exactly (`s58`). The runner stops before running anything if two
+scenarios share an id or a name breaks the pattern. Existing numbered scenarios keep their names. The same goes for
+any other numbered thing nothing claims (Rust tests, script tests, fixtures): name it after its BQ item.
+
+**Fresh branches.** When `main` moves, the `keep-fresh` job merges it into every open PR branch whose merge is clean
+(never a force-push). A PR it can't merge gets one comment; merge main in by hand there. Label a PR `freeze` to keep
+the job off its branch.
+
+**Since you began.** With a session, every `write_event` result carries `since_you_began`: new `G-`/`RULE-` rules,
+`D-` decisions and answers on your claimed items written after your `begin_answer`. When its `count` is above 0,
+read those items and follow them from your next step.
+
 The local host has no Rust, so it uses the Docker commands above. A cloud session can run them directly instead:
 `cargo test` in `engine/`, and `python3 studio/tests/scenarios.py studio/index.html` after
 `pip install playwright==1.55.0`, with `STUDIO_CHROME=/opt/pw-browsers/chromium`. `STUDIO_SHOTS=1` saves the

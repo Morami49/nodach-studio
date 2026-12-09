@@ -138,12 +138,12 @@ fn tools() -> Value {
                  "doc_id": {"type": "string"}, "event": {"type": "object"}}}}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true}},
         {"name": "write_event", "title": "Write a Studio event",
-         "description": "Add an event to the shared Clanstack record, e.g. an answer to a question, a comment, a status change or a new item. It appears in Studio Web on its next sync. Never use for private material. Profile kinds (account.link {identity}, profile.create {id,kind,label}, profile.revoke {profile}, profile.assign {profile,items}, connection.create {id,profile,tool,scope,secret_ref}, connection.revoke {connection}) are checked first and refused with the reason if they break a rule.",
+         "description": "Add an event to the shared Clanstack record, e.g. an answer to a question, a comment, a status change or a new item. It appears in Studio Web on its next sync. Never use for private material. Profile kinds (account.link {identity}, profile.create {id,kind,label}, profile.revoke {profile}, profile.assign {profile,items}, connection.create {id,profile,tool,scope,secret_ref}, connection.revoke {connection}) are checked first and refused with the reason if they break a rule. With a session, the result's since_you_began lists new G-/RULE- rules, D- decisions and answers on your claimed items written since your begin_answer: read and follow them before your next step.",
          "inputSchema": {"type": "object", "required": ["kind", "body"], "properties": {
              "kind": {"type": "string", "enum": WRITE_KINDS},
              "item": {"type": ["string", "null"], "description": "target item id, e.g. Q-duress; null for item.create"},
              "idempotency_key": {"type": "string", "maxLength": 200, "description": "optional; repeating a write with the same key returns the first write instead of adding another (use one per intended change, e.g. R-261109-1/3)"},
-             "session": {"type": "string", "description": "the session id from begin_answer; its role and branch apply. Without one, the write still respects other sessions' claims."},
+             "session": {"type": "string", "description": "the session id from begin_answer; its role and branch apply, and the result carries since_you_began. Without one, the write still respects other sessions' claims."},
              "body": {"type": "object", "description": "event body, e.g. {text} for a comment, {code,text} for an answer, {status} for a status, {id,type,title,body,status,refs} for item.create"}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false}}
     ])
@@ -339,6 +339,11 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                     let mut r = json!({"written": studio_doc_id(&made.last().map(|e| e.id.clone()).unwrap_or_default())});
                     if let Some(w) = warning { r["warning"] = json!(w); }
                     if let Some((b, since)) = &my_brief { r["brief"] = hub.briefs().notice(b, since); }
+                    // BQ-session-sync C: rules, decisions and answers on claimed items written since this session began
+                    if let Some(c) = session.and_then(|sid| hub.guard().claims.get(sid).cloned()) {
+                        let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+                        r["since_you_began"] = crate::catchup::since_you_began(docs.iter().filter_map(|d| d.get("event")), &c.session, &c.since, &c.items);
+                    }
                     text_result(r, false)
                 }
                 Err(e) => text_result(json!({"error": format!("{e:?}")}), true),
