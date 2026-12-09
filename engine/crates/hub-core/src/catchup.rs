@@ -124,6 +124,46 @@ pub fn since<'a>(events: impl IntoIterator<Item = &'a Value> + Clone, last_reply
            "note": if n == 0 { "nothing new since your last reply".to_string() } else { "others wrote after your last reply: read these first, build on them, never duplicate (AUD-process-261127 rule 8)".to_string() }})
 }
 
+/// Is this id a standing rule (G-, RULE-) or a decision (D-)? Those bind every running session.
+fn binding(id: &str) -> bool { id.starts_with("G-") || id.starts_with("RULE-") || id.starts_with("D-") }
+
+/// How many entries `since_you_began` lists at most (newest kept); `count` always gives the total.
+pub const MAX_SINCE_BEGAN: usize = 20;
+
+/// BQ-session-sync C (371a a): what changed under a running session. Every write_event result carries this, so a
+/// session that began before a rule or decision landed learns it on its next write instead of acting on stale rules.
+/// Lists, written on main after `began` (the session's begin_answer) by anyone but this session:
+/// - a new G-/RULE- rule or D- decision, or an edit or status change on one;
+/// - an answer on any item the session claimed.
+pub fn since_you_began<'a>(events: impl IntoIterator<Item = &'a Value>, session: &str, began: &str, claimed: &[String]) -> Value {
+    let mut out = vec![];
+    for e in events.into_iter().filter(|e| on_main(e) && s(e, "ts") > began && s(e, "session") != session) {
+        let b = e.get("body").cloned().unwrap_or(Value::Null);
+        let item = s(e, "item");
+        let line = match s(e, "kind") {
+            "item.create" if binding(s(&b, "id")) =>
+                json!({"ts": s(e, "ts"), "kind": "new", "id": s(&b, "id"), "title": clip(s(&b, "title"), 160), "status": s(&b, "status")}),
+            "item.edit" if binding(item) => {
+                let fields: Vec<String> = b.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+                json!({"ts": s(e, "ts"), "kind": "edited", "item": item, "fields": fields})
+            }
+            "status" if binding(item) => json!({"ts": s(e, "ts"), "kind": "status", "item": item, "status": s(&b, "status")}),
+            "answer" if claimed.iter().any(|c| c == item) =>
+                json!({"ts": s(e, "ts"), "kind": "answer", "item": item, "code": s(&b, "code"), "text": clip(s(&b, "text"), 200)}),
+            _ => continue,
+        };
+        out.push(line);
+    }
+    let n = out.len();
+    let shown: Vec<Value> = out.into_iter().skip(n.saturating_sub(MAX_SINCE_BEGAN)).collect();
+    let mut r = json!({"since": began, "count": n});
+    if n > 0 {
+        r["writes"] = Value::Array(shown);
+        r["note"] = json!("rules, decisions or answers on your items landed after you began: read them (read_item) and follow them from your next step");
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +212,30 @@ mod tests {
         assert_eq!(v["writes"][2]["id"], "R-261128-258");
         assert_eq!(since(r.iter(), "R-261129-283")["count"], 0);
         assert_eq!(since(r.iter(), "R-999")["unknown"], true);
+    }
+    #[test]
+    fn a_running_session_hears_of_rules_decisions_and_answers_written_after_it_began() {
+        // The 8 Dec case: D-one-approval was settled after the K1 session began, so K1 still asked for a staging test.
+        let began = "2026-12-08T20:35:00.000Z";
+        let mut r = vec![
+            ev("2026-12-08T20:00:00.000Z", "item.create", None, json!({"id": "G-old", "type": "rule", "title": "before it began"})),
+            ev("2026-12-08T21:00:00.000Z", "item.create", None, json!({"id": "D-one-approval", "type": "decision", "title": "One approval per change", "status": "agreed"})),
+            ev("2026-12-08T21:01:00.000Z", "item.create", None, json!({"id": "N-idea", "type": "idea", "title": "not binding"})),
+            ev("2026-12-08T21:02:00.000Z", "answer", Some("BQ-k1"), json!({"code": "370b a", "text": "agent runs the trial"})),
+            ev("2026-12-08T21:03:00.000Z", "answer", Some("BQ-other"), json!({"code": "x", "text": "someone else's item"})),
+            ev("2026-12-08T21:04:00.000Z", "status", Some("G-test-names"), json!({"status": "active"})),
+            ev("2026-12-08T21:05:00.000Z", "item.edit", Some("RULE-x"), json!({"body": "v2"})),
+            ev("2026-12-08T21:06:00.000Z", "item.create", None, json!({"id": "D-mine", "type": "decision", "title": "my own"})),
+        ];
+        r[7]["session"] = json!("S-k1");
+        r.push(ev("2026-12-08T21:07:00.000Z", "item.create", None, json!({"id": "G-branch", "type": "rule", "title": "on a branch"})));
+        r[8]["branch"] = json!("what-if");
+        let v = since_you_began(r.iter(), "S-k1", began, &["BQ-k1".to_string()]);
+        let got: Vec<(&str, &str)> = v["writes"].as_array().unwrap().iter()
+            .map(|w| (w["kind"].as_str().unwrap(), w["id"].as_str().or(w["item"].as_str()).unwrap())).collect();
+        assert_eq!(got, [("new", "D-one-approval"), ("answer", "BQ-k1"), ("status", "G-test-names"), ("edited", "RULE-x")], "{v}");
+        assert_eq!(v["count"], 4);
+        let quiet = since_you_began(r.iter(), "S-k1", "2026-12-08T22:00:00.000Z", &[]);
+        assert_eq!(quiet, json!({"since": "2026-12-08T22:00:00.000Z", "count": 0}), "nothing new keeps the result small");
     }
 }
