@@ -9,20 +9,34 @@ used. The hub is the memory, so nothing has to live in a long session.
 1. Call the hub's `resume` tool once per session. After that, call `begin_answer` without the digest (short mode).
    Follow every active `G-` and `RULE-` item it lists. If a rule's title isn't enough, read its body with
    `read_events`. Check past answers before asking anything (RULE-check-before-ask).
-2. Read the latest `HANDOFF-` item (now HANDOFF-chat-to-code-261125). Its open items roll over into your reply until
+2. Read the latest `HANDOFF-` item (now HANDOFF-plan-261129). Its open items roll over into your reply until
    Nowed answers them or marks them done.
 3. Pick the work:
    - If Nowed named an item, take that one.
-   - Otherwise take the oldest `BQ-` item with status `queued` that no other session claims (`read_claims`).
+   - Otherwise read `PLAN-build-calendar` (`read_item`) and go down its `meta.list` in order. Take the first item
+     whose `after` items are all done and that no other session claims (`read_claims`). Order comes from `after`, not
+     from the weeks. An item with no BQ yet gets one, written from the plan and its refs, by the session that reaches it.
+   - Keep the plan true. When you finish early, start the next ready item and move later weeks earlier. When you run
+     late, move dependent weeks later. Either way, use `item.edit` on `meta.list` plus a one-line comment. Nothing
+     jumps a gate (Nowed's click), but there's no weekly limit on gates: send each one as soon as it's ready (358a a).
    - Read the item's body and the comments and answers on it. They say what "done" means and what was already decided.
-4. Call `begin_answer` with role `builder`. Pass every item you expect to change, including your reply id. Pass the
-   returned session to every `write_event`.
+4. Call `begin_answer` with role `builder`. Pass every item you expect to change, including your reply id, and
+   `last_reply` (the last R- reply this chat knows). Pass the returned session to every `write_event`. If the result's
+   `catch_up` lists writes, another session or a fork of this chat (an edited message forks it) wrote since: read
+   them first, build on them, never duplicate them. Read single items with `read_item`, not by scanning `read_events`.
 5. Build on a branch and open a PR (below). Post progress as comments on the BQ item.
+   **Working for a Brief** (`BRIEF-…`, BQ-in-flight-briefs): pass `brief` to `begin_answer`; it returns the Brief's goal,
+   done-means, limits, budget and any redirect. Stay inside its limits. After each step, report under it:
+   `write_event` comment `{text, report: {did, why, files, prs}}`. Every write returns `brief` with its state: on a
+   `redirect`, follow it from the next step; on `paused` or `stopped`, stop at once, post one report saying where you
+   stopped, and end the session. Never change a Brief's status yourself: pausing, stopping, resuming and redirecting
+   belong to whoever holds Run agents (In flight in Studio).
 6. Record each code Nowed sends (`200a a`) as an `answer` event on the item it answers (G-chat-graph).
 7. Write your reply as `R-YYMMDD-NNN` (`item.create`, type `reply`), then call `end_answer` with that reply id.
 
-**Reply numbers.** Use the block Nowed gives for this session (e.g. "use 152-159"). If he gives none, take the number
-after the highest `R-` id in `resume`'s recent replies. Claim it in `begin_answer`, so a clash with the chat lane shows.
+**Reply numbers.** Use the block Nowed gives for this session (e.g. "use 152-159"). If he gives none, use `next_reply`
+from `begin_answer` (one past the highest `R-` number on the record, dated today). Claim it in `begin_answer`, so a
+clash with another lane shows.
 
 **Reply form.** Follow G-reply-order, G-reply-load and G-reply-moves:
 - reading order; every line numbered with the reply's own number as prefix (`152.1`, `152.2` …). A number is never
@@ -85,6 +99,21 @@ docker run --rm -v "$PWD":/src -w /src mcr.microsoft.com/playwright/python:v1.55
 # scripts
 for t in scripts/test_*.py; do python3 "$t" || echo "FAIL $t"; done
 ```
+
+**Naming new tests (G-test-names).** Never take "the next number": parallel sessions both took s106. Name a new Studio
+scenario after the BQ item it tests, `s_<bq>_<what it checks>` (for `BQ-k1-map`: `async def s_k1_map_code_node(b)`),
+and add it to `SCENARIOS` as usual. `STUDIO_ONLY=s_k1_map_code_node` runs that one, `STUDIO_ONLY=s_k1_map` runs every
+`s_k1_map_…` scenario, and numbered ids still match exactly (`s58`). The runner stops before running anything if two
+scenarios share an id or a name breaks the pattern. Existing numbered scenarios keep their names. The same goes for
+any other numbered thing nothing claims (Rust tests, script tests, fixtures): name it after its BQ item.
+
+**Fresh branches.** When `main` moves, the `keep-fresh` job merges it into every open PR branch whose merge is clean
+(never a force-push). A PR it can't merge gets one comment; merge main in by hand there. Label a PR `freeze` to keep
+the job off its branch.
+
+**Since you began.** With a session, every `write_event` result carries `since_you_began`: new `G-`/`RULE-` rules,
+`D-` decisions and answers on your claimed items written after your `begin_answer`. When its `count` is above 0,
+read those items and follow them from your next step.
 
 The local host has no Rust, so it uses the Docker commands above. A cloud session can run them directly instead:
 `cargo test` in `engine/`, and `python3 studio/tests/scenarios.py studio/index.html` after

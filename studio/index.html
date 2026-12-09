@@ -9,7 +9,7 @@
 :root{
   --bg:#eef0ee; --surface:#f8f9f7; --raise:#ffffff; --ink:#18201f; --mute:#5c6966; --line:#d5dbd8;
   --accent:#1f5f8b; --accent-ink:#ffffff;
-  --t-decision:#1f5f8b; --t-question:#b5651d; --t-term:#2b7a6b; --t-story:#7b4b94; --t-asset:#4a5553; --t-idea:#3f7d2f; --t-finding:#a8332a; --t-lead:#8a6d00; --t-setting:#5b4fa8; --t-change:#0f766e;
+  --t-decision:#1f5f8b; --t-question:#b5651d; --t-term:#2b7a6b; --t-story:#7b4b94; --t-asset:#4a5553; --t-idea:#3f7d2f; --t-finding:#a8332a; --t-lead:#8a6d00; --t-setting:#5b4fa8; --t-change:#0f766e; --t-brief:#9c3d6b;
   --ok:#2e7d4f; --warn:#9a5212; --bad:#b03a2e; --band:#fff4e0; --band-ink:#5b3a10;
   --display:"Bricolage Grotesque", "IBM Plex Sans", system-ui, sans-serif;
   --body:"IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -18,12 +18,12 @@
 @media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
   --bg:#111615; --surface:#171d1c; --raise:#1d2423; --ink:#e5ebe8; --mute:#93a19d; --line:#2b3533;
   --accent:#6fb0de; --accent-ink:#0d1517;
-  --t-decision:#6fb0de; --t-question:#e3a15f; --t-term:#5fc2ad; --t-story:#c39ad8; --t-asset:#a5b2af; --t-idea:#8fcf75; --t-finding:#ec7f72; --t-lead:#e2c45a; --t-setting:#a99cf0; --t-change:#4fd1c5;
+  --t-decision:#6fb0de; --t-question:#e3a15f; --t-term:#5fc2ad; --t-story:#c39ad8; --t-asset:#a5b2af; --t-idea:#8fcf75; --t-finding:#ec7f72; --t-lead:#e2c45a; --t-setting:#a99cf0; --t-change:#4fd1c5; --t-brief:#e48bb5;
   --ok:#6cc08d; --warn:#e3a15f; --bad:#ec7f72; --band:#2e2416; --band-ink:#f0d2a6; color-scheme:dark }}
 :root[data-theme="dark"]{
   --bg:#111615; --surface:#171d1c; --raise:#1d2423; --ink:#e5ebe8; --mute:#93a19d; --line:#2b3533;
   --accent:#6fb0de; --accent-ink:#0d1517;
-  --t-decision:#6fb0de; --t-question:#e3a15f; --t-term:#5fc2ad; --t-story:#c39ad8; --t-asset:#a5b2af; --t-idea:#8fcf75; --t-finding:#ec7f72; --t-lead:#e2c45a; --t-setting:#a99cf0; --t-change:#4fd1c5;
+  --t-decision:#6fb0de; --t-question:#e3a15f; --t-term:#5fc2ad; --t-story:#c39ad8; --t-asset:#a5b2af; --t-idea:#8fcf75; --t-finding:#ec7f72; --t-lead:#e2c45a; --t-setting:#a99cf0; --t-change:#4fd1c5; --t-brief:#e48bb5;
   --ok:#6cc08d; --warn:#e3a15f; --bad:#ec7f72; --band:#2e2416; --band-ink:#f0d2a6; color-scheme:dark }
 /* Brand tokens, mirrored from design/tokens.css (the hub embeds this one file, so it can't link that sheet). Only names
    that don't collide with Studio's own palette are copied; --nb-brand is the lockup colour: green, cream in the dark theme. */
@@ -269,6 +269,20 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
   #asof{width:110px}
 }
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+/* K1 (BQ-k1-host): the dock where code nodes from the record draw, each in its own sealed box */
+#k1Dock{position:fixed;right:16px;bottom:16px;z-index:60;width:min(360px,calc(100vw - 32px));max-height:70vh;overflow:auto;background:var(--raise);
+  border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.18);padding:8px 10px;display:flex;flex-direction:column;gap:8px}
+#k1Dock[hidden],#k1Dock.k1-folded .k1-card{display:none}
+#k1Dock .k1-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#k1Dock .k1-card{border-top:1px solid var(--line);padding-top:6px;display:flex;flex-direction:column;gap:6px}
+#k1Dock .k1-title{font-weight:600}
+#k1Dock .k1-mute{color:var(--mute);font-size:12px}
+#k1Dock .k1-mono,#k1Dock .k1-src{font-family:var(--mono,ui-monospace,monospace);font-size:12px}
+#k1Dock .k1-src{white-space:pre-wrap;max-height:200px;overflow:auto;background:var(--surface);padding:6px;border-radius:6px;margin:4px 0}
+#k1Dock .k1-warn{color:var(--warn,#a4461a);font-size:13px}
+#k1Dock .k1-ask{font-size:13px;background:var(--surface);border-radius:8px;padding:6px 8px}
+#k1Dock .k1-row{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
+#k1Dock .k1-box{width:100%;height:120px;border:1px solid var(--line);border-radius:8px;background:#fff;display:block}
 </style>
 
 <header data-nodach-part="studio.header" id="hdr" data-open="false">
@@ -300,7 +314,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
   </div>
   <div id="subnav" data-nodach-part="studio.subnav">
     <div class="sub" data-sub="private" role="toolbar" aria-label="Private">
-      <button data-sv="map">ActionMap</button><button data-sv="list">List</button><button data-sv="tree">Version tree</button><button data-sv="queue">My queue</button><button data-sv="ask">Ask</button><button data-sv="capture">Capture</button><button data-sv="pack">Pack</button>
+      <button data-sv="map">ActionMap</button><button data-sv="list">List</button><button data-sv="tree">Version tree</button><button data-sv="queue">My queue</button><button data-sv="flight">In flight</button><button data-sv="ask">Ask</button><button data-sv="capture">Capture</button><button data-sv="pack">Pack</button>
     </div>
     <div class="sub" data-sub="teams" role="toolbar" aria-label="Teamspaces" hidden>
       <button data-sv="spaces">Teamspaces</button><button data-sv="builders">Builders</button><button data-sv="money">Money</button><button data-sv="hub">Hub</button><span data-slot="live"></span><span data-slot="show"></span>
@@ -324,6 +338,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
     <button data-v="list">List</button>
     <button data-v="ask">Ask<span class="badge" id="askBadge" hidden></span></button>
     <button data-v="queue">My queue<span class="badge" id="queueBadge" hidden></span></button>
+    <button data-v="flight">In flight</button>
     <button data-v="capture">Capture</button>
     <button data-v="tree">Tree</button>
     <button data-v="pack">Pack</button>
@@ -350,7 +365,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
     <button id="liveBtn" aria-pressed="false" title="Live session: talk (or type) and point while Claude and builders reply in the same stream. Lines starting task: or build: become draft tasks." data-home="live" data-classic="rail">◉ Live</button>
     <button id="showBtn" aria-pressed="false" title="Show mode: record a demonstration (clicks, drawn strokes, notes, cursor) that chosen people can follow live and replay later. Esc stops." data-home="show" data-classic="rail">● Show</button>
     <button id="theme" aria-label="Toggle theme" title="Toggle theme" data-home="theme" data-classic="rail">◐</button>
-    <label class="nb-toggle" for="classicTabs" id="classicCtl" data-home="classic" data-classic="rail" title="The old tab row, kept until each move to the new sections is verified"><input type="checkbox" id="classicTabs"> Classic tabs</label>
+    <label class="nb-toggle" for="classicTabs" id="classicCtl" data-home="classic" data-classic="rail" title="The old tab row, kept until each move to the new sections is verified"><input type="checkbox" id="classicTabs" autocomplete="off"> Classic tabs</label>
   </div>
 </header>
 <div id="banners" aria-live="polite" data-nodach-part="studio.banners"></div>
@@ -397,6 +412,34 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
       <h2>My queue</h2>
       <p class="mute" style="margin:0">Only what waits on you, oldest first (G-async-lanes, AS3). Each is one sitting and can be done in any order. Answer with its code; anything Claude can decide alone never lands here.</p>
       <ol class="stack" id="queueList" style="padding-left:0;list-style:none"></ol>
+    </div>
+  </section>
+
+  <section class="view" id="v-flight" hidden data-nodach-part="studio.flight">
+    <div class="stack" style="max-width:860px">
+      <h2>In flight</h2>
+      <p class="mute" style="margin:0">Work handed to a person or an agent (Briefs), who holds each one now, and its last report. Whoever holds <b>Run agents</b> where a Brief lives can pause, stop, resume or redirect it; an agent stops at its next step.</p>
+      <details id="briefNew" class="card">
+        <summary><b>+ Brief</b> <span class="mute">hand a piece of work to a person or an agent</span></summary>
+        <div class="stack" style="margin-top:8px">
+          <label>Title <input id="bfTitle" placeholder="Fix the deploy check"></label>
+          <label>Goal <textarea id="bfGoal" rows="2" placeholder="What this work is for"></textarea></label>
+          <label>Done means <textarea id="bfDone" rows="2" placeholder="How anyone can tell it's finished"></textarea></label>
+          <div class="row" style="flex-wrap:wrap;gap:8px">
+            <label>May touch <input id="bfTouch" placeholder="scripts/, studio/index.html"></label>
+            <label>Risk <select id="bfRisk"><option value="low">low</option><option value="high">high (waits for a person's click)</option></select></label>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:8px">
+            <label>Who <input id="bfHolder" placeholder="a login, or agent:claude-code"></label>
+            <label>Budget <input id="bfBudget" placeholder="2 hours, or 20% of today's usage"></label>
+            <label>Deadline <input id="bfDeadline" type="date"></label>
+            <label>Where <select id="bfSpace"></select></label>
+          </div>
+          <div class="row"><span class="mute" id="bfNote"></span><span class="spacer"></span><button id="bfCreate" class="primary">Create Brief</button></div>
+        </div>
+      </details>
+      <ol class="stack" id="flightList" style="padding-left:0;list-style:none"></ol>
+      <p class="mute" id="flightDone"></p>
     </div>
   </section>
 
@@ -587,8 +630,268 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
 </main>
 
 <script>
+/* ---------------------------------------------------------------- K1, the tiny host (BQ-k1-host; R-261208-363 b; D-switches K1)
+   Runs code nodes from the record (type "code", id CODE-<name>, meta.code {lang:"js", api:1, source, sha256, owner}).
+   Written to stay small and self-contained: it knows nothing of Studio beyond the adapter given to attach() (events,
+   who is signed in, write, which nodes the viewer may read), so it can later be replaced by a signed node itself.
+   - Sealed box: each module runs in an iframe with sandbox="allow-scripts" (no same-origin: no cookies, no storage, no
+     page access) and a CSP with no network at all. It talks to the host only through the message API below.
+   - Approval: a version runs only once a person approved it in Studio: a status "approved" naming its sha256, not
+     written through the connector (the hub refuses connector approvals of CODE- nodes). On a switch's branch only the
+     switch's owner can approve, and only they run it; merging the branch puts version and approval on main, for everyone.
+   - Two slots per module per device (localStorage): current and previous. A new approved version becomes current and
+     the old one moves to previous.
+   - Health: the box must answer the host's hello within HELLO_MS and not throw for HEALTH_MS. Otherwise this device
+     marks that version bad, goes back to the previous slot by itself, and writes a finding (F-k1-<module>-<sha8>).
+   - Off switch per device: "Pause on this device" in the dock, or ?k1=off in the address.
+   Message API v1 (box → host): {t:"read", q:{ids?, type?}} → the nodes the viewer may read (id, type, title, status,
+   body; never private or code nodes); {t:"propose", write:{kind, item, body}} → shown to the person, written only if
+   they confirm (comment, answer, or a new idea, question, finding, lead or story); {t:"size", h}. Inside the box the
+   module runs in a Worker and calls nodach.ready(ctx => ...), nodach.draw(html), nodach.on(act, fn), nodach.read(q)
+   and nodach.propose(write). */
+window.NodachK1 = (() => {
+  const API = 1, KEY = "nodach.k1.", TIMING = window.__k1Timing || {};
+  const HELLO_MS = TIMING.hello || 3000, HEALTH_MS = TIMING.health || 30000;
+  const PROPOSE_KINDS = ["comment", "answer", "item.create"], PROPOSE_TYPES = ["idea", "question", "finding", "lead", "story"];
+  let A = null, dock = null;
+  const run = new Map();     // module id → {sha, slot, frame, card, started, hello, health, state, why}
+  const pending = new Map(); // module id → [{rid, write}] proposals waiting for the person
+  const ls = {
+    get(k){ try { return JSON.parse(localStorage.getItem(KEY + k) || "null"); } catch { return null; } },
+    set(k, v){ try { localStorage.setItem(KEY + k, JSON.stringify(v)); } catch {} } };
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[c]));
+  const off = () => { try { if (new URLSearchParams(location.search).get("k1") === "off") return true; } catch {} return ls.get("off") === true; };
+
+  /* sha256 of a UTF-8 string, hex. Plain code so the host also checks integrity where crypto.subtle is missing (http). */
+  const K = new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+  const shaMemo = new Map();
+  function sha256(str){
+    if (shaMemo.has(str)) return shaMemo.get(str);
+    const m = new TextEncoder().encode(str), l = m.length, n = ((l + 9 + 63) >> 6) << 6, b = new Uint8Array(n);
+    b.set(m); b[l] = 0x80; const dv = new DataView(b.buffer); dv.setUint32(n - 4, l * 8 >>> 0); dv.setUint32(n - 8, Math.floor(l / 0x20000000));
+    const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]), W = new Uint32Array(64);
+    const r = (x, k) => (x >>> k) | (x << (32 - k));
+    for (let o = 0; o < n; o += 64){
+      for (let i = 0; i < 16; i++) W[i] = dv.getUint32(o + i * 4);
+      for (let i = 16; i < 64; i++) W[i] = (W[i-16] + (r(W[i-15], 7) ^ r(W[i-15], 18) ^ (W[i-15] >>> 3)) + W[i-7] + (r(W[i-2], 17) ^ r(W[i-2], 19) ^ (W[i-2] >>> 10))) >>> 0;
+      let [a, bb, c, d, e, f, g, h] = H;
+      for (let i = 0; i < 64; i++){
+        const t1 = (h + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) >>> 0;
+        const t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & bb) ^ (a & c) ^ (bb & c))) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = bb; bb = a; a = (t1 + t2) >>> 0; }
+      H[0] += a; H[1] += bb; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+    }
+    const out = [...H].map(x => x.toString(16).padStart(8, "0")).join(""); shaMemo.set(str, out); return out;
+  }
+
+  /* The modules this viewer sees: main's code nodes, plus those on the branch of their own switch that touches code. */
+  function modules(){
+    const sw = A.codeSwitch(), mods = new Map();
+    for (const e of A.events()){
+      const b = e.body || {}, id = e.kind === "item.create" ? b.id : e.item;
+      if (!/^CODE-[A-Za-z0-9_.-]{1,80}$/.test(id || "") || A.inTeamspace(id)) continue;   // slice 1: Home only
+      if (e.kind === "item.create"){ if (b.type !== "code" || mods.has(id)) continue;
+        mods.set(id, {id, title:b.title || id, code:{...(b.meta?.code || {})}, from:e.branch || "main", stopped:b.status === "off", approvals:[]}); continue; }
+      const m = mods.get(id); if (!m) continue;
+      if (e.kind === "item.edit"){ if (b.title != null) m.title = b.title; if (b.meta?.code){ m.code = {...b.meta.code}; m.from = e.branch || "main"; } }
+      if (e.kind === "status"){
+        // a person's click (no via), on main, or on a switch's branch by that switch's owner (then it holds after a merge too)
+        if (b.status === "approved"){ if (b.sha256 && !e.via && ((e.branch || "main") === "main" || (e.author?.id && e.author.id === A.branchOwner(e.branch))))
+          m.approvals.push({sha:b.sha256, by:e.author?.id, ts:e.ts, branch:e.branch || "main"}); }
+        else m.stopped = ["off", "withdrawn"].includes(b.status);
+      }
+    }
+    for (const m of mods.values()){
+      const c = m.code, src = typeof c.source === "string" ? c.source : "";
+      m.sha = String(c.sha256 || "").toLowerCase();
+      m.problem = c.lang !== "js" ? "it isn't JavaScript (lang must be js)" : +c.api !== API ? `it asks for host API ${esc(c.api)}; this host speaks ${API}`
+        : !src ? "it has no source" : src.length > 60000 ? "its source is longer than 60,000 characters"
+        : sha256(src) !== m.sha ? "its sha256 doesn't match its source" : "";
+      m.source = src; m.approved = !m.problem && m.approvals.some(a => a.sha === m.sha);
+      // who may approve: on a switch's branch its owner; on main the hub's owner (the hub refuses others' Home writes)
+      m.approver = m.from === "main" ? (A.isOwner() ? A.me() : null) : (sw && sw.branch === m.from ? sw.owner : null);
+      m.onSwitch = m.from !== "main" ? sw : null;
+    }
+    return mods;
+  }
+
+  /* The sealed box. The frame (sandbox="allow-scripts", no same-origin, a CSP with no network and a nonce, so no inline
+     handlers) runs only this shell, written here. The module itself runs in a Worker inside it: no DOM, no storage, no
+     way to navigate the frame, no WebRTC, and off the page's thread. It draws with nodach.draw(html): the shell keeps
+     only plain tags and attributes (no scripts, links, frames, forms or outside images) and passes clicks on
+     [data-act] back as nodach.on(act, (value, fields) => ...). */
+  const WORKER_PRELUDE = `const nodach = (() => { let ready = null, rid = 0; const wait = {}, acts = {};
+    const say = m => postMessage(m), why = x => String((x && x.message) || x);
+    addEventListener("message", async e => { const m = e.data || {};
+      if (m.t === "hello"){ if (!ready) return; try { await ready(m.ctx); say({t:"ack"}); } catch (err) { say({t:"error", msg:why(err)}); } }
+      else if (m.t === "act"){ const f = acts[m.name]; if (f) try { await f(m.value, m.fields || {}); } catch (err) { say({t:"error", msg:why(err)}); } }
+      else if (m.rid && wait[m.rid]){ const f = wait[m.rid]; delete wait[m.rid]; f(m.value); } });
+    addEventListener("unhandledrejection", e => say({t:"error", msg:why(e.reason)}));
+    const ask = (t, x) => new Promise(r => { const id = ++rid; wait[id] = r; say(Object.assign({t, rid:id}, x)); });
+    return Object.freeze({api:${API}, ready(fn){ ready = fn; }, draw(html){ say({t:"draw", html:String(html)}); }, on(name, fn){ acts[name] = fn; },
+      read(q){ return ask("read", {q}); }, propose(w){ return ask("propose", {write:w}); }}); })();\n;\n`;
+  const SHELL = `(() => { const post = m => parent.postMessage(Object.assign({k1:1}, m), "*"), root = document.getElementById("root");
+    const TAGS = new Set("b i em strong u s small sub sup p div span br hr ul ol li h1 h2 h3 h4 table thead tbody tfoot tr td th caption pre code blockquote button label input textarea select option img details summary progress meter".split(" "));
+    const ATTRS = new Set("id class style title data-act data-value type value placeholder checked disabled for name colspan rowspan alt width height max min step rows cols selected open".split(" "));
+    const DROP = new Set("script style iframe frame frameset object embed meta link base form svg math template noscript audio video source track canvas portal".split(" "));
+    const clean = node => { const out = document.createDocumentFragment();
+      for (const n of node.childNodes){
+        if (n.nodeType === 3){ out.append(n.textContent); continue; } if (n.nodeType !== 1) continue;
+        const tag = n.tagName.toLowerCase(); if (DROP.has(tag)) continue; if (!TAGS.has(tag)){ out.append(clean(n)); continue; }
+        const el = document.createElement(tag);
+        for (const a of n.attributes){ const k = a.name.toLowerCase();
+          if (ATTRS.has(k)) el.setAttribute(k, a.value); else if (tag === "img" && k === "src" && /^data:image\\/(png|gif|jpeg|webp);/i.test(a.value)) el.setAttribute("src", a.value); }
+        if (tag === "input" && !["text","number","checkbox","date","range","search"].includes((el.getAttribute("type") || "text").toLowerCase())) el.setAttribute("type", "text");
+        el.append(clean(n)); out.append(el); }
+      return out; };
+    let w; try { w = new Worker(URL.createObjectURL(new Blob([PRE, SRC], {type:"text/javascript"}))); } catch (e) { post({t:"error", msg:"the box couldn't start: " + e}); return; }
+    w.onerror = e => { e.preventDefault(); post({t:"error", msg:String(e.message || "error")}); };
+    w.onmessage = e => { const m = e.data || {}; if (m.t === "draw") root.replaceChildren(clean(new DOMParser().parseFromString(m.html, "text/html").body));
+      else if (["ack", "error", "read", "propose"].includes(m.t)) post(m); };
+    addEventListener("message", e => { if (e.source !== parent) return; const m = e.data || {}; if (m.t === "hello" || m.rid) w.postMessage(m); });
+    root.addEventListener("click", e => { if (e.target.closest("a")) e.preventDefault(); const t = e.target.closest("[data-act]"); if (!t) return; e.preventDefault();
+      const fields = {}; for (const x of root.querySelectorAll("input[id],textarea[id],select[id]")) fields[x.id] = x.type === "checkbox" ? x.checked : x.value;
+      w.postMessage({t:"act", name:t.dataset.act, value:t.dataset.value ?? null, fields}); });
+    try { new ResizeObserver(() => post({t:"size", h:document.documentElement.scrollHeight})).observe(document.body); } catch {}
+    post({t:"loaded"}); })();`;
+  function boxDoc(source){
+    const nonce = [...crypto.getRandomValues(new Uint8Array(12))].map(x => x.toString(16).padStart(2, "0")).join("");
+    const js = v => JSON.stringify(v).replace(/</g, "\\u003c");   // safe inside a script element, whatever the source holds
+    return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data:; form-action 'none'">
+<style>body{margin:0;padding:8px;font:13px/1.45 system-ui,sans-serif;color:#18201f;background:#fff}@media (prefers-color-scheme:dark){body{color:#e5ebe8;background:#1d2423}}button{font:inherit}</style>
+<body><div id="root"></div><script nonce="${nonce}">const PRE = ${js(WORKER_PRELUDE)}, SRC = ${js(source)};\n${SHELL}<\/script></body>`;
+  }
+
+  function slotsOf(id){ const s = ls.get("slots." + id) || {}; return {current:s.current || null, previous:s.previous || null, bad:Array.isArray(s.bad) ? s.bad : []}; }
+  function start(m, slot){
+    stop(m.id);
+    const f = document.createElement("iframe");
+    f.setAttribute("sandbox", "allow-scripts"); f.setAttribute("referrerpolicy", "no-referrer"); f.title = `Code node ${m.id}, sealed`;
+    f.className = "k1-box"; f.srcdoc = boxDoc(slot.source);
+    const r = {id:m.id, sha:slot.sha, slot, frame:f, started:Date.now(), state:"starting", why:""};
+    r.hello = setTimeout(() => { if (r.state === "starting") fail(m.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }, HELLO_MS);
+    run.set(m.id, r); return r;
+  }
+  function stop(id){ const r = run.get(id); if (!r) return; clearTimeout(r.hello); clearTimeout(r.health); r.frame.remove(); run.delete(id); pending.delete(id); }
+  function fail(id, sha, why){
+    const r = run.get(id); if (!r || r.sha !== sha) return;
+    const s = slotsOf(id), from = s.current?.sha === sha ? s.current : s.previous?.sha === sha ? s.previous : null;
+    if (!s.bad.includes(sha)) s.bad.push(sha);
+    if (s.current?.sha === sha){ s.current = s.previous && !s.bad.includes(s.previous.sha) ? s.previous : null; s.previous = null; }
+    else if (s.previous?.sha === sha) s.previous = null;
+    ls.set("slots." + id, s);
+    const back = s.current?.sha || null;
+    ls.set("fell." + id, {sha, why, back, at:new Date().toISOString()});
+    stop(id);
+    A.finding({id, title:from?.title || id, sha, why, back});
+    sync();
+  }
+  addEventListener("message", e => {
+    const d = e.data; if (!d || d.k1 !== 1) return;
+    const r = [...run.values()].find(x => x.frame.contentWindow === e.source); if (!r) return;
+    const reply = (rid, value) => r.frame.contentWindow?.postMessage({rid, value}, "*");
+    if (d.t === "loaded") r.frame.contentWindow?.postMessage({t:"hello", ctx:{api:API, viewer:A.me(), module:r.id, sha256:r.sha}}, "*");
+    else if (d.t === "ack" && r.state === "starting"){ clearTimeout(r.hello); r.state = "trial";
+      const left = Math.max(0, HEALTH_MS - (Date.now() - r.started));
+      r.health = setTimeout(() => { if (run.get(r.id) !== r) return; r.state = "good"; const s = slotsOf(r.id);
+        if (s.current?.sha === r.sha){ s.current.good = true; ls.set("slots." + r.id, s); } render(); }, left);
+      render(); }
+    else if (d.t === "error"){ if (r.state !== "good") fail(r.id, r.sha, `it threw during its first ${Math.round(HEALTH_MS / 1000)} s: ${String(d.msg || "").slice(0, 200)}`); }
+    else if (d.t === "size"){ const h = Math.max(48, Math.min(480, +d.h || 0)); r.frame.style.height = h + "px"; }
+    else if (d.t === "read") reply(d.rid, A.nodes(d.q || {}).slice(0, 200));
+    else if (d.t === "propose"){ const w = d.write || {}, ok = PROPOSE_KINDS.includes(w.kind) && (w.kind === "item.create" ? PROPOSE_TYPES.includes(w.body?.type) && /^[A-Za-z]+-[A-Za-z0-9_.-]{1,80}$/.test(w.body?.id || "") : typeof w.item === "string" && typeof w.body?.text === "string");
+      if (!ok) return reply(d.rid, {ok:false, why:"the host only takes a comment, an answer, or a new idea, question, finding, lead or story"});
+      const list = pending.get(r.id) || []; if (list.length >= 3) return reply(d.rid, {ok:false, why:"three proposals are already waiting"});
+      // only these fields reach the record: no meta, teamspace or links a person wouldn't see in the ask
+      const str = (x, n) => String(x ?? "").slice(0, n), body = w.kind === "item.create"
+        ? {id:w.body.id, type:w.body.type, title:str(w.body.title, 200), body:str(w.body.body, 4000), status:"open"}
+        : w.kind === "answer" ? {text:str(w.body.text, 4000), ...(w.body.code ? {code:str(w.body.code, 40)} : {})} : {text:str(w.body.text, 4000)};
+      list.push({rid:d.rid, write:{kind:w.kind, item:w.kind === "item.create" ? null : w.item, body}}); pending.set(r.id, list); render(); }
+  });
+
+  /* Pick each module's slot and keep its box running; called after every change to the record. */
+  function sync(){
+    if (!A) return;
+    const mods = off() ? new Map() : modules();
+    for (const id of [...run.keys()]) if (!mods.has(id)) stop(id);
+    for (const m of mods.values()){
+      const s = slotsOf(m.id);
+      if (m.approved && !m.stopped && !s.bad.includes(m.sha) && s.current?.sha !== m.sha){
+        if (s.current && !s.bad.includes(s.current.sha)) s.previous = s.current;
+        s.current = {sha:m.sha, source:m.source, title:m.title, from:m.from, at:new Date().toISOString()}; ls.set("slots." + m.id, s);
+        try { localStorage.removeItem(KEY + "fell." + m.id); } catch {} }
+      const pick = m.stopped ? null : s.current && !s.bad.includes(s.current.sha) ? s.current : null;
+      if (!pick) stop(m.id); else if (run.get(m.id)?.sha !== pick.sha) start(m, pick);
+    }
+    render(mods);
+  }
+
+  let lastMods = new Map();
+  function render(mods){
+    if (mods) lastMods = mods; mods = lastMods;
+    if (!dock){ dock = document.createElement("aside"); dock.id = "k1Dock"; dock.setAttribute("aria-label", "Code nodes running here"); document.body.append(dock);
+      dock.addEventListener("click", onClick); }
+    const shown = [...mods.values()].filter(m => run.has(m.id) || (m.approver && m.approver === A.me() && !m.approved && !m.stopped && !m.problem) || ls.get("fell." + m.id) || (m.problem && m.approver === A.me()));
+    const paused = off();
+    dock.hidden = !shown.length && !paused;
+    const open = ls.get("open") !== false;
+    let head = dock.querySelector(".k1-head");
+    if (!head){ head = document.createElement("div"); head.className = "k1-head"; dock.prepend(head); }
+    head.innerHTML = `<b>Code nodes</b><span class="k1-mute">${paused ? "paused on this device" : `${run.size} running`}</span><span style="flex:1"></span>
+      <button data-k1="pause">${paused ? "Turn on here" : "Pause on this device"}</button><button data-k1="fold" aria-expanded="${open}">${open ? "Hide" : "Show"}</button>`;
+    dock.classList.toggle("k1-folded", !open);
+    const keep = new Set(shown.map(m => m.id));
+    for (const c of dock.querySelectorAll(".k1-card")) if (!keep.has(c.dataset.k1id)) c.remove();
+    for (const m of shown){
+      let card = dock.querySelector(`.k1-card[data-k1id="${CSS.escape(m.id)}"]`);
+      if (!card){ card = document.createElement("section"); card.className = "k1-card"; card.dataset.k1id = m.id;
+        card.innerHTML = `<div class="k1-info"></div><div class="k1-frame"></div><div class="k1-asks"></div>`; dock.append(card); }
+      const r = run.get(m.id), s = slotsOf(m.id), fell = ls.get("fell." + m.id), sha8 = x => String(x || "").slice(0, 8);
+      const where = m.onSwitch ? `your switch ${esc(m.onSwitch.id)}: only you see it` : "main";
+      const slot = r ? (s.current?.sha === r.sha ? "current slot" : "previous slot") : "";
+      const lines = [`<div class="k1-title">${esc(m.title)} <span class="k1-mute">${esc(m.id)}</span></div>`];
+      if (r) lines.push(`<div class="k1-mute">running <span class="k1-mono">${sha8(r.sha)}</span> · ${slot} · ${r.state === "good" ? "healthy" : r.state === "trial" ? "on trial" : "starting"} · from ${esc(s.current?.from === "main" || !s.current?.from ? "main" : "a switch")}</div>`);
+      if (fell) lines.push(`<div class="k1-warn" data-k1fell>Version <span class="k1-mono">${sha8(fell.sha)}</span> failed on this device (${esc(fell.why)}), so it ${fell.back ? `went back to <span class="k1-mono">${sha8(fell.back)}</span>` : "has no working version to go back to"}. A finding is on the record: ${esc(findingId(m.id, fell.sha))}.</div>`);
+      if (m.problem && m.approver === A.me()) lines.push(`<div class="k1-warn">The newest version can't run: ${m.problem}.</div>`);
+      else if (!m.approved && !m.stopped && m.approver && m.approver === A.me())
+        lines.push(`<div class="k1-ask">A new version is waiting for your approval (<span class="k1-mono">${sha8(m.sha)}</span>, ${m.source.length} characters, from ${where}). It runs sealed: no network, it reads only what you can read, and any write it proposes asks you first.</div>
+          <details><summary>Read its source</summary><pre class="k1-src">${esc(m.source.slice(0, 6000))}${m.source.length > 6000 ? "\n…" : ""}</pre></details>
+          <div class="k1-row"><button class="primary" data-k1="approve" data-k1id="${esc(m.id)}" data-k1sha="${esc(m.sha)}" data-k1br="${esc(m.from)}">Approve and run</button></div>`);
+      else if (s.bad.includes(m.sha) && !fell) lines.push(`<div class="k1-mute">Its newest version failed here before, so this device keeps the previous one.</div>`);
+      card.querySelector(".k1-info").innerHTML = lines.join("");
+      const holder = card.querySelector(".k1-frame");
+      if (r && r.frame.parentNode !== holder){ holder.innerHTML = ""; holder.append(r.frame); }
+      if (!r) holder.innerHTML = "";
+      card.querySelector(".k1-asks").innerHTML = (pending.get(m.id) || []).map((p, i) => {
+        const w = p.write, what = w.kind === "item.create" ? `a new ${esc(w.body.type)} ${esc(w.body.id)}: “${esc(w.body.title || "")}”` : `${w.kind === "answer" ? "an answer" : "a comment"} on ${esc(w.item)}: “${esc(w.body.text)}”`;
+        return `<div class="k1-ask" data-k1ask="${i}">${esc(m.title)} proposes ${what}. <div class="k1-row"><button class="primary" data-k1="yes" data-k1id="${esc(m.id)}" data-k1i="${i}">Write it</button><button data-k1="no" data-k1id="${esc(m.id)}" data-k1i="${i}">Dismiss</button></div></div>`; }).join("");
+    }
+  }
+  const findingId = (id, sha) => `F-k1-${id.slice(5).toLowerCase()}-${String(sha).slice(0, 8)}`;
+  async function onClick(e){
+    const b = e.target.closest("[data-k1]"); if (!b) return;
+    const act = b.dataset.k1, id = b.dataset.k1id;
+    if (act === "pause"){ ls.set("off", !off()); sync(); return; }
+    if (act === "fold"){ ls.set("open", ls.get("open") === false); render(); return; }
+    if (act === "approve"){ b.disabled = true; try { localStorage.removeItem(KEY + "fell." + id); } catch {}
+      if (await A.write("status", id, {status:"approved", sha256:b.dataset.k1sha}, b.dataset.k1br)) A.toast("Approved: it runs sealed, on this device first."); else b.disabled = false; return; }
+    if (act === "yes" || act === "no"){ const list = pending.get(id) || [], p = list[+b.dataset.k1i]; if (!p) return;
+      list.splice(+b.dataset.k1i, 1); const r = run.get(id);
+      let ok = false; if (act === "yes") ok = !!(await A.write(p.write.kind, p.write.item, p.write.body, "main"));
+      r?.frame.contentWindow?.postMessage({rid:p.rid, value:{ok, why:act === "no" ? "dismissed by the person" : ok ? "" : "couldn't write"}}, "*"); render(); }
+  }
+  return {
+    attach(adapter){ A = adapter; sync(); },
+    sync, sha256, findingId,
+    state: () => ({running:[...run.values()].map(r => ({id:r.id, sha:r.sha, state:r.state})), slots:Object.fromEntries([...lastMods.keys()].map(id => [id, slotsOf(id)])),
+                   pending:Object.fromEntries([...pending].map(([k, v]) => [k, v.length]))}),
+  };
+})();
+</script>
+
+<script>
 const VERSION = "v1.1";
-const TYPES = {decision:"Decision", question:"Question", term:"Term", story:"Story", asset:"Asset", idea:"Idea", finding:"Finding", lead:"Lead", setting:"Setting", change:"Change"};
+const TYPES = {decision:"Decision", question:"Question", term:"Term", story:"Story", asset:"Asset", idea:"Idea", finding:"Finding", lead:"Lead", setting:"Setting", change:"Change", brief:"Brief"};
 const BUILTIN_TYPES = new Set(Object.keys(TYPES));
 const PLURAL = {story:"Stories"};
 const OPEN = new Set(["proposed","open","default","challenged"]);
@@ -694,8 +997,9 @@ const SWITCHES = ["read","comment","add_nodes","link_move","invite","manage_role
 const SWITCH_LABEL = {read:"Read", comment:"Comment", add_nodes:"Add and change nodes", link_move:"Link and move nodes", invite:"Invite people",
   manage_roles:"Manage roles", run_agents:"Run agents", merge_low:"Merge low-risk changes", merge_high:"Merge high-risk changes", money:"Money",
   legal:"Terms and legal", change_rules:"Change rules", hand_on:"Hand on ownership"};
-// stored and shown, but nothing in Nodach does these yet (they move in with Briefs and safe rule changes, 226.6)
-const SWITCH_LATER = new Set(["run_agents","merge_low","merge_high","money","legal","change_rules","hand_on"]);
+// stored and shown, but nothing in Nodach does these yet (they move in with safe rule changes, 226.6); run_agents
+// steers Briefs (BQ-in-flight-briefs)
+const SWITCH_LATER = new Set(["merge_low","merge_high","money","legal","change_rules","hand_on"]);
 const BUILT_IN_ROLES = ["owner","member","guest","everyone"], OWNER_POS = 1000, AGENT_LIMITED = ["merge_high","hand_on"];
 const SHARE_SWITCHES = {viewer:["read"], commenter:["read","comment"], editor:["read","comment","add_nodes","link_move"]};
 const isAgentLogin = l => /^agent:/.test(String(l || "").trim().toLowerCase()) || String(l || "").trim().toLowerCase() === "service:deploy-check";
@@ -749,6 +1053,8 @@ function foldTeams(evs){
     if (ts) return T.switchesAt(login, ts, null, node).has("read");
     return T.levelOf(login, node) ? true : null; };
   T.supportOpen = (login, ts, now = Date.now()) => T.support.filter(x => x.teamspace === ts && x.by === login && Date.parse(x.at) <= now && now < x.until).reduce((a, x) => Math.max(a, x.until), 0) || null;
+  // BQ-in-flight-briefs: pausing, stopping, resuming or redirecting a Brief needs run_agents where it lives
+  T.canSteer = (login, node) => { const ts = T.itemSpace.get(node); return ts ? T.switchesAt(login, ts, null, node).has("run_agents") : !!S.owner; };
   T.canWriteNode = (login, node, kind) => { const ts = T.itemSpace.get(node), l = T.levelOf(login, node);
     const need = kind === "comment" || kind === "retract" ? "comment" : kind === "link" || kind === "node.move" ? "link_move" : "add_nodes";
     return ts ? T.switchesAt(login, ts, null, node).has(need) : l === "editor" || (need === "comment" && LEVEL_RANK[l] >= 2); };
@@ -849,7 +1155,7 @@ async function write(kind, item, body, opts={}){
   // Never write "before" something already seen: a device with a slow clock still lands after what it's responding to.
   const latest = S.events.length ? Date.parse(S.events[S.events.length-1].ts) : 0;
   const ts = new Date(Math.max(Date.now(), (isNaN(latest) ? 0 : latest) + 1)).toISOString();
-  const ev = {ts, kind, item:item||null, branch:S.branch, body:body||{},
+  const ev = {ts, kind, item:item||null, branch:opts.branch||S.branch, body:body||{},
               author:{id:S.me||"unknown", role:S.owner?"owner":"member", label:S.owner?"Nowed":"Member"}};
   if (S.profile) ev.author.profile = S.profile.id;   // B-profile-windows: every write names this window's profile
   const isPrivate = opts.private || (kind==="item.create" && body?.private) || (item && F.items.get(item)?.private);
@@ -893,11 +1199,14 @@ function renderBanners(){
   const b = [];
   if (S.asof) b.push(`<div class="banner"><b>Viewing ${S.asof==="0"?"the genesis record":"as of "+esc(S.asof.slice(0,16).replace("T"," "))}.</b> Nothing can be changed from the past. <button id="toLive">Return to live</button></div>`);
   if (S.branch !== "main") b.push(`<div class="banner">You're on branch <b class="mono">${esc(S.branch)}</b>. Changes here stay on this branch until it's merged into main. <button id="toMain">Back to main</button></div>`);
+  const sw = swActive();
+  if (sw) b.push(`<div class="banner" id="swBanner">Switch on: <b>${esc(sw.title)}</b>. ${String(sw.meta.rswitch.touches || "").includes("code") ? `Code nodes on its branch <span class="mono">${esc(sw.meta.rswitch.branch)}</span> run only for you` : "Nodes you drag on a planet move only for you, on its record branch,"} until you merge it. <button id="swBannerOff">Turn off</button></div>`);
   if (S.canWrite === false) b.push(`<div class="banner"><b>View only.</b> You can read everything and copy the context pack, but not change anything. Ask the owner for Contributor access to answer.</div>`);
   if (S.windowFull && S.olderState==="failed") b.push(`<div class="banner">This Studio has more than 1,000 changes and the older ones couldn't be loaded just now, so some items may look out of date. Reload to try again.</div>`);
   $("#banners").innerHTML = b.join("");
   const l = $("#toLive"); if (l) l.onclick = () => { S.asof = null; refresh(); };
   const m = $("#toMain"); if (m) m.onclick = () => { S.branch = "main"; refresh(); };
+  const o = $("#swBannerOff"); if (o) o.onclick = async () => { if (await write("status", sw.id, {status:"off"})) toast("Switch off: you see main's layout again."); };
 }
 
 /* ---------------------------------------------------------------- map */
@@ -1294,6 +1603,7 @@ function renderInspector(){
     <div class="row"><span class="mono mute">studio/${esc(it.id)}@${it.history.length-1}</span><button class="link" id="copyAddr">copy address</button></div>
     ${moveRow(it)}
     <div class="body" id="inspBody" data-nodach-part="item.body">${bodyLines(it.body)}</div>
+    ${wordsThenHtml(it)}
     ${it.sketch?`<img src="${it.sketch}" alt="Sketch attached to ${esc(it.id)}" style="border:1px solid var(--line);border-radius:8px">`:""}
     ${showSection(it)}
     ${liveSection(it)}
@@ -1363,6 +1673,89 @@ function renderAsk(){
     if (id){ toast("Recorded "+codeOf(it.id), [id]); if (/^(ok|yes|agreed?)$/i.test(inp.value.trim()) && it.type!=="question" && editor()) await write("status", it.id, {status:"agreed"}); } });
   $("#askList").querySelectorAll("[data-open]").forEach(b => b.onclick = () => select(b.dataset.open));
 }
+/* ---------------------------------------------------------------- In flight (BQ-in-flight-briefs; 215b a, 215c c, 221c a)
+   A Brief is an item of type brief: goal, done means, limits (may touch, risk), who, budget, deadline in its meta.
+   Pause, stop and resume are status events; a redirect and an agent's report are comments ({redirect:true},
+   {report:{did, why}}). The hub refuses a session tied to a paused or stopped Brief (hub_core::briefs); this page shows
+   the state and offers the controls only to whoever holds Run agents where the Brief lives. */
+const BRIEF_FINISHED = new Set(["done","stopped","withdrawn"]);
+const BRIEF_STATE = {open:"Open, not picked up", running:"Running", paused:"Paused", stopped:"Stopped", done:"Done"};
+function briefNotes(i){
+  const live = i.comments.filter(h => !h.gone && !h.reverted);
+  return {redirect: live.filter(h => h.body?.redirect === true).pop() || null, report: live.filter(h => h.body?.report).pop() || null,
+          reports: live.filter(h => h.body?.report).length};
+}
+// sessions working on a Brief now: claims that name it (begin_answer brief) or claim it, not released, not expired
+function briefClaims(id, now = Date.now()){
+  const released = new Set(S.events.filter(e => e.kind === "session.release").map(e => e.body?.session));
+  return S.events.filter(e => e.kind === "session.claim" && (e.body?.brief === id || (e.body?.items || []).includes(id))
+    && !released.has(e.body?.session) && Number(e.body?.until_ms || 0) > now);
+}
+const briefs = () => [...F.items.values()].filter(i => i.type === "brief");
+const briefWho = a => { const w = who(a); return w === "A member" || w === "Someone" ? (loginOf(a?.id) || w) : w; };
+function briefCard(i){
+  const m = i.meta || {}, n = briefNotes(i), claims = briefClaims(i.id), steer = TEAMS.canSteer(myLogin(), i.id) && S.canWrite !== false;
+  const lim = m.limits || {}, touch = Array.isArray(lim.touch) ? lim.touch.join(", ") : (lim.touch || "");
+  const holder = claims.length ? claims.map(c => `${esc(loginOf(c.author?.id))} <span class="mono mute">${esc(c.body.session)} · ${esc(c.body.role || "")} · since ${esc((c.ts || "").slice(11, 16))}</span>`).join("<br>")
+    : `<span class="mute">nobody right now</span>`;
+  const rep = n.report ? `<b>${esc(briefWho(n.report.author))}</b> <span class="mute mono">${esc((n.report.ts || "").slice(0, 16).replace("T", " "))}</span>: ${esc(n.report.body.text || "")}`
+    + (n.report.body.report?.did ? `<br><span class="mute">did:</span> ${esc(n.report.body.report.did)}` : "") + (n.report.body.report?.why ? ` <span class="mute">· why:</span> ${esc(n.report.body.report.why)}` : "")
+    : `<span class="mute">no report yet</span>`;
+  const st = i.status, paused = st === "paused";
+  return `<li class="card${S.sel === i.id ? " sel" : ""}" data-brief="${esc(i.id)}">
+    <div class="row"><span class="pill" data-bstate="${esc(st)}" style="color:${paused ? "var(--warn)" : st === "running" ? "var(--ok)" : "var(--mute)"}">${esc(BRIEF_STATE[st] || st)}</span>
+      <span class="eyebrow">Brief · ${esc(i.id)}${TEAMS.itemSpace.get(i.id) ? " · " + esc(TEAMS.spaces.get(TEAMS.itemSpace.get(i.id))?.label || TEAMS.itemSpace.get(i.id)) : ""}</span><span class="spacer"></span>
+      <span class="mute mono">${m.deadline ? "due " + esc(m.deadline) : ""}</span></div>
+    <h3>${esc(i.title)}</h3>
+    <dl class="kv" style="font-size:13px;display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:0">
+      <dt class="mute">Goal</dt><dd>${esc(m.goal || i.body || "")}</dd>
+      <dt class="mute">Done means</dt><dd>${esc(m.done_means || "")}</dd>
+      <dt class="mute">Limits</dt><dd>${touch ? "may touch " + esc(touch) : "no limit set"} · risk ${esc(lim.risk || "not set")}</dd>
+      <dt class="mute">Who</dt><dd>${esc(m.holder || "anyone")}${m.budget ? " · budget " + esc(m.budget) : ""}</dd>
+      <dt class="mute">Holding it now</dt><dd data-bclaims>${holder}</dd>
+      <dt class="mute">Last report</dt><dd data-breport>${rep}${n.reports > 1 ? ` <span class="mute">(${n.reports} reports)</span>` : ""}</dd>
+      ${n.redirect ? `<dt class="mute">Redirected</dt><dd data-bredirect>${esc(n.redirect.body.text || "")} <span class="mute">· ${esc(briefWho(n.redirect.author))}, ${esc((n.redirect.ts || "").slice(0, 16).replace("T", " "))}</span></dd>` : ""}
+    </dl>
+    <div class="row" style="flex-wrap:wrap;gap:6px">
+      ${steer ? `${paused ? `<button data-bsteer="running">Resume</button>` : `<button data-bsteer="paused">Pause</button>`}<button data-bsteer="stopped">Stop</button><button data-bsteer="done">Mark done</button>
+        <input data-bredir placeholder="Redirect: the new direction" style="flex:1;min-width:180px"><button data-bredirgo>Redirect</button>`
+        : `<span class="mute" data-bnosteer>Pausing, stopping or redirecting needs Run agents here.</span>`}
+      <span class="spacer"></span><button data-bopen>Open</button>
+    </div></li>`;
+}
+function renderFlight(){
+  const all = briefs(), open = all.filter(i => !BRIEF_FINISHED.has(i.status)).reverse(), done = all.length - open.length;
+  $("#flightList").innerHTML = open.length ? open.map(briefCard).join("") : '<li class="empty">Nothing in flight. Write a Brief to hand work to a person or an agent.</li>';
+  $("#flightDone").textContent = done ? `${done} finished or stopped Brief${done > 1 ? "s" : ""} (List view, type Brief).` : "";
+  // where a new Brief may live: Home (owners) and every teamspace where I may add Briefs
+  const opts = [...TEAMS.spaces.values()].filter(t => TEAMS.switchesAt(myLogin(), t.id, "brief", null).has("add_nodes")).map(t => [t.id, t.label]);
+  if (S.owner) opts.unshift(["", "Home"]);
+  const sel = $("#bfSpace"), cur = sel.value; sel.innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+  if (opts.some(([v]) => v === cur)) sel.value = cur; else if (S.ts && opts.some(([v]) => v === S.ts)) sel.value = S.ts;
+  $("#flightList").querySelectorAll("[data-brief]").forEach(li => {
+    const id = li.dataset.brief;
+    li.querySelector("[data-bopen]").onclick = () => select(id);
+    li.querySelectorAll("[data-bsteer]").forEach(b => b.onclick = async () => { const to = b.dataset.bsteer;
+      const w = await write("status", id, {status: to}); if (w){ toast({paused:"Paused: the agent stops at its next step.", running:"Resumed.", stopped:"Stopped: it won't resume.", done:"Marked done."}[to], [w]); refreshView(); } });
+    const go = li.querySelector("[data-bredirgo]");
+    if (go) go.onclick = async () => { const inp = li.querySelector("[data-bredir]"), text = inp.value.trim(); if (!text){ inp.focus(); return; }
+      const w = await write("comment", id, {text, redirect: true}); if (w){ toast("Redirected: the agent reads it at its next step.", [w]); refreshView(); } };
+  });
+}
+$("#bfCreate").onclick = async () => {
+  const title = $("#bfTitle").value.trim(), goal = $("#bfGoal").value.trim();
+  if (!title || !goal){ $("#bfNote").textContent = "A Brief needs a title and a goal."; return; }
+  const d = new Date(), stamp = d.toISOString().slice(2, 10).replaceAll("-", "") + "-" + Math.random().toString(36).slice(2, 6);
+  const id = "BRIEF-" + stamp, ts = $("#bfSpace").value;
+  const touch = $("#bfTouch").value.split(",").map(x => x.trim()).filter(Boolean);
+  const meta = {goal, done_means: $("#bfDone").value.trim(), limits: {touch, risk: $("#bfRisk").value}, holder: $("#bfHolder").value.trim(),
+                budget: $("#bfBudget").value.trim(), deadline: $("#bfDeadline").value};
+  const body = {id, type: "brief", title, body: goal, status: "open", refs: [], meta}; if (ts) body.teamspace = ts;
+  const w = await write("item.create", null, body);
+  if (w){ for (const k of ["#bfTitle","#bfGoal","#bfDone","#bfTouch","#bfHolder","#bfBudget","#bfDeadline"]) $(k).value = "";
+    $("#bfNote").textContent = `Created ${id}. An agent starts it with: begin_answer … brief: "${id}".`; toast(`Brief ${id} created`, [w]); refreshView(); }
+};
+
 /* ---------------------------------------------------------------- my queue (AS3) */
 // Waiting on Nowed: open questions and decision packs (Q-, Q-PACK-) and anything whose lane is "nowed", that have no
 // answer since they were last asked or edited. Settled statuses drop out. Read-only: it never writes.
@@ -1482,6 +1875,44 @@ $("#mergeGo").onclick = async () => { if (S.branch==="main") return;
   const id = await write("branch.merge", null, {name:S.branch, into:"main"}); if (id){ toast(S.branch+" merged into main"); S.branch="main"; refresh(); } };
 
 /* ---------------------------------------------------------------- pack */
+/* BQ-term-dating rules 5 and 7 (356a, 357a a). Old records keep their words; when a word's meaning changes, a reader
+   still learns what it meant on the record's date. Two sources on the Definitions planet, the same as the hub's
+   terms.rs: a split (a DEF- node with meta.formerly [{word, until}]: before 'until' the word meant that node) and a
+   dated edit of a DEF- node's meaning. */
+function termChanges(){
+  const out = [], day = ts => String(ts || "").slice(0, 10);
+  for (const it of F.items.values()){
+    if (!it.id.startsWith("DEF-")) continue;
+    let body = it.history.find(h => h.kind === "item.create" || h.kind === "genesis")?.body?.body ?? "";
+    for (const h of it.history) if (h.kind === "item.edit" && !h.gone && typeof h.body?.body === "string"){
+      if (body && h.body.body !== body) out.push({word:it.title.toLowerCase(), until:day(h.ts), meant:body.slice(0, 200), old:null, now:it.id});
+      body = h.body.body; }
+  }
+  for (const it of F.items.values()) for (const f of (it.id.startsWith("DEF-") && it.meta?.formerly) || []){
+    const word = String(f.word || "").toLowerCase(), until = String(f.until || ""); if (!word || !until) continue;
+    const now = [...F.items.values()].find(x => x.id.startsWith("DEF-") && x.title.toLowerCase() === word)?.id || null;
+    for (let i = out.length - 1; i >= 0; i--) if (out[i].word === word && out[i].until === until) out.splice(i, 1);
+    out.push({word, until, meant:`${it.title}: ${it.body.slice(0, 160)}`, old:it.id, now});
+  }
+  return out.sort((a, b) => a.until < b.until ? -1 : a.until > b.until ? 1 : a.word.localeCompare(b.word));
+}
+function wordsThen(text, ts){
+  const d = String(ts || "").slice(0, 10), low = String(text || "").toLowerCase(), seen = new Set(), out = [];
+  if (!d) return out;
+  for (const c of termChanges()){
+    if (d >= c.until || seen.has(c.word)) continue;
+    const re = new RegExp(`(^|[^\\p{L}\\p{N}_-])${c.word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}\\p{N}_-])`, "u");
+    if (re.test(low)){ seen.add(c.word); out.push(c); }
+  }
+  return out;
+}
+function wordsThenHtml(it){
+  const created = it.history.find(h => h.kind === "item.create" || h.kind === "genesis")?.ts || "";
+  const ns = wordsThen(it.title + "\n" + it.body, created);
+  return ns.length ? `<div class="mute" id="inspTerms" data-nodach-part="item.terms" style="font-size:13px">On this record's date (${esc(created.slice(0, 10))}): ${ns.map(n =>
+    `<b>${esc(n.word)}</b> meant ${esc(n.meant)}${n.old ? ` <button class="link" data-go="${esc(n.old)}">${esc(n.old)}</button>` : ""} (changed ${esc(n.until)})`).join("; ")}.</div>` : "";
+}
+
 function renderPack(){
   const withPriv = $("#packPriv").checked;
   const all=[...F.items.values()].filter(i => withPriv || !i.private), by = t => all.filter(i=>typeKey(i.type)===t), L = [];
@@ -1492,6 +1923,10 @@ function renderPack(){
   L.push("", "## Decisions"); by("decision").forEach(i => L.push(`${i.id} (${i.status}) ${i.body.split("\n")[0]}`));
   L.push("", "## Stories"); by("story").forEach(i => L.push(`${i.id} (${i.status}) ${i.title}`));
   L.push("", "## Terms"); by("term").forEach(i => L.push(`${codeOf(i.id)} ${i.title} (${i.status}): ${i.body.split("\n")[0]}`));
+  // BQ-term-dating rule 7: a reader of this pack learns which words changed, so old items aren't misread
+  const tc = termChanges();
+  if (tc.length){ L.push("", "## Words that changed (an item older than the date uses the old meaning)");
+    tc.forEach(c => L.push(`"${c.word}" until ${c.until} meant: ${c.meant}${c.old ? ` (now ${c.old})` : ""}${c.now ? `; since then see ${c.now}` : ""}`)); }
   L.push("", "## Assets"); by("asset").forEach(i => L.push(`${i.id} ${i.title}: ${i.body}`));
   const rest = all.filter(i=>["idea","finding","lead"].includes(typeKey(i.type)));
   if (rest.length){ L.push("", "## Ideas, leads and findings"); rest.forEach(i => L.push(`${i.id} (${i.status}) ${i.title}: ${i.body.split("\n")[0]}`)); }
@@ -2106,9 +2541,9 @@ $("#tyAdd").onclick = async () => {
   if (id){ for (const k of ["#tyKey","#tyLabel"]) $(k).value = ""; $("#tyNote").textContent = proposed ? `Proposed as ${proposed}. It applies only on staging.` : `Added ${label}.`; toast(proposed ? `Type ${label} proposed` : `Type ${label} added`, [id]); } };
 
 /* ---------------------------------------------------------------- views + time */
-const VIEWS = ["map","command","list","ask","queue","capture","tree","pack","money","hub","runs","builders","self","explore","spaces","usage"];
+const VIEWS = ["map","command","list","ask","queue","flight","capture","tree","pack","money","hub","runs","builders","self","explore","spaces","usage"];
 /* NAV-2: sections are saved filters over one graph. Private is home and reaches everything; each view has one section. */
-const SECTIONS = {private:["map","list","tree","queue","ask","capture","pack"], teams:["spaces","builders","money","hub"], settings:["runs","usage","self"],
+const SECTIONS = {private:["map","list","tree","queue","flight","ask","capture","pack"], teams:["spaces","builders","money","hub"], settings:["runs","usage","self"],
   search:["command"], explore:["explore"]};
 const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).flatMap(([k, vs]) => vs.map(v => [v, k])));
 function show(v){ if (!VIEWS.includes(v)) v = "map"; if (v === "spaces" && tsCanvasOk()) return teamsWorld(S.ts); S.view=v; document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-current", b.dataset.v===v));
@@ -2274,7 +2709,8 @@ function avatarInitial(){ const nm = S.me ? (S.names[S.me] || (S.owner ? "Nowed"
   $("#avatarBtn").textContent = nm ? nm.trim()[0].toUpperCase() : "·"; }
 /* Classic tabs (Settings): the old tab row and rail, kept until each move is verified. One element per control: it moves. */
 function placeControls(){
-  const classic = !!$("#classicTabs").checked, hdr = $("#hdr");
+  // the saved choice decides, not the checkbox: a reload can restore the box's old state after this page set it
+  const classic = store.get("classicTabs") === "1", hdr = $("#hdr"); $("#classicTabs").checked = classic;
   hdr.classList.toggle("classic", classic); $("#classicRow").hidden = !classic;
   if (classic) hdr.dataset.open = "true"; else { hdr.dataset.open = "false"; NAV.menuOpen(false); }
   for (const el of [...document.querySelectorAll("[data-home]")]){
@@ -2294,10 +2730,12 @@ $("#asof").oninput = e => { const evs=[...S.events].sort(byTsThenId); const v=+e
   S.asof = v>=evs.length ? null : (v===0 ? "0" : evs[v-1].ts); refresh(); };
 $("#theme").onclick = () => { const r=document.documentElement, dark=matchMedia("(prefers-color-scheme: dark)").matches;
   r.dataset.theme = (r.dataset.theme || (dark?"dark":"light"))==="dark" ? "light" : "dark"; renderMap(false); if (S.view==="tree") renderTree(); if (S.view==="capture") redraw(); };
-function refreshView(){ if (S.view==="map") renderMap(false); if (S.view==="list") renderList(); if (S.view==="ask") renderAsk(); if (S.view==="queue") renderQueue(); if (S.view==="tree") renderTree(); if (S.view==="pack") renderPack(); if (S.view==="money") renderMoney(); if (S.view==="hub") renderHub(); if (S.view==="runs") renderRuns(); if (S.view==="builders") renderBuilders(); if (S.view==="self") renderSelf(); if (S.view==="command") renderCommands(); if (S.view==="spaces") renderSpaces(); if (S.view==="usage") renderUsage(); }
+function refreshView(){ if (S.view==="map") renderMap(false); if (S.view==="list") renderList(); if (S.view==="ask") renderAsk(); if (S.view==="queue") renderQueue(); if (S.view==="flight") renderFlight(); if (S.view==="tree") renderTree(); if (S.view==="pack") renderPack(); if (S.view==="money") renderMoney(); if (S.view==="hub") renderHub(); if (S.view==="runs") renderRuns(); if (S.view==="builders") renderBuilders(); if (S.view==="self") renderSelf(); if (S.view==="command") renderCommands(); if (S.view==="spaces") renderSpaces(); if (S.view==="usage") renderUsage(); }
 function refresh(){
   if (S.bulk) return;   // a bulk action redraws once at the end
   CODES = stableCodes(); F = fold();
+  // a pasted link to a node that came before the data opens as soon as the data has it, not on some later map redraw
+  if (S.worldPendingSel && F.items.has(S.worldPendingSel)){ const id = S.worldPendingSel; S.worldPendingSel = null; setTimeout(() => select(id)); }
   const n = S.events.length, a = $("#asof"); a.max = n; if (!S.asof) a.value = n;
   $("#when").textContent = S.asof ? (S.asof==="0" ? "genesis" : "as of "+S.asof.slice(5,16).replace("T"," ")) : "live";
   $("#when").className = "status " + (S.asof ? "past" : "live");
@@ -2307,6 +2745,7 @@ function refresh(){
   sel.innerHTML = names.map(x => `<option value="${esc(x)}">${esc(x)}${bs[x].merged?" (merged)":""}</option>`).join(""); if (!names.includes(S.branch)) S.branch = "main"; sel.value = S.branch;
   renderBanners(); buildFilters(); badge(); refreshView(); if (S.sel) renderInspector(); avatarInitial();
   window.NodachLive?.render();
+  window.NodachK1?.sync();
 }
 
 /* ---------------------------------------------------------------- addresses (D-074): space/item@version#line */
@@ -2788,6 +3227,29 @@ async function worldAct(act, card, b){
   const PROF = /^[A-Za-z0-9_.:-]{1,80}$/;
   b.disabled = true;
   try {
+    if (act === "swnew"){ const title = val("wcSwTitle"), ends = val("wcSwEnds"), touches = val("wcSwTouches") === "code" ? "code" : "layouts";
+      if (!S.owner) return note("In this first version only the hub's owner makes switches.");
+      if (!title) return note("Say what the switch changes.");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(ends) || ends < swToday()) return note("Pick an end date from today on.");
+      const sid = "SW-" + Date.now().toString(36), branch = "sw-" + sid.slice(3).toLowerCase();
+      if (!await write("branch.create", null, {name:branch, fork_ts:new Date().toISOString(), from:"main", switch:sid}, {branch:"main"})) return;
+      if (await write("item.create", null, {id:sid, type:"setting", title, status:"on", refs:["D-switches"],
+          body:touches === "code" ? `Switch: ${title}. It changes code nodes only: versions on its branch ${branch} run only for its owner while it's on, after their approval; merging makes them everyone's (BQ-k1-host).`
+            : `Switch: ${title}. It changes layouts only, and only its owner sees it while it's on (BQ-switches slice 1).`,
+          meta:{rswitch:{branch, owner:S.me, audience:"owner", touches, ends}}}, {branch:"main"}))
+        done(["wcSwTitle", "wcSwEnds", "wcSwTouches"], touches === "code" ? `Switch on. Code nodes written to its branch ${branch} run only for you, once you approve them.` : "Switch on. Drag nodes on any planet: only you see where they land.");
+      return; }
+    if (["swon", "swoff", "swmerge", "swend"].includes(act)){ const it = F.items.get(b.dataset.sw); if (!it) return;
+      if (!swMine(it)) return note("Only its owner can do that.");
+      const st = swState(it);
+      if (act === "swon" && st !== "off") return note(st === "expired" ? "Its end date has passed. Merge it or end it." : "It's already " + st + ".");
+      if (act === "swmerge"){ if (!["on", "off", "expired"].includes(st)) return note("It's already " + st + ".");
+        if (!await write("branch.merge", null, {name:it.meta.rswitch.branch, into:"main", switch:it.id}, {branch:"main"})) return; }
+      const to = {swon:"on", swoff:"off", swmerge:"merged", swend:"ended"}[act];
+      if (await write("status", it.id, {status:to}, {branch:"main"})){ delete S.ctlNote[id];
+        const what = it.meta.rswitch.touches === "code" ? "code nodes" : "layouts";
+        toast({on:`Switch on: only you see its ${what}.`, off:`Switch off: you see main's ${what}.`, merged:`Merged: everyone now sees its ${what}.`, ended:`Ended: its ${what} are dropped.`}[to]); refresh(); }
+      return; }
     if (act === "create"){ if (!val("wcLabel")) return note("Give the teamspace a name.");
       if (await createSpace(card.querySelector("#wcLabel"), card.querySelector("[data-note]"))){ delete S.ctlTyped.wcLabel; delete S.ctlNote[id]; } return; }
     if (act === "join") return joinSpace(b.dataset.ts, b.dataset.prof, T);
@@ -2913,7 +3375,9 @@ async function downloadTeamspace(id){
    other teamspaces on this hub. The teamspace page (#v-spaces) is only the fallback where the map can't load.
    (The separate teamspace map of B-teamspace-graph, #79, is gone: 154c b, each old view goes when its map version lands.) */
 const tsCanvasOk = () => !!window.NodachCanvas && !S.classicMap;
-function tsItemData(it){ const c = codeOf(it.id); return {label:(c && c !== it.id ? c + " · " : "") + it.id, title:(it.title || "").slice(0, 90), type:typeKey(it.type)}; }
+function tsItemData(it){ const c = codeOf(it.id);
+  const title = it.type === "term" && it.body ? it.title + ": " + it.body : it.title || "";   // a definition shows its meaning
+  return {label:(c && c !== it.id ? c + " · " : "") + it.id, title:title.slice(0, 90), type:typeKey(it.type)}; }
 /* ---------------------------------------------------------------- one map you travel (BQ-slice-home-insydr U2, CON-world-model 176c a)
    Galaxy > system > planet > node, drawn from what this page may read (the hub filters per person, U1; F and TEAMS
    here). Systems: Home (every node you can read outside teamspaces) and each teamspace you are in or have support
@@ -2922,6 +3386,61 @@ function tsItemData(it){ const c = codeOf(it.id); return {label:(c && c !== it.i
    the detail panel. Nothing here writes. The as-of slider works as everywhere: F is folded as of that point and
    systems created later aren't drawn yet. */
 S.world = null;   // {sys: system id or null (galaxy), planet: planet key or null, node: canvas id or null}
+/* BQ-switches slice 1 (D-switches, 325a a; DEF-switch). A switch is a node (SW-…, meta.rswitch) on Home's Switches planet:
+   what it changes, its owner, its audience (slice 1: the owner only), what it touches (slice 1: layouts, i.e. where nodes sit
+   on a planet) and its end date. Creating it forks a record branch (branch.create) and turns it on; on, off, merged and ended
+   are status events, so each click is on the record like any answer. While it's on, the owner's drags on any planet are
+   canvas.layout events written to the switch's branch, and only the owner's page applies them; everyone else folds main.
+   Merge is branch.merge (the layouts become main's); ending it, or its end date passing, leaves the branch unmerged.
+   (Not the access SWITCHES of BQ-access-model, which are permissions a role holds.) */
+const SW_DAYS = 14, SW_WORD = {on:"ON", off:"OFF", expired:"ENDED (date passed)", merged:"MERGED", ended:"ENDED", withdrawn:"WITHDRAWN"};
+const swAll = () => [...F.items.values()].filter(i => i.meta?.rswitch);
+const swMine = it => !!S.me && it.meta.rswitch.owner === S.me;
+const swToday = () => new Date().toISOString().slice(0, 10);
+function swState(it){
+  if (["merged","ended","withdrawn"].includes(it.status)) return it.status;
+  if ((it.meta.rswitch.ends || "9999-12-31") < swToday()) return "expired";
+  return it.status === "on" ? "on" : "off";
+}
+// the switch whose layouts this page shows: mine, on and not past its end date (the latest one turned on wins)
+function swActive(){
+  let best = null, at = "";
+  for (const it of swAll()) if (swMine(it) && swState(it) === "on"){
+    const t = [...it.history].reverse().find(h => h.kind === "status" || h.kind === "item.create")?.ts || "";
+    if (t >= at){ best = it; at = t; } }
+  return best;
+}
+// saved places on one planet (board "planet:<system>:<planet>"): main's, then the active switch's branch on top
+function worldPos(board){
+  const br = swActive()?.meta.rswitch.branch, pos = {};
+  const evs = F.evs.filter(e => e.kind === "canvas.layout")
+    .concat(br ? S.events.filter(e => e.branch === br && e.kind === "canvas.layout" && (!S.asof || e.ts <= S.asof)) : [])
+    .sort((a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0);
+  for (const e of evs) if (e.body?.board === board)
+    for (const [id, xy] of Object.entries(e.body.moves || {})) if (Array.isArray(xy) && isFinite(xy[0]) && isFinite(xy[1])) pos[id] = [+xy[0], +xy[1]];
+  return pos;
+}
+async function swMove(sw, board, moves){ if (writable()) await write("canvas.layout", null, {board, moves}, {branch:sw.meta.rswitch.branch}); }
+function swBody(it){
+  const r = it.meta.rswitch, st = swState(it), mine = swMine(it), can = mine && writable();
+  const btn = (act, label, primary) => `<button ${primary ? 'class="primary" ' : ""}data-act="${act}" data-sw="${esc(it.id)}" ${can ? "" : "disabled"}>${label}</button>`;
+  const live = st === "on" || st === "off", acts = st === "on" ? btn("swoff", "Turn off") : st === "off" ? btn("swon", "Turn on", true) : "";
+  return `<p>${esc(it.title)}</p>
+    <p class="mute">Owner ${esc(r.owner)} · who sees it: ${r.audience === "owner" ? "only its owner" : esc(r.audience)} · touches: ${esc(r.touches)} · record branch <span class="mono">${esc(r.branch)}</span> · ends ${esc(r.ends)}</p>
+    ${st === "expired" ? `<p>Its end date has passed, so it's off. Merge it to keep its layouts, or end it.</p>` : ""}
+    ${st === "merged" ? `<p>Merged into main: everyone sees its layouts.</p>` : st === "ended" ? `<p>Ended: its branch was left unmerged, so nobody sees its layouts.</p>` : ""}
+    ${live || st === "expired" ? `<div class="row">${acts}${btn("swmerge", "Merge into main")}${btn("swend", "End it")}</div>` : ""}
+    ${st === "on" ? `<p class="mute">While it's on, drag nodes on any planet: only you see where they land.</p>` : ""}
+    ${!mine ? `<p class="mute">Only its owner can turn it on, merge it or end it.</p>` : ""}${ctlNoteHtml("sw:" + it.id)}`;
+}
+function swNewBody(){
+  const can = S.owner && writable(), ends = ctlTyped("wcSwEnds", new Date(Date.now() + SW_DAYS * 864e5).toISOString().slice(0, 10));
+  return `<p class="mute">A switch tries a new layout on production. While it's on, only you see it. Merging it makes it everyone's; ending it throws it away.</p>
+    ${ctlIn("wcSwTitle", "What it changes, e.g. Definitions grouped by section", {max:120, dis:!can, label:"What the switch changes"})}
+    <div class="row"><label>Touches ${ctlSel("wcSwTouches", [["layouts", "Layouts"], ["code", "Code nodes"]], "layouts", "What the switch touches")}</label></div>
+    <div class="row"><label>Ends <input id="wcSwEnds" type="date" aria-label="End date" value="${esc(ends)}"${can ? "" : " disabled"}></label>
+    <button class="primary" data-act="swnew" ${can ? "" : "disabled"}>Create and turn on</button></div>${ctlNoteHtml("ctl:switch")}`;
+}
 const WORLD_ORDER = ["decision","question","finding","lead","story","term","asset","idea","setting","change"];
 function worldModel(){
   const T = TEAMS || foldTeams(S.events), me = myLogin(), spaces = new Set(T.spaces.keys()), out = [];
@@ -2937,6 +3456,23 @@ function worldModel(){
   }
   return out;
 }
+/* 310a a: every attempt to put main on production, oldest first, from RUNS-hub-deploy's run records: deployed, failed,
+   or not deployed because the checks on main failed (recorded since this build). The newest deployed one is live. */
+function deliveryChain(){
+  const it = F.items.get("RUNS-hub-deploy"); if (!it) return [];
+  const runs = it.comments.filter(h => !h.gone && h.body && (h.body.build || h.body.sha)).map(h => ({ts:h.ts, b:h.body}));
+  runs.sort((a, b) => a.ts < b.ts ? -1 : 1);
+  const lastOk = [...runs].reverse().find(r => r.b.outcome === "success");
+  return runs.slice(-24).map((r, i) => {
+    const build = r.b.build || r.b.sha, state = r.b.outcome === "success" ? "deployed" : r.b.outcome === "skipped" ? "skipped" : "failed";
+    return {id:"dl:" + build + ":" + i, build, state, live:r === lastOk, ts:r.ts, text:r.b.text || "", title:r.b.title || "", run:r.b.run_url || "", replaced:r.b.replaced || ""};
+  });
+}
+
+// glossary terms (DEF-) in the glossary's own order, then any other term nodes
+// (superseded ones last: the 4 Nov T- terms each point to the DEF- node that replaced them)
+const defsOrder = xs => [...xs].sort((a, b) => (a.status === "superseded") - (b.status === "superseded")
+  || (a.meta?.order ?? 1e6) - (b.meta?.order ?? 1e6) || a.id.localeCompare(b.id));
 function worldPlanets(s){
   const pl = [];
   if (s.kind === "teamspace"){
@@ -2948,21 +3484,29 @@ function worldPlanets(s){
     pl.push({key:"money", label:"Money", type:"setting", items:s.items.filter(i => i.meta?.money_rules)});
   }
   const steps = s.items.filter(i => i.meta?.step && !i.meta?.money_rules);   // W1c: planned automation steps get their own planet
-  const rest = s.items.filter(i => !i.meta?.money_rules && !i.meta?.step);
-  for (const t of WORLD_ORDER){ const xs = rest.filter(i => typeKey(i.type) === t); if (xs.length) pl.push({key:"t:" + t, label:PLURAL[t] || TYPES[t] + "s", type:t, items:xs}); }
+  const sws = s.items.filter(i => i.meta?.rswitch);                           // BQ-switches: switches get their own planet
+  const rest = s.items.filter(i => !i.meta?.money_rules && !i.meta?.step && !i.meta?.rswitch);
+  for (const t of WORLD_ORDER){ const xs = rest.filter(i => typeKey(i.type) === t); if (!xs.length) continue;
+    // BQ-definitions-planet (319c a): terms are the Definitions planet, one node per word; engine/GLOSSARY.md is generated from it
+    if (t === "term") pl.push({key:"definitions", label:"Definitions", type:t, items:defsOrder(xs)});
+    else pl.push({key:"t:" + t, label:PLURAL[t] || TYPES[t] + "s", type:t, items:xs}); }
   if (steps.length) pl.push({key:"steps", label:"Automation", type:"change", items:steps});
+  if (s.kind === "home" && (sws.length || S.owner)) pl.push({key:"switches", label:"Switches", type:"setting", switches:sws});
   if (s.shared.length) pl.push({key:"shared", label:"Shared in", type:"asset", items:s.shared});
-  for (const p of pl) p.count = (p.profiles || p.roles || p.items).length;
+  // 310a a: the delivery chain, drawn from the deploy records the hub already keeps (RUNS-hub-deploy)
+  if (s.kind === "home"){ const d = deliveryChain(); if (d.length) pl.push({key:"delivery", label:"Delivery", type:"change", delivery:d}); }
+  for (const p of pl) p.count = (p.profiles || p.roles || p.items || p.delivery || p.switches).length;
   return pl;
 }
 const worldNodes = s => s.items.length + s.shared.length;
 const planetCount = p => `${p.count} ${p.profiles ? "profile" : p.roles ? "role" : "node"}${p.count === 1 ? "" : "s"}`;
-const openable = id => /^(sys|ctl|prof|role):/.test(id || "");
+const openable = id => /^(sys|ctl|prof|role|dl|sw):/.test(id || "");
 function enterWorld(){ S.world = {sys:null, planet:null, node:null}; S.sel = null; S.worldFly = false; if (S.view !== "map") show("map"); renderMap(true); }
 function worldGo(sys, planet){ S.world = {sys, planet:planet || null, node:null}; S.worldOpen = null; S.sel = null; S.worldFly = true; renderMap(true); }
 /* W0: every place has an address, #/<system>/<planet>/<node> (#/ alone is the Galaxy), so Back, reload and pasted links
    land on the same place. Item addresses (#D-001) keep working: they fly to the node's place. */
-const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => ["members","roles","money","shared","steps"].includes(slug) ? slug : "t:" + slug;
+const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => slug === "term" ? "definitions"   // old Terms links land on Definitions
+  : ["members","roles","money","shared","steps","delivery","definitions","switches"].includes(slug) ? slug : "t:" + slug;
 function worldAddress(w){ return "#/" + [w.sys, w.sys && w.planet && planetSlug(w.planet), w.sys && w.planet && w.node].filter(Boolean).map(encodeURIComponent).join("/"); }
 function parseWorld(hash){
   if (!/^#\//.test(hash || "")) return null;
@@ -3010,6 +3554,47 @@ function worldBar(s, pl){
   bar.innerHTML = `<span class="chip" id="worldCrumbs">${crumbs.join(" › ")}</span><span class="chip mute" id="worldWhere">${where}</span>`;
   bar.querySelectorAll("[data-wgo]").forEach(b => b.onclick = () => worldGo(b.dataset.wgo || null, b.dataset.wpl));
 }
+/* 309c a: a planet whose nodes link to each other is laid out by its links, left to right: whatever a node points to sits
+   in a column to its right (causes before effects, steps in order), and each column is ordered to sit near what feeds
+   it, so lines cross less. Loops are broken where they close, so a cycle still draws. A planet with no links keeps the
+   plain grid. Returns Map(id -> [x, y]) or null. */
+function flowLayout(items){
+  // a withdrawn node is still drawn, but no longer shapes the layout
+  const live = i => !["withdrawn","superseded"].includes(i.status);
+  const ids = new Set(items.filter(live).map(i => i.id)), out = new Map(items.map(i => [i.id, live(i) ? (i.refs || []).filter(r => ids.has(r) && r !== i.id) : []]));
+  if (![...out.values()].some(a => a.length)) return null;
+  const inc = new Map(items.map(i => [i.id, []]));
+  for (const [s, ts] of out) for (const t of ts) inc.get(t).push(s);
+  // drop the edges that close a loop (depth-first, roots first), keeping the rest as a DAG
+  const keep = new Map(items.map(i => [i.id, []])), state = new Map();
+  const visit = id => { state.set(id, 1); for (const t of out.get(id)) { if (state.get(t) === 1) continue; keep.get(id).push(t); if (!state.get(t)) visit(t); } state.set(id, 2); };
+  const roots = items.filter(i => !inc.get(i.id).length).map(i => i.id);
+  for (const id of [...roots, ...items.map(i => i.id)]) if (!state.get(id)) visit(id);
+  // longest path from the roots gives each node its column
+  const rank = new Map(items.map(i => [i.id, 0])), order = [], seen = new Set();
+  const topo = id => { if (seen.has(id)) return; seen.add(id); for (const t of keep.get(id)) topo(t); order.push(id); };
+  items.forEach(i => topo(i.id)); order.reverse();
+  for (const id of order) for (const t of keep.get(id)) rank.set(t, Math.max(rank.get(t), rank.get(id) + 1));
+  // then pull each node right, next to what it leads into (a guard sits just before the step it guards, not in column 0)
+  for (const id of [...order].reverse()) { const kids = keep.get(id); if (kids.length) rank.set(id, Math.max(rank.get(id), Math.min(...kids.map(k => rank.get(k))) - 1)); }
+  // unlinked nodes go in a column after the last
+  const linked = new Set([...out].flatMap(([s, ts]) => ts.length ? [s, ...ts] : []));
+  const last = Math.max(0, ...[...rank].filter(([id]) => linked.has(id)).map(([, r]) => r));
+  let k = 0;   // in columns of 12, so a planet with many loose nodes (Definitions) doesn't become one tall line
+  for (const i of items) if (!linked.has(i.id)) rank.set(i.id, last + 1 + Math.floor(k++ / 12));
+  const cols = [];
+  for (const i of items) (cols[rank.get(i.id)] ||= []).push(i.id);
+  // order each column by the average place of what feeds it (two sweeps)
+  const pos = new Map();
+  cols.forEach(c => c.forEach((id, k) => pos.set(id, k)));
+  for (let sweep = 0; sweep < 2; sweep++) cols.forEach((c, r) => { if (!r || !c) return;
+    const bc = id => { const f = inc.get(id).filter(s => rank.get(s) < r); return f.length ? f.reduce((a, s) => a + pos.get(s), 0) / f.length : pos.get(id); };
+    c.sort((a, b) => bc(a) - bc(b)); c.forEach((id, k) => pos.set(id, k)); });
+  const tallest = Math.max(...cols.map(c => (c || []).length)), res = new Map();
+  cols.forEach((c, r) => (c || []).forEach((id, k) => res.set(id, [r * 300, (k + (tallest - c.length) / 2) * 84])));
+  return res;
+}
+
 function renderWorld(relayout){
   const w = S.world, sys = worldModel();
   // a place not here (not loaded yet, not at this as-of, or not readable) shows the level above; its address is kept
@@ -3021,6 +3606,8 @@ function renderWorld(relayout){
   restoreInsp();   // the node card borrows #insp; give it back before React redraws the card
   worldBar(s, pl);
   const nodes = [], edges = [];
+  // BQ-switches: a planet of nodes remembers where they sit (board per planet); only a switch that's on can move them
+  const board = s && pl ? "planet:" + s.id + ":" + pl.key : null, sw = swActive(), movable = !!pl?.items && writable();
   const mk = (id, x, y, type, label, title, filled, extra) => nodes.push({id, type:"item", position:{x, y}, selected:id === w.node,
     data:{type, label, title, n:filled ? 1 : 0, open:false, closed:false, priv:false, dim:false, ...(extra || {})}});
   const edge = (a, b, label) => edges.push({id:a + ">" + b, source:a, target:b, label, style:{stroke:"var(--mute)", strokeWidth:1, strokeDasharray:"2 4"},
@@ -3062,6 +3649,23 @@ function renderWorld(relayout){
       pl.profiles.forEach((p, i) => ctl("prof:" + p.pid, Math.floor(i / ROWS) * 330, (i % ROWS) * 84, "story", "PROFILE · " + p.pid, p.role, {body:() => profileBody(s, p.pid)}));
       worldSystemControls(ctl, s, -420, 0, ["invite"]);
     }
+    else if (pl.delivery){   // 310a a: left to right in time; a red node is a merge that never reached production
+      hint = "Each node is one attempt to put main on production · red: it didn't get there · click one for why";
+      pl.delivery.forEach((d, i) => {
+        ctl(d.id, i * 300, d.state === "deployed" ? 0 : 110, d.state === "deployed" ? "story" : "finding",
+          (d.live ? "LIVE · " : d.state === "deployed" ? "DEPLOYED · " : d.state === "skipped" ? "NOT DEPLOYED · " : "DEPLOY FAILED · ") + d.build + " · " + d.ts.slice(5, 16).replace("T", " "),
+          (d.title || d.text).slice(0, 90), {filled:d.live, body:() => `<p>${esc(d.text)}</p>${d.title ? `<p class="mute">${esc(d.title)}</p>` : ""}${d.run ? `<p><a href="${esc(d.run)}" target="_blank" rel="noopener">The run on GitHub</a></p>` : ""}`});
+        if (i) edges.push({id:pl.delivery[i - 1].id + ">" + d.id, source:pl.delivery[i - 1].id, target:d.id, markerEnd:{type:"arrowclosed"},
+          style:{stroke:d.state === "deployed" ? "var(--mute)" : "var(--bad)", strokeWidth:d.state === "deployed" ? 1 : 1.5}});
+      });
+    }
+    else if (pl.switches){   // BQ-switches slice 1
+      hint = "A switch tries a new layout on production · only you see it while it's on · merging makes it everyone's";
+      pl.switches.forEach((it, i) => { const st = swState(it);
+        ctl("sw:" + it.id, Math.floor(i / ROWS) * 330, (i % ROWS) * 84, "setting", `SWITCH · ${SW_WORD[st]} · ends ${it.meta.rswitch.ends}`,
+          it.title, {filled:st === "on", dim:!["on", "off"].includes(st), body:() => swBody(it)}); });
+      if (S.owner) ctl("ctl:switch", -420, 0, "idea", "+ NEW SWITCH", "Try a new layout that only you see", {action:true, body:swNewBody});
+    }
     else if (pl.roles){   // BQ-access-model step 2: each role is a node; open, it shows its switches and who holds it
       const T = TEAMS || foldTeams(S.events), mine = T.switches(myLogin(), s.id);
       hint = `Click a role to see its switches and who holds it · you hold ${mine.size} of ${SWITCHES.length} switches here`;
@@ -3070,28 +3674,34 @@ function renderWorld(relayout){
       worldRoleControls(ctl, s, -420, 0);
     }
     else {
-      const ids = new Set(pl.items.map(i => i.id)), rels = canvasLayout().rels;
-      pl.items.forEach((it, i) => { const d = tsItemData(it), x = Math.floor(i / ROWS) * 300, y = (i % ROWS) * 84;
+      const ids = new Set(pl.items.map(i => i.id)), rels = canvasLayout().rels, flow = flowLayout(pl.items), saved = worldPos(board);
+      pl.items.forEach((it, i) => { const d = tsItemData(it), [x, y] = saved[it.id] || (flow ? flow.get(it.id) : [Math.floor(i / ROWS) * 300, (i % ROWS) * 84]);
         if (S.sel === it.id)   // W1c (205b b): the node's own detail opens in the node itself, not in a side panel
           nodes.push({id:it.id, type:"control", position:{x, y}, zIndex:20, selected:true,
             data:{type:d.type, label:(it.private ? "🔒 " : "") + d.label, title:d.title, open:true, wide:true, html:'<div class="nd-host" data-host></div>'}});
         else mk(it.id, x, y, d.type, (it.private ? "🔒 " : "") + d.label, d.title, it.answers.length + it.comments.length > 0,
-          {open:OPEN.has(it.status), closed:["withdrawn","closed"].includes(it.status)}); });
-      for (const it of pl.items) for (const r of it.refs || []) if (ids.has(r)){ const rel = rels[it.id + ">" + r];
+          {open:OPEN.has(it.status), closed:["withdrawn","closed","superseded"].includes(it.status)}); });
+      // on Definitions a superseded term keeps its link in its card, not as a line across the planet
+      for (const it of pl.items) for (const r of it.refs || []) if (ids.has(r) && !(pl.key === "definitions" && it.status === "superseded")){ const rel = rels[it.id + ">" + r];
         edges.push({id:it.id + ">" + r, source:it.id, target:r, label:rel ? REL_LABEL[rel] : undefined, markerEnd:{type:"arrowclosed"},
           style:{stroke:rel ? "var(--accent)" : "var(--mute)", strokeWidth:rel ? 1.5 : 1}, labelStyle:{fontSize:10, fill:"var(--ink)"}, labelBgStyle:{fill:"var(--surface)"}}); }
+      if (pl.key === "definitions") hint = "One node per term · an arrow points to the terms it builds on · engine/GLOSSARY.md is generated from these";
       if (s.kind === "teamspace"){
         hint = (pl.count ? "Click a node to open it · drag from a node's right dot to another's left dot to link them" : "Nothing here yet") + " · a dashed node adds something";
         worldSystemControls(ctl, s, -420, 0, pl.key === "steps" ? ["step"] : ["node", "step"], pl);
       }
     }
   }
+  if (sw && movable) hint += " · switch on: drag nodes to rearrange (only you see it)";
   if (relayout) canvasFitKey++;
   if (!missing) worldHash();
   S.worldHere = !s ? sys.map(x => ({id:"sys:" + x.id, label:x.label, note:`${worldPlanets(x).length} planets · ${worldNodes(x)} nodes`}))
     : !pl ? planets.map(p => ({id:"pl:" + s.id + ":" + p.key, label:p.label, note:planetCount(p)}))
     : pl.profiles ? pl.profiles.map(p => ({id:"prof:" + p.pid, label:p.pid, note:p.role}))
-    : pl.roles ? pl.roles.map(r => ({id:"role:" + r.id, label:r.name, note:roleNote(s.t, r)})) : pl.items.map(i => ({id:i.id, label:i.title || i.id, note:i.id}));
+    : pl.roles ? pl.roles.map(r => ({id:"role:" + r.id, label:r.name, note:roleNote(s.t, r)}))
+    : pl.delivery ? pl.delivery.map(d => ({id:d.id, label:d.build + " · " + d.state, note:d.title}))
+    : pl.switches ? pl.switches.map(i => ({id:"sw:" + i.id, label:i.title, note:SW_WORD[swState(i)]}))
+    : pl.items.map(i => ({id:i.id, label:i.title || i.id, note:i.id}));
   if (!S.sel && S.view === "map") renderInspector();
   const none = () => {}, fly = S.worldFly; S.worldFly = false;
   if (S.worldOpen && !nodes.some(n => n.id === S.worldOpen)) S.worldOpen = null;   // its node isn't here any more
@@ -3099,10 +3709,10 @@ function renderWorld(relayout){
   document.querySelector("main").classList.toggle("nopanel", !S.selStep && (!S.sel || S.worldShown.has(S.sel)));
   if (S.worldPendingSel && F.items.has(S.worldPendingSel)){ const id = S.worldPendingSel; S.worldPendingSel = null; setTimeout(() => select(id)); }   // a pasted link that came before the data
   const T0 = TEAMS || foldTeams(S.events), r0 = s?.kind === "teamspace" ? T0.roleOf(myLogin(), s.id) : null;
-  const linkable = !!pl && !pl.profiles && !pl.roles && s?.kind === "teamspace" && (r0 === "owner" || r0 === "member") && writable();
+  const linkable = !!pl?.items && s?.kind === "teamspace" && (r0 === "owner" || r0 === "member") && writable();
   window.NodachCanvas.render(el, {nodes, edges, sel:S.worldOpen || w.node, can:linkable, connect:linkable, focus:hint, dark:document.documentElement.dataset.theme === "dark",
     fit:!!relayout, fitKey:canvasFitKey, flyMs:fly ? 600 : 0, onSelect:worldSelect, focusNode:S.worldOpen || (S.sel && S.worldShown.has(S.sel) ? S.sel : null),
-    focusKey:S.worldOpenKey + ":" + (S.sel || ""), onMove:none, onConnect:canvasConnect, onFrame:none, isStep:() => false,
+    focusKey:S.worldOpenKey + ":" + (S.sel || ""), move:!!sw && movable, onMove:sw && movable ? moves => swMove(sw, board, moves) : none, onConnect:canvasConnect, onFrame:none, isStep:() => false,
     onWire:none, onMixed:none, onStep:none, onAddStep:none, onTemplate:none, onStepMove:none});
   if (S.sel) mountInsp();
 }
@@ -3147,7 +3757,11 @@ async function signOut(){
 /* ---------------------------------------------------------------- boot */
 (async function boot(){
   show(store.get("view") || (innerWidth < 600 ? "capture" : "map"));
-  setTimeout(() => { if (worldFromHash()) return; const h = location.hash.slice(1); if (h && F.items.has(h)) select(h); }, 1500);
+  // F-s92-back-flaky: the canvas is a module that can land after 1.5 s on a slow machine; reading a place address (#/…)
+  // before it did dropped the address, so reload and pasted links opened on the Galaxy. Wait for it (up to 15 s more).
+  setTimeout(function fromHash(tries = 0){
+    if (/^#\//.test(location.hash) && !window.NodachCanvas && !S.classicMap && tries < 60) return setTimeout(() => fromHash(tries + 1), 250);
+    if (worldFromHash()) return; const h = location.hash.slice(1); if (h && F.items.has(h)) select(h); }, 1500);
   refresh();
   const timer = setTimeout(() => { $("#conn").textContent = "can't reach the store yet"; }, 10000);
   if (!window.claude?.use){ clearTimeout(timer); $("#conn").textContent = "offline preview"; return; }
@@ -3181,6 +3795,28 @@ async function signOut(){
   else { $("#capPrivate").disabled = true; $("#capPrivate").checked = false; }
 })();
 addEventListener("resize", () => { if (S.view==="capture") sizePad(); });
+
+/* K1's adapter (BQ-k1-host): the only place the tiny host touches Studio. The host gets the code nodes' events as this
+   viewer sees them (main, plus the branch of their own switch that touches code), who is signed in, the nodes they
+   may read, a way to write (each write is still the person's click, or a finding the host leaves after a fallback). */
+const k1Switch = () => { const sw = swActive(), r = sw?.meta.rswitch; return r && String(r.touches || "").split(/[ ,]+/).includes("code") ? {id:sw.id, branch:r.branch, owner:r.owner} : null; };
+window.NodachK1?.attach({
+  codeSwitch: k1Switch,
+  branchOwner: br => swAll().find(i => i.meta.rswitch.branch === br)?.meta.rswitch.owner || null,
+  events(){ const bs = branches(), sw = k1Switch(), isCode = e => /^CODE-/.test(e.kind === "item.create" ? e.body?.id || "" : e.item || "");
+    return S.events.filter(e => isCode(e) && (visible(e, "main", bs) || (sw && e.branch === sw.branch && (!S.asof || e.ts <= S.asof)))); },
+  me: () => S.me, isOwner: () => !!S.owner,
+  inTeamspace: id => !!TEAMS?.itemSpace?.get(id),
+  nodes: q => [...F.items.values()].filter(i => !i.private && i.type !== "code" && (!q.type || i.type === q.type) && (!Array.isArray(q.ids) || q.ids.includes(i.id)))
+    .map(i => ({id:i.id, type:i.type, title:i.title, status:i.status, body:String(i.body || "").slice(0, 2000)})),
+  write: (kind, item, body, branch) => write(kind, item, body, {branch:branch || "main"}),
+  finding({id, title, sha, why, back}){ const fid = NodachK1.findingId(id, sha);
+    if (F.items.has(fid) || !writable()) return;
+    write("item.create", null, {id:fid, type:"finding", status:"open", refs:[id, "BQ-k1-host"],
+      title:`${title}: version ${sha.slice(0, 8)} failed on a device and fell back`,
+      body:`K1 ran ${id} version ${sha} on a device and stopped it: ${why}. ${back ? `That device went back to its previous slot, version ${back.slice(0, 8)}.` : "That device had no earlier working version, so the module isn't running there."} The version stays marked bad on that device until a new one is approved.`}, {branch:"main"}); },
+  toast: m => toast(m),
+});
 
 /* ---------------------------------------------------------------- state machines and clocks (pure; F-show-pause-clock, 20 Nov)
    Every recording feature (Show, Live) is a small explicit state machine: a table of state → event → next state, with
@@ -4050,13 +4686,15 @@ function Inner(p) {
   useEffect(() => { if (p.focusNode) setTimeout(() => rf.fitView({ nodes: [{ id: p.focusNode }], padding: .5, maxZoom: 1.1, duration: 300 }), 140); }, [p.focusKey]);   // W1b: a control grown open comes into view
   const onNodesChange = useCallback(ch => setNodes(ns => applyNodeChanges(ch, ns)), []);
   const onNodeDragStop = useCallback((_, __, dragged) => {
-    if (!p.can) return;
+    if (!p.can && !p.move) return;
+    if (!p.can){ const moves = {}; for (const n of dragged) if (n.type === "item") moves[n.id] = [Math.round(n.position.x), Math.round(n.position.y)];
+      if (Object.keys(moves).length) p.onMove(moves); return; }   // BQ-switches: moving only, no frames or steps
     const moves = {}, frames = [];
     for (const n of dragged) { if (n.type === "frame") frames.push(n); else if (n.type === "item") moves[n.id] = [Math.round(n.position.x), Math.round(n.position.y)]; }
     if (Object.keys(moves).length) p.onMove(moves);
     for (const f of frames) p.onFrame({ id: f.id, x: Math.round(f.position.x), y: Math.round(f.position.y) });
     for (const n of dragged) if (n.type === "step") p.onStepMove(n.id, Math.round(n.position.x), Math.round(n.position.y));
-  }, [p.can, p.onMove, p.onFrame]);
+  }, [p.can, p.move, p.onMove, p.onFrame]);
   const onConnect = useCallback(c => {
     if (!p.can || c.source === c.target) return;
     const a = p.isStep(c.source), b = p.isStep(c.target);

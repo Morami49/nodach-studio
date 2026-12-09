@@ -1,5 +1,5 @@
 name: ci
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]   # workflow_dispatch: keep-fresh starts CI on branches it updated (BQ-session-sync B)
 jobs:
   engine:
     runs-on: ubuntu-latest
@@ -38,6 +38,7 @@ jobs:
       - run: python scripts/test_policy.py
       - run: python scripts/test_run_record.py
       - run: python scripts/test_smoke_hub.py
+      - run: python scripts/test_hub_rollback.py
       - run: python scripts/test_change_intake.py
       - run: python scripts/test_check_no_seed_making.py
       - run: python scripts/test_check_reliability.py
@@ -47,6 +48,18 @@ jobs:
       - run: python scripts/test_check_worker_names.py
       - run: python scripts/test_restore_drill.py
       - run: python scripts/test_design_tokens.py
+      - run: python scripts/test_glossary.py
+      - run: python scripts/test_scenario_names.py
+      - run: python scripts/test_keep_fresh.py
+  glossary:
+    # BQ-definitions-planet: engine/GLOSSARY.md is generated from the Definitions planet's term nodes; fail if they differ
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with: {python-version: "3.12"}
+      - run: python scripts/glossary.py
+        env: {HUB_URL: "https://clanstack-hub.ndab-utube.workers.dev", HUB_TOKEN: "${{ secrets.HUB_READ_TOKEN }}"}
   studio:
     runs-on: ubuntu-latest
     steps:
