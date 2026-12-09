@@ -48,6 +48,12 @@
 //!                            and the limits node (BQ-1 step 3, hub_core::usage). At 100% of a limit AI calls and flow runs
 //!                            are refused with "Monthly free limit reached; a top-up will be available soon", logged as
 //!                            outcome "refused: limit"; storage is warn-only. Notices at 80%/100% go to the owners' queue.
+//! BQ-two-device-confirm (hub_core::approvals): approvals count only once two of the approver's devices confirm.
+//! GET  /studio/api/approvals          → {approvals, device (this browser, if registered), approver, now}
+//! POST /studio/api/approvals/device   {label} registers this browser as a device (signed HttpOnly cookie); {forget:true}
+//! POST /studio/api/approvals/confirm  {item}: one confirm from this device; refusals 403 {refused:true} with the reason
+//! GET  /approvals/ready (Bearer token) → approved pull requests not merged yet (the approved-merge job)
+//! GET  /approvals/check?pr=N&sha=S    → {approved, id?, at?} (public: the deploy guard; never device names)
 //! GET  /studio/api/private  ?path=data/users/<you>/... → {events:[{doc_id,event}]}: your private items (I1, Q53 A)
 //! POST /studio/api/private  {path, doc_id, event}: one private event, sealed with your own key (hub_core::private)
 //! POST /studio/api/private/batch  {items:[{path, key, event}]}: up to 200 private events, checked whole (M1 d)
@@ -816,6 +822,25 @@ impl Record {
         Ok(KeyPair::from_seed(self.seed_bytes(self.active_seed("CONNECTOR_SEED"))?))
     }
 
+    /// BQ-two-device-confirm: the keys confirms and device cookies are signed with, from the active session seed.
+    fn approval_keys(&self) -> Option<([u8; 32], [u8; 32])> {
+        self.secret_opt(self.active_seed("CONNECTOR_SEED")).map(|s| (hub_core::approvals::confirm_key(&s), hub_core::approvals::device_key(&s)))
+    }
+
+    /// This browser's registered device for `login`: (device id, label), from its signed cookie.
+    fn device_of(&self, req: &Request, login: &str) -> Option<(String, String)> {
+        let (_, dk) = self.approval_keys()?;
+        let header = req.headers().get("cookie").ok().flatten()?;
+        let c = session::cookie_value(&header, hub_core::approvals::DEVICE_COOKIE)?;
+        hub_core::approvals::verify_device(&dk, &c, login)
+    }
+
+    /// The approvals as the record holds them now (confirms checked against the hub's key).
+    fn approvals_state(&self) -> Option<hub_core::approvals::State> {
+        let (ck, _) = self.approval_keys()?;
+        Some(self.hub.borrow().as_ref().unwrap().approvals(&ck))
+    }
+
     /// The key new sessions and sign-in links are minted with.
     fn session_key(&self) -> Option<[u8; 32]> {
         self.secret_opt(self.active_seed("CONNECTOR_SEED")).map(|s| session::session_key(&s))
@@ -1188,6 +1213,83 @@ impl Record {
                             match res {
                                 Ok(v) => json_status(&v, 200)?,
                                 Err(e) => json_status(&serde_json::json!({"error": e, "refused": true}), 403)?,
+                            }
+                        }
+                    }
+                    (Method::Get, "/studio/api/approvals", Some(l)) => {
+                        // BQ-two-device-confirm: every approval with its review link, checks, tests and confirms, plus
+                        // whether this browser is one of your registered devices
+                        match self.approvals_state() {
+                            None => json_status(&serde_json::json!({"error": "the hub has no signing seed yet"}), 503)?,
+                            Some(st) => {
+                                let device = self.device_of(req, &l).map(|(id, label)| serde_json::json!({"id": id, "label": label}));
+                                let approver = self.hub.borrow().as_ref().unwrap().access().is_owner(&l);
+                                json_status(&serde_json::json!({"approvals": st.list(), "device": device, "approver": approver, "now": mcp::iso(now), "now_ms": now}), 200)?
+                            }
+                        }
+                    }
+                    (Method::Post, "/studio/api/approvals/device", Some(l)) => {
+                        // register this browser as one of your devices: {label}; the hub picks the id and signs the cookie
+                        if req.headers().get(session::CSRF_HEADER).ok().flatten().as_deref() != Some("1") {
+                            json_status(&serde_json::json!({"error": "missing x-nodach-studio header"}), 403)?
+                        } else {
+                            let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
+                            let label = body.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                            let forget = body.get("forget").and_then(|v| v.as_bool()).unwrap_or(false);
+                            match (forget, self.approval_keys()) {
+                                (true, _) => {
+                                    self.log(now, "/studio/api/approvals/device", "forget device", "ok", &l);
+                                    with_cookies(json_status(&serde_json::json!({"device": null}), 200)?, &[hub_core::approvals::device_set_cookie(None)])?
+                                }
+                                (false, None) => json_status(&serde_json::json!({"error": "the hub has no signing seed yet"}), 503)?,
+                                (false, Some((_, dk))) => match hub_core::approvals::mint_device(&dk, &l, &random_hex(16)?, label) {
+                                    None => json_status(&serde_json::json!({"error": "name this device (letters, digits, spaces; up to 24), e.g. Phone"}), 400)?,
+                                    Some(v) => {
+                                        let (id, label) = hub_core::approvals::verify_device(&dk, &v, &l).unwrap_or_default();
+                                        self.log(now, "/studio/api/approvals/device", "register device", "ok", &l);
+                                        with_cookies(json_status(&serde_json::json!({"device": {"id": id, "label": label}}), 200)?,
+                                            &[hub_core::approvals::device_set_cookie(Some(&v))])?
+                                    }
+                                },
+                            }
+                        }
+                    }
+                    (Method::Post, "/studio/api/approvals/confirm", Some(l)) => {
+                        // one confirm from this device: {item}. The hub decides (hub_core::approvals) and writes the
+                        // signed confirm itself; the page never sends a device id
+                        if req.headers().get(session::CSRF_HEADER).ok().flatten().as_deref() != Some("1") {
+                            json_status(&serde_json::json!({"error": "missing x-nodach-studio header"}), 403)?
+                        } else {
+                            let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
+                            let item = body.get("item").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            match (self.approvals_state(), self.approval_keys()) {
+                                (Some(st), Some((ck, _))) => {
+                                    let device = self.device_of(req, &l);
+                                    let approver = self.hub.borrow().as_ref().unwrap().access().is_owner(&l);
+                                    match st.decide(&item, &l, device.as_ref().map(|d| d.0.as_str()), approver, now) {
+                                        Err(e) => {
+                                            self.log(now, "/studio/api/approvals/confirm", "confirm", "refused", &l);
+                                            json_status(&serde_json::json!({"error": e, "refused": true}), 403)?
+                                        }
+                                        Ok(step) => {
+                                            let (dev, label) = device.unwrap_or_default();
+                                            let sha = st.get(&item).map(|a| a.sha().to_string()).unwrap_or_default();
+                                            let c = hub_core::approvals::Confirm { login: l.clone(), device: dev, label, sha, at: now };
+                                            let (n, note) = match &step { hub_core::approvals::Step::Second => (2, String::new()),
+                                                hub_core::approvals::Step::First { restarted } => (1, restarted.as_ref().map(|r| format!(" {r}")).unwrap_or_default()) };
+                                            let ev = serde_json::json!({"ts": mcp::iso(now), "kind": "comment", "item": item, "branch": "main",
+                                                "body": c.body(&ck, &item, n, &note), "author": {"id": format!("github:{l}")}, "via": "approvals"});
+                                            let key = self.connector_key()?;
+                                            let made = self.hub.borrow_mut().as_mut().unwrap().write(&key, "approvals", ev, now)
+                                                .map_err(|e| Error::RustError(format!("{e:?}")))?;
+                                            self.persist(&made)?;
+                                            self.log(now, "/studio/api/approvals/confirm", "confirm", if n == 2 { "approved" } else { "first" }, &l);
+                                            let a = self.approvals_state().and_then(|s| s.get(&item).cloned());
+                                            json_status(&serde_json::json!({"step": n, "note": note.trim(), "approval": a}), 200)?
+                                        }
+                                    }
+                                }
+                                _ => json_status(&serde_json::json!({"error": "the hub has no signing seed yet"}), 503)?,
                             }
                         }
                     }
@@ -1618,6 +1720,22 @@ impl DurableObject for Record {
         }
         let q = |k: &str| url.query_pairs().find(|(a, _)| a == k).and_then(|(_, v)| v.parse::<usize>().ok());
         match (req.method(), req.path().as_str()) {
+            // BQ-two-device-confirm: the deploy guard's question, public like the repository: is PR n at head sha
+            // approved on the hub from two devices? Only yes/no, the approval id and when; never device names.
+            (Method::Get, "/approvals/check") => {
+                let pr = url.query_pairs().find(|(a, _)| a == "pr").and_then(|(_, v)| v.parse::<u64>().ok()).unwrap_or(0);
+                let sha = url.query_pairs().find(|(a, _)| a == "sha").map(|(_, v)| v.to_string()).unwrap_or_default();
+                match self.approvals_state() {
+                    Some(st) => Response::from_json(&st.check_pr(pr, &sha)),
+                    None => Response::from_json(&serde_json::json!({"approved": false, "note": "no signing seed"})),
+                }
+            }
+            // what the approved-merge job acts on: approved pull requests not merged yet (token, like /pull)
+            (Method::Get, "/approvals/ready") if !self.can_read(&req) => Response::error("unauthorised", 401),
+            (Method::Get, "/approvals/ready") => {
+                let ready = self.approvals_state().map(|st| st.ready()).unwrap_or_default();
+                Response::from_json(&serde_json::json!({"ready": ready}))
+            }
             (Method::Get, "/status" | "/pull" | "/studio-export" | "/reliability") if !self.can_read(&req) => Response::error("unauthorised", 401),
             // P1 a (INC-261118-seed): what the watch job compares with its baseline. Counts and flags only, never content.
             (Method::Get, "/reliability") => Response::from_json(&self.reliability()?),
