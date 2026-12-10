@@ -3,7 +3,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from approved_merge import checks_view, merge_decision, meta_for, refresh_writes, review_link, tests_view  # noqa: E402
+from approved_merge import checks_view, hold_check_passed, merge_decision, meta_for, refresh_writes, review_link, tests_view  # noqa: E402
 from should_automerge import REQUIRED  # noqa: E402
 
 GREEN = [{"name": n, "conclusion": "success", "started_at": "2026-12-09T15:00:00Z", "html_url": f"https://gh/runs/{n}"} for n in REQUIRED]
@@ -55,6 +55,16 @@ def test_two_device_confirm_merges_only_the_approved_head_with_tests_green():
     assert merge_decision(APPROVED, dict(PR, state="closed"), GREEN)[0] == "skip"
     assert merge_decision(APPROVED, dict(PR, merged=True), GREEN)[0] == "skip"
     assert merge_decision(APPROVED, dict(PR, base={"ref": "b-other"}), GREEN)[0] == "skip"
+
+
+def test_two_device_confirm_as_app_waits_for_the_hold_check():
+    # as the keeper App the label removal re-runs hold.yml: merge only once its latest run on this head has passed
+    assert not hold_check_passed([])
+    assert not hold_check_passed([{"name": "no-hold-label", "conclusion": "failure", "started_at": "2026-12-09T15:00:00Z"}])
+    assert hold_check_passed([{"name": "no-hold-label", "conclusion": "failure", "started_at": "2026-12-09T15:00:00Z"},
+                              {"name": "no-hold-label", "conclusion": "success", "started_at": "2026-12-09T15:05:00Z"}])
+    assert not hold_check_passed([{"name": "no-hold-label", "conclusion": None, "started_at": "2026-12-09T15:06:00Z"},
+                                  {"name": "no-hold-label", "conclusion": "success", "started_at": "2026-12-09T15:05:00Z"}]), "a re-run still going"
 
 
 if __name__ == "__main__":
