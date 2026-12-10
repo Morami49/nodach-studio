@@ -320,8 +320,8 @@ impl State {
     pub fn may_define(acc: &crate::access::State, login: &str, teamspace: Option<&str>, writer: Writer) -> Result<(), String> {
         if let Writer::Agent { brief_open, brief } = writer {
             if !brief_open {
-                return Err(format!("agents define kinds only while working for an open Brief (361b a){}",
-                    brief.map(|b| format!("; {b} isn't open")).unwrap_or_else(|| ": pass brief to begin_answer".into())));
+                return Err(format!("agents define kinds only while working for an open Brief whose limits name kinds (361b a, 407c a){}",
+                    brief.map(|b| format!("; {b} isn't open or its limits.touch doesn't list \"kinds\"")).unwrap_or_else(|| ": pass brief to begin_answer".into())));
             }
         }
         let teams = acc.teams();

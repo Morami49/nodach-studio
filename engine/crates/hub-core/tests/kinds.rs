@@ -32,9 +32,18 @@ fn kinds_agent_defines_asks_and_acts_on_a_branch() {
     assert_eq!(r["isError"], true);
     assert!(r["structuredContent"]["error"].as_str().unwrap().contains("Brief"), "{r}");
 
-    // under a Brief, on the switch's branch
+    // 407c a: a Brief whose limits don't name kinds isn't enough
+    ok(&call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "body": {"id": "BRIEF-other", "type": "brief", "title": "Other", "status": "open",
+        "meta": {"goal": "Something else", "done_means": "x", "limits": {"risk": "low", "touch": ["scripts/"]}}}}), T0 + 1));
+    let so = call(&mut hub, "begin_answer", json!({"message": "work BRIEF-other", "role": "builder", "brief": "BRIEF-other"}), T0 + 1)["structuredContent"]["session"].clone();
+    let mut w = kind.clone(); w["session"] = so;
+    let r = call(&mut hub, "write_event", w, T0 + 1);
+    assert_eq!(r["isError"], true);
+    assert!(r["structuredContent"]["error"].as_str().unwrap().contains("name kinds"), "{r}");
+
+    // under a Brief that names kinds, on the switch's branch
     ok(&call(&mut hub, "write_event", json!({"kind": "item.create", "item": null, "body": {"id": "BRIEF-kinds", "type": "brief", "title": "Kinds", "status": "open",
-        "meta": {"goal": "Payment stage", "done_means": "defined", "limits": {"risk": "high"}}}}), T0 + 2));
+        "meta": {"goal": "Payment stage", "done_means": "defined", "limits": {"risk": "high", "touch": ["kinds"]}}}}), T0 + 2));
     let b = call(&mut hub, "begin_answer", json!({"message": "work BRIEF-kinds", "role": "explorer", "branch": "SW-stages", "brief": "BRIEF-kinds"}), T0 + 3)["structuredContent"].clone();
     let sid = b["session"].clone();
     let mut w = kind.clone(); w["session"] = sid.clone();
