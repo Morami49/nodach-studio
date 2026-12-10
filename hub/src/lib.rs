@@ -582,8 +582,11 @@ impl Record {
 
     /// BQ-1 step 3: `budget` is the run's AI-call allowance (None: no limit, e.g. the hub owner's Developer profile) and
     /// how many calls this step has made. One answered item is one AI call; at the limit the step stops with the refusal.
-    async fn step_ai(&self, cfg: &serde_json::Value, items: Vec<serde_json::Value>, login: &str, budget: &mut AiBudget) -> std::result::Result<Vec<serde_json::Value>, String> {
-        let key = self.node_secret(cfg.get("secret").and_then(|v| v.as_str()).unwrap_or("GEMINI"))?;
+    /// BQ-ai-model-port: every call goes through the AI port, routed by `task` (default routine) and `data_class`
+    /// (default public; personal when the prompt carries vault values), and logged on LOG-ai-port; with `brief` set,
+    /// its measured usage lands on that Brief's ledger.
+    async fn step_ai(&self, cfg: &serde_json::Value, items: Vec<serde_json::Value>, login: &str, budget: &mut AiBudget, now: i64) -> std::result::Result<Vec<serde_json::Value>, String> {
+        use hub_core::model_port as mp;
         let model = cfg.get("model").and_then(|v| v.as_str()).unwrap_or("gemini-flash-latest");
         if !model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.') {
             return Err("model names are letters, digits, '-' and '.'".into());
@@ -591,6 +594,8 @@ impl Record {
         let prompt = cfg.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
         let set = cfg.get("set").and_then(|v| v.as_str()).unwrap_or("ai").to_string();
         let max = cfg.get("max_items").and_then(|v| v.as_u64()).unwrap_or(10).min(20) as usize;
+        let task = cfg.get("task").and_then(|v| v.as_str()).unwrap_or("routine");
+        let mut class = mp::DataClass::parse(cfg.get("data_class").and_then(|v| v.as_str()).unwrap_or("public"))?;
         // Private values for the prompt only (flows::with_vars), e.g. the owner's home area kept out of the record.
         let mut vars = serde_json::Map::new();
         if let Some(o) = cfg.get("vars").and_then(|v| v.as_object()) {
@@ -601,54 +606,39 @@ impl Record {
                 vars.insert(k.clone(), serde_json::json!(val));
             }
         }
-        // Busy models (429, 500, 502-504, 520-524, 529, network errors: flows::ai_retryable) are retried after a pause, then the lighter model is tried (F-75): Gemini's
-        // free tier answers "high demand" often enough that one refusal shouldn't stop a whole flow.
-        let mut models = vec![model.to_string()];
-        if model != "gemini-flash-lite-latest" { models.push("gemini-flash-lite-latest".into()); }
+        if !vars.is_empty() { class = class.max(mp::DataClass::Personal); }
+        let routing = self.hub.borrow().as_ref().unwrap().model_routing();
+        let brief = cfg.get("brief").and_then(|v| v.as_str()).map(str::to_string);
         let mut out = vec![];
-        let mut used: Option<String> = None;
         for (i, mut it) in items.into_iter().enumerate() {
             if i < max {
                 if budget.left.is_some_and(|l| budget.used >= l) { return Err(hub_core::usage::REFUSAL.to_string()); }
-                let body = serde_json::json!({"contents": [{"parts": [{"text": flows::render(prompt, &flows::with_vars(&it, &vars))}]}]}).to_string();
-                let mut last = String::new();
-                let mut text = None;
-                'models: for m in models.iter().skip_while(|m| used.as_ref().is_some_and(|u| u != *m)) {
-                    for attempt in 0..2 {
-                        if attempt > 0 { worker::Delay::from(std::time::Duration::from_millis(1500)).await; }
-                        match self.ai_call(m, &key, &body).await {
-                            Ok(t) => { text = Some(t); used = Some(m.clone()); break 'models; }
-                            Err((status, msg)) => {
-                                last = format!("the AI ({m}) answered {status}: {msg}");
-                                if !flows::ai_retryable(status) { return Err(last); }
-                            }
-                        }
-                    }
-                }
-                let text = text.ok_or(format!("{last} (tried again and with the lighter model; try later)"))?;
+                let mut a = mp::ask(task, class.name(), &flows::render(prompt, &flows::with_vars(&it, &vars)))?;
+                a.brief = brief.clone();
+                a.prefer_model = Some(model.to_string());
+                if let Some(id) = it.get("id").and_then(|v| v.as_str()) { a.items.push(id.to_string()); }
+                let o = mp::run(self, &routing, a).await;
+                self.port_writes(o.writes, login, now);
+                let ans = o.answer?;
                 budget.used += 1;
-                if let Some(m) = it.as_object_mut() { m.insert(set.clone(), serde_json::json!(text)); }
+                if let Some(m) = it.as_object_mut() { m.insert(set.clone(), serde_json::json!(ans.text)); }
             }
             out.push(it);
         }
         Ok(out)
     }
 
-    async fn ai_call(&self, model: &str, key: &str, body: &str) -> std::result::Result<String, (u16, String)> {
-        let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
-        let e = |x: worker::Error| (0u16, x.to_string());
-        let h = Headers::new();
-        h.set("content-type", "application/json").map_err(e)?;
-        h.set("x-goog-api-key", key).map_err(e)?;
-        let mut init = RequestInit::new();
-        init.with_method(Method::Post).with_headers(h).with_body(Some(worker::wasm_bindgen::JsValue::from_str(body)));
-        let mut r = Fetch::Request(Request::new_with_init(&url, &init).map_err(e)?).send().await.map_err(e)?;
-        let status = r.status_code();
-        let v: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
-        if !(200..300).contains(&status) {
-            return Err((status, v.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("").to_string()));
+    /// The AI port's log lines and usage entries, written as the flow runner (the log node is made once, first).
+    fn port_writes(&self, writes: Vec<(String, Option<String>, serde_json::Value)>, login: &str, now: i64) {
+        use hub_core::model_port as mp;
+        for (kind, item, body) in writes {
+            if item.as_deref() == Some(mp::LOG_ID) && !self.hub.borrow().as_ref().unwrap().knows_item(mp::LOG_ID) {
+                let _ = self.runner_write("item.create", None, mp::log_item(), login, now);
+            }
+            if let Err(e) = self.runner_write(&kind, item.as_deref(), body, login, now) {
+                self.log(now, "/ai-port", "write", &format!("failed: {}", e.chars().take(100).collect::<String>()), item.as_deref().unwrap_or(""));
+            }
         }
-        Ok(v.pointer("/candidates/0/content/parts/0/text").and_then(|t| t.as_str()).unwrap_or("").trim().to_string())
     }
 
     async fn step_post(&self, cfg: &serde_json::Value, items: Vec<serde_json::Value>, login: &str, now: i64) -> std::result::Result<Vec<serde_json::Value>, String> {
@@ -769,7 +759,7 @@ impl Record {
                 "fetch" => self.step_fetch(&node.config).await,
                 "filter" => flows::filter(input, &node.config),
                 "calc" => flows::calc(input, &node.config),
-                "ai" => self.step_ai(&node.config, input, login, &mut budget).await,
+                "ai" => self.step_ai(&node.config, input, login, &mut budget, now).await,
                 "post" => self.step_post(&node.config, input, login, now).await,
                 other => Err(format!("unknown step {other}")),
             };
@@ -1671,6 +1661,22 @@ impl Record {
         };
         Ok(Some(resp))
     }
+}
+
+/// BQ-ai-model-port: the hub is where the AI port runs: secrets from NODE_SECRET_<name>, one HTTPS POST, a pause.
+impl hub_core::model_port::Transport for Record {
+    fn secret(&self, name: &str) -> Option<String> { flows::secret_var(name).and_then(|v| self.secret_opt(&v)) }
+    async fn post(&self, url: &str, headers: &[(&str, String)], body: String) -> std::result::Result<(u16, serde_json::Value), String> {
+        let e = |x: worker::Error| x.to_string();
+        let h = Headers::new();
+        for (k, v) in headers { h.set(k, v).map_err(e)?; }
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post).with_headers(h).with_body(Some(worker::wasm_bindgen::JsValue::from_str(&body)));
+        let mut r = Fetch::Request(Request::new_with_init(url, &init).map_err(e)?).send().await.map_err(e)?;
+        let status = r.status_code();
+        Ok((status, r.json().await.unwrap_or(serde_json::Value::Null)))
+    }
+    async fn pause(&self, ms: u64) { worker::Delay::from(std::time::Duration::from_millis(ms)).await; }
 }
 
 impl DurableObject for Record {

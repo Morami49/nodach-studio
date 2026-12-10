@@ -2909,6 +2909,45 @@ async def s_resource_ledger_gauge(b):
 SCENARIOS += [s_resource_ledger_gauge]
 
 
+# ---------------------------------------------------------------- BQ-ai-model-port: which service saw which item
+async def s_ai_model_port_log(b):
+    """BQ-ai-model-port slice 1: the AI port writes one line per call on LOG-ai-port, ids and numbers only, and a
+    measured usage entry on the Brief it works for. Studio shows them in words: an answered routine call on public
+    data (Gemini saw BQ-x), a judgment call on Nodach's own work (Claude), and a refused call on personal data that
+    reached no service. The Brief's history reads 'used 128 tokens on claude-sonnet-5-5 (measured)'."""
+    H = team_hub(); H["authors"] = True
+    o = await open_teams_hub(b, H, "Morami49", True)
+    calls = [{"task_kind": "routine", "data_class": "public", "service": "gemini", "model": "gemini-flash-latest", "items": ["BQ-x"], "brief": None,
+              "teamspace": None, "tokens_in": 40, "tokens_out": 2, "outcome": "answered"},
+             {"task_kind": "judgment", "data_class": "nodach_work", "service": "claude", "model": "claude-sonnet-5-5", "items": ["BQ-ai-model-port"],
+              "brief": "BRIEF-port", "teamspace": None, "tokens_in": 120, "tokens_out": 8, "outcome": "answered"},
+             {"task_kind": "routine", "data_class": "personal", "service": None, "model": None, "items": ["PS-1"], "brief": None,
+              "teamspace": None, "tokens_in": 0, "tokens_out": 0, "outcome": "refused"}]
+    await o.evaluate("""write('item.create', null, {id: 'LOG-ai-port', type: 'log', title: 'AI port: which service saw which items',
+        body: 'One line per AI call (BQ-ai-model-port): task kind, data class, service, model, item ids, tokens. Never the prompt or the answer.', status: 'open'})""")
+    await o.evaluate("write('item.create', null, {id: 'BRIEF-port', type: 'brief', title: 'AI model port', body: 'x', status: 'open', meta: {budget: '2 h, 2M tokens'}})")
+    await o.wait_for_timeout(200)
+    for c in calls:
+        await o.evaluate(f"write('comment', 'LOG-ai-port', {{ai_call: {json.dumps(c)}}})"); await o.wait_for_timeout(120)
+    await o.evaluate("write('comment', 'BRIEF-port', {usage: {tokens: 128, model: 'claude-sonnet-5-5', source: 'measured'}})"); await o.wait_for_timeout(150)
+    await o.evaluate("show('list'); select('LOG-ai-port')"); await o.wait_for_timeout(300)
+    hist = await o.inner_text('[data-nodach-part="item.history"]')
+    n_ans = await o.locator('[data-ai-call="answered"]').count()
+    n_ref = await o.locator('[data-ai-call="refused"]').count()
+    await o.locator('[data-nodach-part="item.history"]').scroll_into_view_if_needed()
+    await shot(o, "s_ai_model_port-1-log")
+    await o.evaluate("select('BRIEF-port')"); await o.wait_for_timeout(250)
+    brief = await o.inner_text('[data-nodach-part="item.history"]')
+    await shot(o, "s_ai_model_port-2-brief-usage")
+    ok = (n_ans == 2 and n_ref == 1 and "gemini (gemini-flash-latest) saw BQ-x · 42 tokens" in hist
+          and "judgment work, nodach work data · claude" in hist and "refused: no service may take it, so nothing was sent (PS-1)" in hist
+          and "used 128 tokens on claude-sonnet-5-5 (measured)" in brief and not o.errors)
+    return ok, f"answered={n_ans} refused={n_ref} hist={hist[-400:]!r} brief={brief[-120:]!r} errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_ai_model_port_log]
+
+
 async def s103_delivery_chain(b):
     """310a a: Nowed opens Home → Delivery. The deploy records the hub keeps show as a chain left to right: #99
     deployed, #100 not deployed (the checks on main failed), #102 deployed and live. Clicking the red node says why."""
@@ -3599,4 +3638,5 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
 

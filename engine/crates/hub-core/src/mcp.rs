@@ -131,6 +131,10 @@ fn tools() -> Value {
          "description": "Every open Brief you can read (work handed to a person or an agent): goal, done-means, limits, holder, budget, deadline, status (open, running, paused), its latest redirect and report, the sessions working on it now, and its ledger (time and model use against its budget; ok, warn at 80%, stop at 100%) plus the week's total. Report under a Brief with write_event comment {text, report:{did, why, files, prs}}; log model use as its own comment {usage:{tokens, model, source: measured|estimated, minutes?}} (amounts only; session time is counted for you).",
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
+        {"name": "ai_routing", "title": "AI port: routing and privacy",
+         "description": "How the AI model port routes a call now (BQ-ai-model-port): which services take judgment and routine work, which are switched on (SET-ai-routing), what each service does with data (learns, keeps) and so which data classes it may take under 397b a, and any refused setting versions. Every call is logged, ids and numbers only, on LOG-ai-port.",
+         "inputSchema": {"type": "object", "properties": {}},
+         "annotations": {"readOnlyHint": true}},
         {"name": "import_studio_events", "title": "Import Studio events",
          "description": "Copy Studio Web events into the hub's shared record, keeping each event's original author (Q99 A); the hub's importer key signs the copy. Doc ids already in the hub are skipped, so repeating is safe. Used by Studio Web's sync (D-129).",
          "inputSchema": {"type": "object", "required": ["docs"], "properties": {
@@ -218,6 +222,7 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                 None => text_result(json!({"error": format!("{id} isn't on the record, or you can't read it")}), true),
             }
         }
+        "ai_routing" => text_result(crate::model_port::table(&hub.model_routing()), false),
         "in_flight" => {
             let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
             let briefs = crate::briefs::State::fold(docs.iter().filter_map(|d| d.get("event")));
