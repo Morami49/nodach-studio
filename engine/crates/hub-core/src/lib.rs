@@ -27,6 +27,7 @@ pub mod private;
 pub mod profiles;
 pub mod guard;
 pub mod briefs;
+pub mod ledger;
 pub mod catchup;
 pub mod access;
 pub mod digest;
@@ -279,6 +280,12 @@ impl Hub {
     pub fn briefs(&self) -> briefs::State {
         let (docs, _, _, _) = self.studio_events(0, usize::MAX);
         briefs::State::fold(docs.iter().filter_map(|d| d.get("event")))
+    }
+
+    /// The usage ledger (BQ-resource-ledger), folded over the same Studio events.
+    pub fn ledger(&self) -> ledger::State {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        ledger::State::fold(docs.iter().filter_map(|d| d.get("event")))
     }
 
     /// Approvals with two-device confirm (BQ-two-device-confirm), folded over the same Studio events. `key` checks
