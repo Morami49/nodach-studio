@@ -390,9 +390,12 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
     }
 }
 
-/// The connector is the agent path (361b a): it works for the session's Brief, if that Brief is open.
+/// The connector is the agent path (361b a): it may define kinds only for an open Brief whose limits name kinds
+/// (407c a: limits.touch lists "kinds"), so a Brief about something else never lets an agent change kinds.
 fn agent_writer<'a>(briefs: &crate::briefs::State, brief: Option<&'a str>) -> crate::kinds::Writer<'a> {
-    let open = brief.is_some_and(|b| briefs.get(b).is_some() && briefs.halted(b).is_none());
+    let names_kinds = |b: &crate::briefs::Brief| b.limits.get("touch").and_then(Value::as_array)
+        .is_some_and(|t| t.iter().any(|x| x.as_str().is_some_and(|x| x.trim().eq_ignore_ascii_case("kinds"))));
+    let open = brief.is_some_and(|b| briefs.get(b).is_some_and(names_kinds) && briefs.halted(b).is_none());
     crate::kinds::Writer::Agent { brief_open: open, brief }
 }
 
