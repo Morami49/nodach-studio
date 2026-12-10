@@ -145,6 +145,17 @@ fn tools() -> Value {
              "idempotency_key": {"type": "string", "maxLength": 200, "description": "optional; repeating a write with the same key returns the first write instead of adding another (use one per intended change, e.g. R-261109-1/3)"},
              "session": {"type": "string", "description": "the session id from begin_answer; its role and branch apply, and the result carries since_you_began. Without one, the write still respects other sessions' claims."},
              "body": {"type": "object", "description": "event body, e.g. {text} for a comment, {code,text} for an answer, {status} for a status, {id,type,title,body,status,refs} for item.create"}}},
+         "annotations": {"readOnlyHint": false, "destructiveHint": false}},
+        {"name": "what_can_i_do", "title": "What can I do on this node",
+         "description": "For a node of a defined kind (BQ-kinds-on-record): its kind and version, field values, each field's data class, and every declared action with whether you may take it and why not. Ask before acting (D-ontology).",
+         "inputSchema": {"type": "object", "required": ["node"], "properties": {
+             "node": {"type": "string"}, "session": {"type": "string", "description": "the session from begin_answer (its Brief applies)"}}},
+         "annotations": {"readOnlyHint": true}},
+        {"name": "run_action", "title": "Take a declared action",
+         "description": "Take one action a node's kind declares (set a field, change status, link, add a child), if you hold the switch it needs. High-risk actions are a person's click in Studio. input: {value} for a set_field without a fixed value, {target} for link, {id, title, fields} for add_child.",
+         "inputSchema": {"type": "object", "required": ["node", "action", "session"], "properties": {
+             "node": {"type": "string"}, "action": {"type": "string"}, "input": {"type": "object"},
+             "session": {"type": "string", "description": "the session from begin_answer"}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false}}
     ])
 }
@@ -223,6 +234,7 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             let briefs = crate::briefs::State::fold(docs.iter().filter_map(|d| d.get("event")));
             text_result(briefs.in_flight(&hub.guard(), now, |_| true), false)
         }
+        "what_can_i_do" | "run_action" => kinds_tool(hub, login, key, name, args, now),
         "end_answer" => {
             let session = args.get("session").and_then(Value::as_str).unwrap_or("");
             let g = hub.guard();
@@ -322,6 +334,13 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                     return text_result(json!({"error": reason, "refused": true, "brief": briefs.notice(b, "")}), true);
                 }
             }
+            // BQ-kinds-on-record: kind definitions (who may define, the sealed box, data classes) and nodes of defined kinds
+            {
+                let probe = json!({"kind": kind, "item": item, "body": body, "branch": branch, "author": {"id": format!("github:{login}")}});
+                if let Some(e) = hub.kinds().refusal(&hub.access(), &probe, agent_writer(&briefs, my_brief.as_ref().map(|b| b.0.as_str()))) {
+                    return text_result(json!({"error": e, "refused": true, "kinds_refused": true}), true);
+                }
+            }
             // F-47: say when the target isn't known here, so a typo or an unsynced item doesn't pass silently
             let warning = match (kind, item.as_str()) {
                 ("item.create", _) => body.get("id").and_then(Value::as_str).filter(|id| hub.knows_item(id))
@@ -351,6 +370,48 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
         }
         _ => text_result(json!({"error": format!("unknown tool {name}")}), true),
     }
+}
+
+/// The connector is the agent path (361b a): it works for the session's Brief, if that Brief is open.
+fn agent_writer<'a>(briefs: &crate::briefs::State, brief: Option<&'a str>) -> crate::kinds::Writer<'a> {
+    let open = brief.is_some_and(|b| briefs.get(b).is_some() && briefs.halted(b).is_none());
+    crate::kinds::Writer::Agent { brief_open: open, brief }
+}
+
+/// BQ-kinds-on-record: what_can_i_do and run_action. run_action writes what the kind declares, each write checked by
+/// the same rules as write_event (teamspaces, kinds), on the node's own branch.
+fn kinds_tool(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now: i64) -> Value {
+    let node = args.get("node").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let session = args.get("session").and_then(Value::as_str);
+    let guard = hub.guard();
+    let briefs = hub.briefs();
+    let brief = session.and_then(|sid| guard.claims.get(sid)).and_then(|c| c.brief.clone());
+    let writer = agent_writer(&briefs, brief.as_deref());
+    let (kinds, acc) = (hub.kinds(), hub.access());
+    if !acc.visible(login, &json!({"kind": "status", "item": node, "body": {}})) {
+        return text_result(json!({"error": format!("{node} isn't a node of a defined kind you can read")}), true);
+    }
+    if name == "what_can_i_do" {
+        return match kinds.what_can_i_do(&acc, login, &node, writer) { Ok(v) => text_result(v, false), Err(e) => text_result(json!({"error": e}), true) };
+    }
+    let Some(sid) = session else { return text_result(json!({"error": "run_action needs the session from begin_answer"}), true) };
+    if let Some(b) = &brief { if let Err(e) = briefs.check_session_write(b, "status", Some(&node)) { return text_result(json!({"error": e, "refused": true}), true); } }
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    let input = args.get("input").cloned().unwrap_or(json!({}));
+    let writes = match kinds.plan_action(&acc, login, &node, action, &input, writer) { Ok(w) => w, Err(e) => return text_result(json!({"error": e, "refused": true}), true) };
+    let branch = kinds.node(&node).map(|n| n.branch.clone()).unwrap_or_else(|| "main".into());
+    let mut written = Vec::new();
+    for (i, (k, item, body)) in writes.into_iter().enumerate() {
+        let probe = json!({"kind": k, "item": item, "body": body, "branch": branch, "author": {"id": format!("github:{login}")}});
+        if let Some(Err(e)) = acc.teams_decide(&probe) { return text_result(json!({"error": e, "refused": true, "written": written}), true); }
+        if let Some(e) = kinds.refusal(&acc, &probe, writer) { return text_result(json!({"error": e, "refused": true, "written": written}), true); }
+        let idem = format!("{sid}/{node}/{action}/{}/{i}", iso(now));
+        match write_studio(hub, login, key, &k, item, body, &branch, Some(&idem), now) {
+            Ok(doc) => written.push(doc),
+            Err(e) => return text_result(json!({"error": e, "written": written}), true),
+        }
+    }
+    text_result(json!({"done": action, "node": node, "written": written}), false)
 }
 
 /// Link (or, with `unlink`, unlink) an email sign-in to the caller's own account (F-two-accounts-one-person).

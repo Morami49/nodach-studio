@@ -36,6 +36,7 @@ pub mod teamspaces;
 pub mod roles;
 pub mod usage;
 pub mod approvals;
+pub mod kinds;
 
 pub const IMPORT_KIND: &str = "studio.event";
 /// A Studio-shaped write made on a node other than Studio Web (PC, phone, an AI via the hub).
@@ -273,6 +274,12 @@ impl Hub {
     pub fn guard(&self) -> guard::State {
         let (docs, _, _, _) = self.studio_events(0, usize::MAX);
         guard::State::fold(docs.iter().filter_map(|d| d.get("event")))
+    }
+
+    /// Kinds on the record (BQ-kinds-on-record): kind definitions with their versions and the nodes of each kind.
+    pub fn kinds(&self) -> kinds::State {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        kinds::State::fold(docs.iter().filter_map(|d| d.get("event")))
     }
 
     /// Briefs (BQ-in-flight-briefs), folded over the same Studio events.
