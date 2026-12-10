@@ -303,8 +303,9 @@ impl State {
                     }
                 } else if let Some(n) = self.nodes.get_mut(&item) {
                     if let Some(meta) = b.get("meta").and_then(Value::as_object) {
+                        // Studio merges meta key by key on an edit; so does this fold
                         if let Some(f) = meta.get("fields").and_then(Value::as_object) { n.fields = f.clone(); }
-                        n.meta = meta.clone();
+                        for (k, v) in meta { n.meta.insert(k.clone(), v.clone()); }
                     }
                 }
             }
@@ -438,9 +439,7 @@ impl State {
                 let mut fields = n.fields.clone();
                 let v = does.get("value").or_else(|| input.get("value")).cloned().ok_or("this action needs input.value")?;
                 fields.insert(s(does, "field").to_string(), v);
-                let mut meta = n.meta.clone();
-                meta.insert("fields".into(), Value::Object(fields));
-                vec![("item.edit".into(), item, json!({"meta": meta, "action": action}))]
+                vec![("item.edit".into(), item, json!({"meta": {"fields": fields}, "action": action}))]
             }
             "set_status" => vec![("status".into(), item, json!({"status": s(does, "status"), "action": action}))],
             "link" => {
