@@ -1809,6 +1809,9 @@ async def open_teams_hub(browser, H, login, owner):
             if e.get("kind") == "member.role" and login.lower() != H["owner"]:
                 H["refused"].append(e.get("kind"))
                 return await js({"error": f"only an owner of {e.get('item')} can change roles", "refused": True, "teamspace_refused": True}, 403)
+            if H.get("refuse_kinds") and (H["refuse_kinds"])(e):   # BQ-kinds-on-record: the hub's kinds.rs refusal, as it answers
+                H["refused"].append(e.get("kind"))
+                return await js({"error": H["refuse_kinds"](e), "refused": True, "kinds_refused": True}, 403)
             H["posts"].append(b)
             if not any(d["doc_id"] == b["doc_id"] for d in H["docs"]):
                 H["docs"].append({"doc_id": b["doc_id"], "event": e})
@@ -3545,6 +3548,14 @@ async def s_kinds_on_record_payment_stage(b):
     await box.locator('button[data-act="mkkind"]').click(); await o.wait_for_timeout(600)
     await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
     edits = [x["event"] for x in H["posts"] if x["event"]["kind"] == "item.edit" and x["event"].get("item") == "KIND-payment_stage"]
+    # the hub refuses a version (an action sets a status the kind doesn't list): the panel says the hub's reason, Studio stays writable
+    H["refuse_kinds"] = lambda e: "action mark_due sets status \"due\", which isn't one of open, done, closed" if e.get("kind") == "item.edit" and e.get("item") == "KIND-payment_stage" else None
+    await box.locator('button[data-act="edit"]').first.click(); await o.wait_for_timeout(500)
+    await box.locator('button[data-act="mkkind"]').click(); await o.wait_for_timeout(600)
+    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    refused_said = await k1_text(o, "#said")
+    still_writable = await o.evaluate("S.canWrite !== false")
+    H["refuse_kinds"] = None
     n = await open_teams_hub(b, H, "nassar", False)
     await n.wait_for_timeout(1500)
     nassar = await k1_text(n, "#root")
@@ -3558,10 +3569,11 @@ async def s_kinds_on_record_payment_stage(b):
           and "status becomes due" in ask2 and len(due) == 1 and due[0]["body"]["status"] == "due" and due[0]["branch"] == "sw-kinds"
           and "due" in card2 and "No kinds yet" in nassar and not o.errors
           and filled == ("amount", "personal") and len(edits) == 1 and edits[0]["branch"] == "sw-kinds"
-          and [f["key"] for f in edits[0]["body"]["meta"]["kind"]["fields"]] == ["amount", "payer", "due_on"])
+          and [f["key"] for f in edits[0]["body"]["meta"]["kind"]["fields"]] == ["amount", "payer", "due_on"]
+          and "isn't one of open, done, closed" in refused_said and still_writable)
     return ok, (f"empty={empty[:40]!r}, caught={caught!r}, none before confirm={none_yet}, ask={ask[:120]!r}, kinds={[(k['branch'], k['body']['id']) for k in kinds]}, said={said1!r}, "
                 f"made={[(m['branch'], m['body'].get('meta')) for m in made]}, card={card[:120]!r}, ask2={ask2[:90]!r}, due={[(d['branch'], d['body']) for d in due]}, "
-                f"card2={card2[:60]!r}, nassar={nassar[:60]!r}, filled={filled}, edits={[(x['branch'], [f['key'] for f in x['body']['meta']['kind']['fields']]) for x in edits]}, errors={o.errors[:2]}")
+                f"card2={card2[:60]!r}, nassar={nassar[:60]!r}, refused={refused_said!r} writable={still_writable}, filled={filled}, edits={[(x['branch'], [f['key'] for f in x['body']['meta']['kind']['fields']]) for x in edits]}, errors={o.errors[:2]}")
 
 SCENARIOS += [s_kinds_on_record_payment_stage]
 

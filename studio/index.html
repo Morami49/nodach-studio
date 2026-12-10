@@ -1009,7 +1009,7 @@ window.NodachK1 = (() => {
     if (act === "yes" || act === "no"){ const list = pending.get(id) || [], p = list[+b.dataset.k1i]; if (!p) return;
       list.splice(+b.dataset.k1i, 1);
       let ok = false; if (act === "yes") ok = !!(await A.write(p.write.kind, p.write.item, p.write.body, p.write.branch || "main"));
-      p.frame?.contentWindow?.postMessage({rid:p.rid, value:{ok, why:act === "no" ? "dismissed by the person" : ok ? "" : "couldn't write"}}, "*"); render(); }
+      p.frame?.contentWindow?.postMessage({rid:p.rid, value:{ok, why:act === "no" ? "dismissed by the person" : ok ? "" : (A.lastWhy && A.lastWhy()) || "couldn't write"}}, "*"); render(); }
   }
   return {
     attach(adapter){ A = adapter; sync(); },
@@ -1287,7 +1287,7 @@ async function write(kind, item, body, opts={}){
   try { const ref = await S.db.collection(isPrivate ? privPath() : "events").add(ev); return ref?.id || "pending"; }
   catch(err){
     if (err.profile_mismatch){ NodachProfile.refused(err.message); return null; }
-    if (err.teamspace_refused){ S.lastRefusal = err.message; toast(err.message); return null; }
+    if (err.teamspace_refused || err.kinds_refused){ S.lastRefusal = err.message; toast(err.message); return null; }
     if (err.code==="invalid_argument"){ S.canWrite = false; renderBanners(); refreshView(); toast("This Studio is view only for you. Nothing was changed."); }
     else toast(err.code==="quota_exceeded" ? "The Studio's storage is full. Nothing was saved." : "Couldn't save — check your connection. Your text is kept.");
     return null;
@@ -4040,7 +4040,8 @@ window.NodachK1?.attach({
   nodes: q => { const items = kindItems(), defs = kindDefs(items); return [...items.values()].filter(i => !i.private && i.type !== "code" && (!q.type || i.type === q.type) && (!Array.isArray(q.ids) || q.ids.includes(i.id)))
     .map(i => ({id:i.id, type:i.type, title:i.title, status:i.status, body:String(i.body || "").slice(0, 2000), ...kindInfo(i, defs)})); },
   kindWrite,
-  write: (kind, item, body, branch) => write(kind, item, body, {branch:branch || "main"}),
+  write: (kind, item, body, branch) => { S.lastRefusal = ""; return write(kind, item, body, {branch:branch || "main"}); },
+  lastWhy: () => S.lastRefusal || "",
   finding({id, title, sha, why, back}){ const fid = NodachK1.findingId(id, sha);
     if (F.items.has(fid) || !writable()) return;
     write("item.create", null, {id:fid, type:"finding", status:"open", refs:[id, "BQ-k1-host"],
