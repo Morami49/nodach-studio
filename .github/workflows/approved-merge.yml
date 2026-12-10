@@ -7,10 +7,10 @@ name: approved-merge
 #   2. merge: every approval the hub reports approved and not merged: if the PR's head is still exactly the approved
 #      head and the required tests passed, remove "hold", merge, mark the approval merged on the hub, start the deploy.
 # The deploy guard (scripts/policy.py deploy-guard) reads the hub's approval for the merged PR, not GitHub's merged_by.
-# NEEDS-APP (380b, pending): this uses the built-in GITHUB_TOKEN for now. Its events start no workflows, so the job
-# reports no-hold-label itself after removing the label, and starts hub-deploy itself. Once the App exists, swap the
-# token for the App's (nodach-studio-keeper, R-261209-389: actions/create-github-app-token with the secrets
-# KEEPER_APP_ID and KEEPER_APP_PRIVATE_KEY that Nowed adds by hand, RULE-seeds-never-made-by-ci) and both work-arounds go (see scripts/approved_merge.py).
+# As the keeper App (389a a): when the secrets KEEPER_APP_ID and KEEPER_APP_PRIVATE_KEY exist (added by hand,
+# RULE-seeds-never-made-by-ci), the job acts as nodach-studio-keeper, the GitHub adapter's identity (D-ports). Removing
+# the label then re-runs the hold check, and the merge's push starts ci on main, so the deploy follows its normal path.
+# Without the secrets it falls back to the built-in token and its two work-arounds (see scripts/approved_merge.py).
 # Logic and tests: scripts/approved_merge.py, scripts/test_approved_merge.py.
 on:
   schedule:
@@ -24,8 +24,15 @@ jobs:
     env:
       HUB_URL: https://clanstack-hub.ndab-utube.workers.dev
       HUB_TOKEN: ${{ secrets.HUB_WRITE_TOKEN }}
-      GH_TOKEN: ${{ github.token }}
+      HAS_APP: ${{ secrets.KEEPER_APP_ID != '' && secrets.KEEPER_APP_PRIVATE_KEY != '' }}
     steps:
+      - name: Mint the keeper App's token (nodach-studio-keeper)
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KEEPER_APP_ID }}
+          private-key: ${{ secrets.KEEPER_APP_PRIVATE_KEY }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Skip until the hub token exists
         id: ready
@@ -33,7 +40,9 @@ jobs:
           if [ -z "$HUB_TOKEN" ]; then echo "no HUB_WRITE_TOKEN: skipping"; echo "go=no" >> "$GITHUB_OUTPUT"; else echo "go=yes" >> "$GITHUB_OUTPUT"; fi
       - if: steps.ready.outputs.go == 'yes'
         name: Keep each held PR's approval on the hub current
+        env: {GH_TOKEN: "${{ steps.app.outputs.token || github.token }}"}
         run: python3 scripts/approved_merge.py refresh
       - if: steps.ready.outputs.go == 'yes'
         name: Merge what the hub says is approved from two devices
-        run: python3 scripts/approved_merge.py merge
+        env: {GH_TOKEN: "${{ steps.app.outputs.token || github.token }}"}
+        run: python3 scripts/approved_merge.py merge ${{ env.HAS_APP == 'true' && '--as-app' || '' }}
