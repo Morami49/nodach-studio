@@ -108,7 +108,9 @@ scenarios share an id or a name breaks the pattern. Existing numbered scenarios 
 any other numbered thing nothing claims (Rust tests, script tests, fixtures): name it after its BQ item.
 
 **Fresh branches.** When `main` moves, the `keep-fresh` job merges it into every open PR branch whose merge is clean
-(never a force-push). A PR it can't merge gets one comment; merge main in by hand there. Label a PR `freeze` to keep
+(never a force-push). It pushes as the keeper App (`nodach-studio-keeper`, secrets `KEEPER_APP_ID` and
+`KEEPER_APP_PRIVATE_KEY`, added by hand), so the PR's tests start by themselves; it's the GitHub adapter's identity for
+the code-hosting port (D-ports). A PR it can't merge gets one comment; merge main in by hand there. Label a PR `freeze` to keep
 the job off its branch.
 
 **Since you began.** With a session, every `write_event` result carries `since_you_began`: new `G-`/`RULE-` rules,
