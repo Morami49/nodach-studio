@@ -2862,6 +2862,53 @@ async def s100_brief_in_flight_pause_redirect(b):
 SCENARIOS += [s100_brief_in_flight_pause_redirect]
 
 
+# ---------------------------------------------------------------- BQ-resource-ledger: usage against each Brief's budget
+async def s_resource_ledger_gauge(b):
+    """BQ-resource-ledger slice 1: Nowed writes a Brief with a 1-hour budget. Its agent logs model use as amounts only
+    (300k tokens measured on one model, 40k estimated on another, 50 minutes of work outside a session). In flight shows
+    the card's gauge at 83% (warned) and the week's total by model; an entry carrying text is ignored. Ten more minutes
+    take it to 100%: the card says the agent is stopped. Nowed raises meta.allowance to 2 h and it is back to ok."""
+    H = team_hub(); H["authors"] = True
+    o = await open_teams_hub(b, H, "Morami49", True)
+    await o.evaluate("show('flight')"); await o.wait_for_timeout(200)
+    await o.click("#briefNew summary")
+    await o.fill("#bfTitle", "Usage ledger, slice 1"); await o.fill("#bfGoal", "See where model usage goes")
+    await o.fill("#bfHolder", "agent:claude-code"); await o.fill("#bfBudget", "1 h")
+    await o.click("#bfCreate"); await o.wait_for_timeout(500)
+    await o.click("#briefNew summary")  # fold the form so the shots show the gauge
+    bid = next((x["event"]["body"]["id"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("type") == "brief"), "")
+    for u in ({"tokens": 300000, "model": "claude-opus-5-5", "source": "measured"},
+              {"tokens": 40000, "model": "gemini-2.5-flash", "source": "estimated", "minutes": 50}):
+        await o.evaluate(f"write('comment', {json.dumps(bid)}, {{usage: {json.dumps(u)}}})"); await o.wait_for_timeout(150)
+    await o.evaluate(f"write('comment', {json.dumps(bid)}, {{text: 'a note', usage: {{tokens: 999999, source: 'measured'}}}})"); await o.wait_for_timeout(150)
+    await o.evaluate("show('list')"); await o.evaluate("show('flight')"); await o.wait_for_timeout(300)
+    card = o.locator(f'#flightList [data-brief="{bid}"]')
+    warn = await card.locator('[data-bledger="warn"]').count() == 1
+    pct = await card.locator("[data-bpct]").inner_text() if warn else ""
+    used = await card.locator("[data-bledger]").inner_text()
+    week = await o.inner_text("#flightWeek")
+    await o.locator(f'#flightList [data-brief="{bid}"] [data-bledger]').scroll_into_view_if_needed()
+    await shot(o, "s_resource_ledger-1-warned-at-83")
+    await o.evaluate(f"write('comment', {json.dumps(bid)}, {{usage: {{minutes: 10, source: 'estimated'}}}})"); await o.wait_for_timeout(150)
+    await o.evaluate("show('list')"); await o.evaluate("show('flight')"); await o.wait_for_timeout(300)
+    stop = await o.locator(f'#flightList [data-brief="{bid}"] [data-bledger="stop"]').count() == 1
+    stop_text = await o.locator(f'#flightList [data-brief="{bid}"] [data-bledger]').inner_text()
+    await o.locator(f'#flightList [data-brief="{bid}"] [data-bledger]').scroll_into_view_if_needed()
+    await shot(o, "s_resource_ledger-2-stopped-at-100")
+    await o.evaluate(f"write('item.edit', {json.dumps(bid)}, {{meta: {{allowance: {{minutes: 120}}}}}})"); await o.wait_for_timeout(150)
+    await o.evaluate("show('list')"); await o.evaluate("show('flight')"); await o.wait_for_timeout(300)
+    back = await o.locator(f'#flightList [data-brief="{bid}"] [data-bledger="ok"]').count() == 1
+    await o.locator(f'#flightList [data-brief="{bid}"] [data-bledger]').scroll_into_view_if_needed()
+    await shot(o, "s_resource_ledger-3-extended")
+    ok = (bid.startswith("BRIEF-") and warn and pct == "83%" and "340k" in used and "50 min of 1 h" in used and "40k estimated" in used
+          and "claude-opus-5-5 300k" in week and "gemini-2.5-flash 40k" in week and "340k tokens" in week
+          and stop and "stopped until the owner extends it" in stop_text and back and not (o.errors))
+    return ok, f"brief={bid}, warn={warn} {pct!r}, used={used!r}, week={week!r}, stop={stop} {stop_text[:80]!r}, extended ok={back}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_resource_ledger_gauge]
+
+
 async def s103_delivery_chain(b):
     """310a a: Nowed opens Home → Delivery. The deploy records the hub keeps show as a chain left to right: #99
     deployed, #100 not deployed (the checks on main failed), #102 deployed and live. Clicking the red node says why."""
@@ -3552,3 +3599,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
