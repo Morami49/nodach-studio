@@ -128,7 +128,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
         {"name": "in_flight", "title": "Briefs in flight",
-         "description": "Every open Brief you can read (work handed to a person or an agent): goal, done-means, limits, holder, budget, deadline, status (open, running, paused), its latest redirect and report, and the sessions working on it now. Report under a Brief with write_event comment {text, report:{did, why, files, prs}}.",
+         "description": "Every open Brief you can read (work handed to a person or an agent): goal, done-means, limits, holder, budget, deadline, status (open, running, paused), its latest redirect and report, the sessions working on it now, and its ledger (time and model use against its budget; ok, warn at 80%, stop at 100%) plus the week's total. Report under a Brief with write_event comment {text, report:{did, why, files, prs}}; log model use as its own comment {usage:{tokens, model, source: measured|estimated, minutes?}} (amounts only; session time is counted for you).",
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
         {"name": "import_studio_events", "title": "Import Studio events",
@@ -232,7 +232,11 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
         "in_flight" => {
             let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
             let briefs = crate::briefs::State::fold(docs.iter().filter_map(|d| d.get("event")));
-            text_result(briefs.in_flight(&hub.guard(), now, |_| true), false)
+            let mut v = briefs.in_flight(&hub.guard(), now, |_| true);
+            // BQ-resource-ledger: each Brief's use against its budget, and the week's total
+            let ledger = crate::ledger::State::fold(docs.iter().filter_map(|d| d.get("event")));
+            ledger.annotate(&mut v, &briefs.briefs.keys().cloned().collect::<Vec<_>>(), &hub.guard(), now);
+            text_result(v, false)
         }
         "what_can_i_do" | "run_action" => kinds_tool(hub, login, key, name, args, now),
         "end_answer" => {
@@ -278,6 +282,10 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             let body = match args.get("body") { Some(b) if b.is_object() => b.clone(), _ => return text_result(json!({"error": "body must be an object"}), true) };
             let item = args.get("item").cloned().unwrap_or(Value::Null);
             if let Some(e) = crate::authorship::connector_code_refusal(kind, item.as_str(), &body) {
+                return text_result(json!({"error": e, "refused": true}), true);
+            }
+            // BQ-resource-ledger: a usage entry holds amounts only
+            if let Err(e) = crate::ledger::check_entry(kind, &body) {
                 return text_result(json!({"error": e, "refused": true}), true);
             }
             // A1 d: members write only inside the spaces they were given; only owners grant access
@@ -333,6 +341,12 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                 if let Err(reason) = briefs.check_session_write(b, kind, item.as_str()) {
                     return text_result(json!({"error": reason, "refused": true, "brief": briefs.notice(b, "")}), true);
                 }
+                // BQ-resource-ledger: a Brief whose budget is used up stops its session like a pause
+                let ledger = hub.ledger();
+                if let Err(reason) = ledger.check_session_write(b, kind, item.as_str(), &body, &guard, now) {
+                    let mut n = briefs.notice(b, ""); n["ledger"] = ledger.line(b, &guard, now);
+                    return text_result(json!({"error": reason, "refused": true, "brief": n}), true);
+                }
             }
             // BQ-kinds-on-record: kind definitions (who may define, the sealed box, data classes) and nodes of defined kinds
             {
@@ -357,7 +371,11 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                 Ok(made) => {
                     let mut r = json!({"written": studio_doc_id(&made.last().map(|e| e.id.clone()).unwrap_or_default())});
                     if let Some(w) = warning { r["warning"] = json!(w); }
-                    if let Some((b, since)) = &my_brief { r["brief"] = hub.briefs().notice(b, since); }
+                    if let Some((b, since)) = &my_brief {
+                        r["brief"] = hub.briefs().notice(b, since);
+                        let line = hub.ledger().line(b, &hub.guard(), now);
+                        if line["state"] == "warn" || line["state"] == "stop" { r["brief"]["ledger"] = line; }
+                    }
                     // BQ-session-sync C: rules, decisions and answers on claimed items written since this session began
                     if let Some(c) = session.and_then(|sid| hub.guard().claims.get(sid).cloned()) {
                         let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
@@ -476,6 +494,12 @@ fn begin_answer(hub: &mut Hub, login: &str, key: &KeyPair, args: &Value, now: i6
             return text_result(json!({"error": format!("{b} is {} (by {} at {}): don't start. Ask whoever runs agents to resume it.", h.status, h.status_by, h.status_ts),
                 "refused": true, "brief": hub.briefs().notice(b, "")}), true);
         }
+        // BQ-resource-ledger: nor on one whose budget is used up
+        let line = hub.ledger().line(b, &hub.guard(), now);
+        if line["state"] == "stop" {
+            return text_result(json!({"error": format!("{b}'s budget is used up: don't start. Ask its owner to extend it (meta.allowance)."),
+                "refused": true, "brief": {"id": b, "ledger": line}}), true);
+        }
     }
     let fp = guard::fingerprint(message);
     let g = hub.guard();
@@ -512,6 +536,7 @@ fn begin_answer(hub: &mut Hub, login: &str, key: &KeyPair, args: &Value, now: i6
             n["goal"] = json!(x.goal); n["done_means"] = json!(x.done_means); n["limits"] = x.limits.clone();
             n["budget"] = json!(x.budget); n["deadline"] = json!(x.deadline);
             if let Some(r) = &x.redirect { n["redirect"] = json!({"text": r.text, "by": r.by, "at": r.ts}); }
+            n["ledger"] = hub.ledger().line(b, &hub.guard(), now);
         }
         r["brief"] = n;
     }

@@ -383,12 +383,16 @@ impl State {
                 let n = self.nodes.get(item)?;
                 let fields = b.pointer("/meta/fields")?;
                 let k = self.kinds.get(&key_of(&n.kind, &n.branch)).or_else(|| self.kinds.get(&n.kind))?;
-                check_fields(k.version(n.version), fields, |i| self.type_of(i)).err().map(|e| format!("{e}. Nothing was saved."))
+                // fields: valid under the version the node was made with (old nodes never turn invalid), or the current one
+                let mine = check_fields(k.version(n.version), fields, |i| self.type_of(i));
+                if mine.is_ok() || check_fields(k.current(), fields, |i| self.type_of(i)).is_ok() { return None; }
+                mine.err().map(|e| format!("{e}. Nothing was saved."))
             }
             "status" => {
                 let n = self.nodes.get(s(ev, "item"))?;
                 let k = self.kinds.get(&key_of(&n.kind, &n.branch)).or_else(|| self.kinds.get(&n.kind))?;
-                let def = k.version(n.version);
+                // statuses and actions follow the kind as it stands now (editing a kind gives old nodes its new buttons)
+                let def = k.current();
                 let st = s(&b, "status");
                 (!def.statuses.iter().any(|x| x == st)).then(|| format!("{} statuses are {}. Nothing was saved.", def.label, def.statuses.join(", ")))
             }
@@ -411,7 +415,7 @@ impl State {
     pub fn what_can_i_do(&self, acc: &crate::access::State, login: &str, node: &str, writer: Writer) -> Result<Value, String> {
         let n = self.nodes.get(node).ok_or_else(|| format!("{node} isn't a node of a defined kind"))?;
         let k = self.kinds.get(&key_of(&n.kind, &n.branch)).or_else(|| self.kinds.get(&n.kind)).ok_or("its kind is gone")?;
-        let def = k.version(n.version);
+        let def = k.current();
         let p = Self::perms_on(acc, login, n);
         let agent = matches!(writer, Writer::Agent { .. });
         let list: Vec<Value> = def.actions.iter().map(|a| {
@@ -615,6 +619,12 @@ mod tests {
         assert_eq!(st.refusal(&acc, &edit, Writer::Person), None);
         // a new node meets version 2
         assert!(st.refusal(&acc, &node("rad", "PS-2", ok_fields()), Writer::Person).unwrap().contains("needs payer"));
+        // statuses and actions follow the current version: v2 adds "due" and mark_due, and PS-1 (made under v1) may use them
+        let mut v3 = stage_def(); v3["statuses"] = json!(["planned", "due", "paid", "reversed", "held"]);
+        v3["actions"].as_array_mut().unwrap().push(json!({"id": "hold", "needs": "add_nodes", "does": {"op": "set_status", "status": "held"}}));
+        let (st3, acc3) = world(vec![node("rad", "PS-1", ok_fields()), ev("nowed", "item.edit", Some("KIND-payment_stage"), json!({"meta": {"kind": v3}}))]);
+        assert_eq!(st3.refusal(&acc3, &ev("rad", "status", Some("PS-1"), json!({"status": "held"})), Writer::Person), None);
+        assert!(st3.plan_action(&acc3, "rad", "PS-1", "hold", &json!({}), Writer::Person).is_ok());
         // a kind keeps its name
         let mut other = stage_def(); other["name"] = json!("deposit");
         assert!(st.refusal(&acc, &ev("nowed", "item.edit", Some("KIND-payment_stage"), json!({"meta": {"kind": other}})), Writer::Person).is_some());
