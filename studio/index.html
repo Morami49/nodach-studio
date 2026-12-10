@@ -446,7 +446,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
           </div>
           <div class="row" style="flex-wrap:wrap;gap:8px">
             <label>Who <input id="bfHolder" placeholder="a login, or agent:claude-code"></label>
-            <label>Budget <input id="bfBudget" placeholder="2 hours, or 20% of today's usage"></label>
+            <label>Budget <input id="bfBudget" value="2 h, 2M tokens" placeholder="2 h, 2M tokens"></label>
             <label>Deadline <input id="bfDeadline" type="date"></label>
             <label>Where <select id="bfSpace"></select></label>
           </div>
@@ -1938,12 +1938,20 @@ $("#bfCreate").onclick = async () => {
   if (!title || !goal){ $("#bfNote").textContent = "A Brief needs a title and a goal."; return; }
   const d = new Date(), stamp = d.toISOString().slice(2, 10).replaceAll("-", "") + "-" + Math.random().toString(36).slice(2, 6);
   const id = "BRIEF-" + stamp, ts = $("#bfSpace").value;
+  // 400b a: a budget with no number (time or tokens) can't stop an agent at 100% (BQ-resource-ledger), so say so once
+  const budget = $("#bfBudget").value.trim(), bl = ledgerBudget(budget);
+  if (bl.minutes == null && bl.tokens == null && $("#bfCreate").dataset.nonumber !== budget){
+    $("#bfCreate").dataset.nonumber = budget;
+    $("#bfNote").innerHTML = '<span data-bfnonumber style="color:var(--warn)">This budget has no number of hours or tokens, so the ledger can show its use but never stop it. Write e.g. "2 h, 2M tokens", or click Create Brief again to keep it.</span>';
+    return;
+  }
+  delete $("#bfCreate").dataset.nonumber;
   const touch = $("#bfTouch").value.split(",").map(x => x.trim()).filter(Boolean);
   const meta = {goal, done_means: $("#bfDone").value.trim(), limits: {touch, risk: $("#bfRisk").value}, holder: $("#bfHolder").value.trim(),
-                budget: $("#bfBudget").value.trim(), deadline: $("#bfDeadline").value};
+                budget, deadline: $("#bfDeadline").value};
   const body = {id, type: "brief", title, body: goal, status: "open", refs: [], meta}; if (ts) body.teamspace = ts;
   const w = await write("item.create", null, body);
-  if (w){ for (const k of ["#bfTitle","#bfGoal","#bfDone","#bfTouch","#bfHolder","#bfBudget","#bfDeadline"]) $(k).value = "";
+  if (w){ for (const k of ["#bfTitle","#bfGoal","#bfDone","#bfTouch","#bfHolder","#bfBudget","#bfDeadline"]) $(k).value = k === "#bfBudget" ? "2 h, 2M tokens" : "";
     $("#bfNote").textContent = `Created ${id}. An agent starts it with: begin_answer … brief: "${id}".`; toast(`Brief ${id} created`, [w]); refreshView(); }
 };
 

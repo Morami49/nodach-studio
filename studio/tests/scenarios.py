@@ -2912,6 +2912,34 @@ async def s_resource_ledger_gauge(b):
 SCENARIOS += [s_resource_ledger_gauge]
 
 
+async def s_resource_ledger_budget_default(b):
+    """400b a: the + Brief form starts with the budget '2 h, 2M tokens'. Nowed changes it to 'one session' (no number):
+    the first click warns that the ledger could never stop it and writes nothing; a second click keeps it. A Brief
+    made with the default carries it, and the form goes back to the default afterwards."""
+    H = team_hub(); H["authors"] = True
+    o = await open_teams_hub(b, H, "Morami49", True)
+    await o.evaluate("show('flight')"); await o.wait_for_timeout(200)
+    await o.click("#briefNew summary")
+    default = await o.input_value("#bfBudget")
+    await o.fill("#bfTitle", "Plain budget"); await o.fill("#bfGoal", "Goal one")
+    await o.click("#bfCreate"); await o.wait_for_timeout(400)
+    reset = await o.input_value("#bfBudget")
+    await o.fill("#bfTitle", "No number"); await o.fill("#bfGoal", "Goal two"); await o.fill("#bfBudget", "one session")
+    await o.click("#bfCreate"); await o.wait_for_timeout(300)
+    warned = await o.locator("#bfNote [data-bfnonumber]").count() == 1
+    before = len([x for x in H["posts"] if x["event"]["kind"] == "item.create"])
+    await shot(o, "s_resource_ledger_budget_default-1-no-number-warned")
+    await o.click("#bfCreate"); await o.wait_for_timeout(400)
+    made = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("type") == "brief"]
+    budgets = [m["meta"]["budget"] for m in made]
+    ok = (default == "2 h, 2M tokens" and reset == "2 h, 2M tokens" and warned and before == 1
+          and budgets == ["2 h, 2M tokens", "one session"] and not o.errors)
+    return ok, f"default={default!r}, reset={reset!r}, warned={warned}, creates before 2nd click={before}, budgets={budgets}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_resource_ledger_budget_default]
+
+
 async def s103_delivery_chain(b):
     """310a a: Nowed opens Home → Delivery. The deploy records the hub keeps show as a chain left to right: #99
     deployed, #100 not deployed (the checks on main failed), #102 deployed and live. Clicking the red node says why."""
