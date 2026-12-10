@@ -12,14 +12,16 @@ The approval is the hub's; GitHub merging is mechanics (D-one-approval). The job
 should: it merges only exactly the head Nowed approved, only when the required checks passed on that head, and says
 why when it doesn't.
 
-GitHub App (380b, pending). Until the App exists this job uses its built-in GITHUB_TOKEN, which has two limits:
-  1. Removing the "hold" label with GITHUB_TOKEN doesn't re-run the hold check (GitHub starts no workflow for the
-     built-in token's events), and "no-hold-label" is a required check. So, after removing the label and checking it
-     is gone, the job reports "no-hold-label" as passed on that head itself. NEEDS-APP: with the App's token the label
-     removal re-runs hold.yml and this step goes.
-  2. A merge with GITHUB_TOKEN doesn't start ci on main, so hub-deploy's own trigger never fires. The job starts the
-     deploy itself (workflow_dispatch), as automerge does. NEEDS-APP: with the App the push starts ci and the deploy
-     follows its normal path.
+As the keeper App (389a a; `merge --as-app`, when the secrets KEEPER_APP_ID and KEEPER_APP_PRIVATE_KEY exist), the job
+acts like a person: removing the label re-runs hold.yml, so the job waits for "no-hold-label" to pass on the approved
+head before merging (or leaves it for the next run), and the merge's push starts ci on main, so the deploy follows
+its normal path (ci, then hub-deploy). Nothing is reported or started on GitHub's behalf.
+
+Fallback, built-in GITHUB_TOKEN (no App secrets), with its two limits:
+  1. Removing "hold" with GITHUB_TOKEN doesn't re-run the hold check (GitHub starts no workflow for the built-in
+     token's events), and "no-hold-label" is required. So, after checking the label is gone, the job reports
+     "no-hold-label" as passed on that head itself.
+  2. A GITHUB_TOKEN merge starts no ci on main, so the job starts hub-deploy itself, as automerge does.
 
 Needs HUB_URL and HUB_TOKEN (the hub), GH_TOKEN and GITHUB_REPOSITORY (gh). Pure parts are tested in
 test_approved_merge.py.
@@ -99,6 +101,14 @@ def refresh_writes(repo: str, pr: dict, runs: list[dict], existing: dict | None)
     return [{"kind": "item.edit", "item": aid, "idempotency_key": f"approval/{aid}/edit/{hashlib.sha256(key.encode()).hexdigest()[:16]}", "body": {"meta": meta}}]
 
 
+def hold_check_passed(runs: list[dict]) -> bool:
+    """Has the hold check passed on this head since the label came off? (its latest run is what counts)"""
+    hold = [r for r in runs or [] if r.get("name") == HOLD_CHECK]
+    if not hold:
+        return False
+    return max(hold, key=lambda r: r.get("started_at") or "").get("conclusion") == "success"
+
+
 def merge_decision(approval: dict, pr: dict, runs: list[dict]) -> tuple[str, str]:
     """("merge", why) or ("skip", why) for one approved PR. Merges only the exact head approved, with tests green."""
     if pr.get("state") != "open" or pr.get("merged"):
@@ -152,7 +162,17 @@ def refresh(repo: str) -> int:
     return 0
 
 
-def merge(repo: str) -> int:
+def wait_for_hold_check(repo: str, sha: str, tries: int = 12, pause: float = 10.0) -> bool:
+    """As the App: removing the label re-runs hold.yml; wait up to about two minutes for it to pass on `sha`."""
+    import time
+    for i in range(tries):
+        if hold_check_passed(runs_for(repo, sha)):
+            return True
+        time.sleep(pause)
+    return False
+
+
+def merge(repo: str, as_app: bool = False) -> int:
     ready = hub_get("/approvals/ready").get("ready") or []
     server, run_id = os.environ.get("GITHUB_SERVER_URL", "https://github.com"), os.environ.get("GITHUB_RUN_ID", "local")
     run_url = f"{server}/{repo}/actions/runs/{run_id}"
@@ -172,10 +192,16 @@ def merge(repo: str) -> int:
         if HOLD in {l.lower() for l in labels}:
             print(f"#{n}: the hold label is still there; not merging")
             continue
-        # NEEDS-APP (380b): with the App's token, removing the label re-runs hold.yml and this report goes
-        gh("-X", "POST", f"repos/{repo}/check-runs", "-f", f"name={HOLD_CHECK}", "-f", f"head_sha={sha}", "-f", "status=completed",
-           "-f", "conclusion=success", "-f", "output[title]=Not held: label removed after two-device approval",
-           "-f", f"output[summary]=The approved-merge job removed the hold label after {a['id']} was approved on the hub from two devices ({run_url}).")
+        if as_app:
+            # the App's label removal re-ran hold.yml like a person's would; merge once it has passed on this head
+            if not wait_for_hold_check(repo, sha):
+                print(f"#{n}: the hold check hasn't passed on {sha[:7]} yet; the label is off, so the next run merges it")
+                continue
+        else:
+            # fallback (built-in token): its label removal starts no workflow, so report the label state ourselves
+            gh("-X", "POST", f"repos/{repo}/check-runs", "-f", f"name={HOLD_CHECK}", "-f", f"head_sha={sha}", "-f", "status=completed",
+               "-f", "conclusion=success", "-f", "output[title]=Not held: label removed after two-device approval",
+               "-f", f"output[summary]=The approved-merge job removed the hold label after {a['id']} was approved on the hub from two devices ({run_url}).")
         try:
             merged = gh("-X", "PUT", f"repos/{repo}/pulls/{n}/merge", "-f", "merge_method=merge", "-f", f"sha={sha}",
                         "-f", f"commit_title=Merge pull request #{n} (approved on the hub from two devices: {a['id']})", "--jq", ".sha").strip()
@@ -190,8 +216,10 @@ def merge(repo: str) -> int:
         gh(f"repos/{repo}/issues/{n}/comments", "-f", f"body=Merged after two-device approval on the hub ({a['id']}), "
            f"exactly at {sha[:7]}. Run: {run_url}\n\n---\n_Generated by the approved-merge job_")
         last = merged
-    if last:
-        # NEEDS-APP (380b): a GITHUB_TOKEN merge starts no ci on main, so start the deploy here (as automerge does)
+    if last and as_app:
+        print(f"merged up to {last}: its push starts ci on main, and the deploy follows from there")
+    elif last:
+        # fallback (built-in token): its merge starts no ci on main, so start the deploy here (as automerge does)
         gh("-X", "POST", f"repos/{repo}/actions/workflows/hub-deploy.yml/dispatches", "-f", "ref=main", "-f", f"inputs[sha]={last}")
         print(f"production deploy started for {last}")
     elif not ready:
@@ -205,7 +233,7 @@ def main(argv=None) -> int:
     if argv[:1] == ["refresh"]:
         return refresh(repo)
     if argv[:1] == ["merge"]:
-        return merge(repo)
+        return merge(repo, as_app="--as-app" in argv[1:])
     print(__doc__)
     return 2
 
