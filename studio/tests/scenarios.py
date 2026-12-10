@@ -3536,6 +3536,15 @@ async def s_kinds_on_record_payment_stage(b):
     due = [x["event"] for x in H["posts"] if x["event"]["kind"] == "status" and x["event"].get("item") == "PS-1"]
     card2 = await k1_text(o, ".node")
     await shot(o, "s_kinds_on_record-4-marked-due")
+    # 403a a: Edit kind opens the form filled in; proposing writes a new version on the same branch
+    await box.locator('button[data-act="tab"][data-value="kinds"]').click(); await o.wait_for_timeout(500)
+    await box.locator('button[data-act="edit"]').first.click(); await o.wait_for_timeout(500)
+    filled = await box.locator("#f0_key").input_value(), await box.locator("#f1_class").input_value()
+    await box.locator("#f2_key").fill("due_on"); await box.locator("#f2_type").select_option("date"); await box.locator("#f2_class").select_option("business")
+    await shot(o, "s_kinds_on_record-5-edit-kind")
+    await box.locator('button[data-act="mkkind"]').click(); await o.wait_for_timeout(600)
+    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    edits = [x["event"] for x in H["posts"] if x["event"]["kind"] == "item.edit" and x["event"].get("item") == "KIND-payment_stage"]
     n = await open_teams_hub(b, H, "nassar", False)
     await n.wait_for_timeout(1500)
     nassar = await k1_text(n, "#root")
@@ -3547,10 +3556,12 @@ async def s_kinds_on_record_payment_stage(b):
           and len(made) == 1 and made[0]["branch"] == "sw-kinds" and made[0]["body"]["meta"]["fields"]["amount"] == {"amount": 50000, "currency": "GBP"}
           and "GBP 500.00" in card and "Acme Ltd" in card and "planned" in card
           and "status becomes due" in ask2 and len(due) == 1 and due[0]["body"]["status"] == "due" and due[0]["branch"] == "sw-kinds"
-          and "due" in card2 and "No kinds yet" in nassar and not o.errors)
+          and "due" in card2 and "No kinds yet" in nassar and not o.errors
+          and filled == ("amount", "personal") and len(edits) == 1 and edits[0]["branch"] == "sw-kinds"
+          and [f["key"] for f in edits[0]["body"]["meta"]["kind"]["fields"]] == ["amount", "payer", "due_on"])
     return ok, (f"empty={empty[:40]!r}, caught={caught!r}, none before confirm={none_yet}, ask={ask[:120]!r}, kinds={[(k['branch'], k['body']['id']) for k in kinds]}, said={said1!r}, "
                 f"made={[(m['branch'], m['body'].get('meta')) for m in made]}, card={card[:120]!r}, ask2={ask2[:90]!r}, due={[(d['branch'], d['body']) for d in due]}, "
-                f"card2={card2[:60]!r}, nassar={nassar[:60]!r}, errors={o.errors[:2]}")
+                f"card2={card2[:60]!r}, nassar={nassar[:60]!r}, filled={filled}, edits={[(x['branch'], [f['key'] for f in x['body']['meta']['kind']['fields']]) for x in edits]}, errors={o.errors[:2]}")
 
 SCENARIOS += [s_kinds_on_record_payment_stage]
 

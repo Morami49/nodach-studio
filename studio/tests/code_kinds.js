@@ -31,7 +31,7 @@ function kindsHtml() {
       <table style="width:100%;font-size:12px;margin-top:4px"><thead><tr><th align="left">Field</th><th align="left">Type</th><th align="left">Data class</th></tr></thead><tbody>
       ${(d.fields || []).map(f => `<tr><td>${e(f.label || f.key)}${f.required ? " *" : ""}</td><td>${e(f.type)}</td><td>${e(cls(f.data_class))}</td></tr>`).join("")}</tbody></table>
       <p style="font-size:12px;margin:4px 0">Statuses: ${e((d.statuses || ["open", "done", "closed"]).join(" → "))}. Actions: ${(d.actions || []).map(a => `${e(a.label || a.id)} <small>(needs ${e(String(a.needs).replace(/_/g, " "))}, ${e(a.risk || "low")} risk)</small>`).join(", ") || "none"}</p>
-      <button data-act="open" data-value="${e(k.id)}">Open its nodes</button></div>`; }).join("");
+      <button data-act="open" data-value="${e(k.id)}">Open its nodes</button> <button data-act="edit" data-value="${e(k.id)}">Edit kind</button></div>`; }).join("");
 }
 
 function fieldInput(f, p) {
@@ -63,17 +63,26 @@ function nodesHtml() {
     <button data-act="mknode">Propose this node</button>`;
 }
 
+const lab = (text, html) => `<label style="display:inline-block;margin:0 8px 6px 0;vertical-align:top"><small style="display:block;opacity:.75">${text}</small>${html}</label>`;
+const box = html => `<div style="border:1px solid #8884;border-radius:8px;padding:6px 8px;margin:6px 0">${html}</div>`;
 function newKindHtml() {
-  const rows = [], acts = [];
-  for (let i = 0; i < view.nf; i++) rows.push(`<tr><td>${inp(`f${i}_key`, "key, e.g. amount", "text", "100px")}</td><td>${sel(`f${i}_type`, TYPES)}</td><td>${sel(`f${i}_class`, [["", "data class…"], ...CLASSES])}</td><td><input id="f${i}_req" type="checkbox"${vals[`f${i}_req`] ? " checked" : ""}> req.</td><td>${inp(`f${i}_opts`, "choices, a, b", "text", "90px")}</td></tr>`);
-  for (let i = 0; i < view.na; i++) acts.push(`<tr><td>${inp(`a${i}_id`, "id, e.g. mark_due", "text", "100px")}</td><td>${sel(`a${i}_op`, OPS)}</td><td>${inp(`a${i}_to`, "status or field", "text", "80px")}</td><td>${sel(`a${i}_needs`, SWITCHES)}</td><td>${sel(`a${i}_risk`, ["low", "high"])}</td></tr>`);
-  return `<p><button data-act="tab" data-value="kinds">← Kinds</button> <b>New kind</b></p>
-    <p>${inp("nk_name", "name, e.g. payment_stage")} ${inp("nk_label", "label, e.g. Payment stage")}</p>
-    <p>${inp("nk_statuses", "statuses, e.g. planned, due, paid")}</p>
-    <h4>Fields <small style="font-weight:normal">each one says what class of data it holds</small></h4>
-    <table style="font-size:12px">${rows.join("")}</table><button data-act="addf">+ Field</button>
-    <h4>Actions</h4><table style="font-size:12px">${acts.join("")}</table><button data-act="adda">+ Action</button>
-    <p><button data-act="mkkind">Propose this kind</button></p>`;
+  const rows = [], acts = [], editing = view.edit;
+  for (let i = 0; i < view.nf; i++) rows.push(box(
+    lab("Key (the field's name)", inp(`f${i}_key`, "e.g. amount", "text", "130px")) + lab("Type", sel(`f${i}_type`, TYPES))
+    + lab("Data class: how sensitive", sel(`f${i}_class`, [["", "choose…"], ...CLASSES]))
+    + lab("Required", `<input id="f${i}_req" type="checkbox"${vals[`f${i}_req`] ? " checked" : ""}>`)
+    + lab("Choices (type choice only)", inp(`f${i}_opts`, "e.g. approval, auto", "text", "150px"))));
+  for (let i = 0; i < view.na; i++) acts.push(box(
+    lab("Button id", inp(`a${i}_id`, "e.g. mark_due", "text", "120px")) + lab("What it does", sel(`a${i}_op`, OPS))
+    + lab("To (a status, or a field)", inp(`a${i}_to`, "e.g. due", "text", "110px"))
+    + lab("Who can press it (switch needed)", sel(`a${i}_needs`, SWITCHES)) + lab("Risk (agents never press high)", sel(`a${i}_risk`, ["low", "high"]))));
+  return `<p><button data-act="tab" data-value="kinds">← Kinds</button> <b>${editing ? "Edit " + e(editing) + " (saves a new version; old nodes keep theirs)" : "New kind"}</b></p>
+    <p>${lab("Name (lowercase, _)", editing ? `<b>${e(v("nk_name"))}</b>` : inp("nk_name", "e.g. payment_stage", "text", "160px"))}${lab("Label people see", inp("nk_label", "e.g. Payment stage", "text", "160px"))}</p>
+    <p>${lab("Statuses, in order", inp("nk_statuses", "e.g. planned, due, paid", "text", "240px"))}</p>
+    <h4 style="margin:8px 0 2px">Fields <small style="font-weight:normal">what each node of this kind holds</small></h4>
+    ${rows.join("")}<button data-act="addf">+ Field</button>
+    <h4 style="margin:8px 0 2px">Actions <small style="font-weight:normal">buttons on each node; leave empty for none</small></h4>${acts.join("")}<button data-act="adda">+ Action</button>
+    <p><button data-act="mkkind">${editing ? "Propose this version" : "Propose this kind"}</button></p>`;
 }
 
 function draw() {
@@ -83,13 +92,22 @@ function draw() {
 const keep = fs => { vals = Object.assign({}, vals, fs); };
 const tell = (r, ok) => { said = r && r.ok ? ok : "Not written: " + ((r && r.why) || "refused"); };
 
-nodach.on("tab", async (t, fs) => { keep(fs); view.tab = t; said = ""; await load(); draw(); });
+nodach.on("tab", async (t, fs) => { keep(fs); if (t !== "new" || view.edit) { if (view.edit) vals = {}; view.edit = null; } view.tab = t; said = ""; await load(); draw(); });
 nodach.on("open", async k => { view = Object.assign(view, {tab: "nodes", kind: k}); said = ""; await load(); draw(); });
+// Edit: the form opens filled with the kind as it stands; proposing writes a new version (the hub keeps the old one)
+nodach.on("edit", async id => {
+  await load(); const k = kinds.find(x => x.id === id); if (!k) return;
+  const d = k.kind, f = d.fields || [], a = d.actions || [];
+  vals = {nk_name: d.name, nk_label: d.label || "", nk_statuses: (d.statuses || []).join(", ")};
+  f.forEach((x, i) => Object.assign(vals, {[`f${i}_key`]: x.key, [`f${i}_type`]: x.type, [`f${i}_class`]: x.data_class, [`f${i}_req`]: !!x.required, [`f${i}_opts`]: (x.options || []).join(", ")}));
+  a.forEach((x, i) => Object.assign(vals, {[`a${i}_id`]: x.id, [`a${i}_op`]: (x.does || {}).op, [`a${i}_to`]: (x.does || {}).status || (x.does || {}).field || "", [`a${i}_needs`]: x.needs, [`a${i}_risk`]: x.risk || "low"}));
+  view = {tab: "new", kind: null, edit: id, nf: f.length + 1, na: a.length + 1}; said = ""; draw();
+});
 nodach.on("addf", (_, fs) => { keep(fs); view.nf++; draw(); });
 nodach.on("adda", (_, fs) => { keep(fs); view.na++; draw(); });
 nodach.on("mkkind", async (_, fs) => {
   keep(fs);
-  const name = String(fs.nk_name || "").trim(), fields = [], actions = [];
+  const name = view.edit ? view.edit.slice(5) : String(fs.nk_name || "").trim(), fields = [], actions = [];
   for (let i = 0; i < view.nf; i++) { const key = String(fs[`f${i}_key`] || "").trim(); if (!key) continue;
     const f = {key, type: fs[`f${i}_type`], data_class: fs[`f${i}_class`], required: !!fs[`f${i}_req`]};
     if (f.type === "choice") f.options = String(fs[`f${i}_opts`] || "").split(",").map(x => x.trim()).filter(Boolean);
@@ -101,8 +119,9 @@ nodach.on("mkkind", async (_, fs) => {
   const statuses = String(fs.nk_statuses || "").split(",").map(x => x.trim()).filter(Boolean);
   const kind = {name, label: String(fs.nk_label || "").trim() || name, fields, actions};
   if (statuses.length) kind.statuses = statuses;
-  const r = await nodach.propose({kind: "item.create", body: {id: "KIND-" + name, type: "kind", title: kind.label, meta: {kind}}});
-  tell(r, `Kind ${kind.label} written.`);
+  const r = view.edit ? await nodach.propose({kind: "item.edit", item: view.edit, body: {meta: {kind}}})
+    : await nodach.propose({kind: "item.create", body: {id: "KIND-" + name, type: "kind", title: kind.label, meta: {kind}}});
+  tell(r, view.edit ? `New version of ${kind.label} written.` : `Kind ${kind.label} written.`);
   if (r && r.ok) { vals = {}; view = {tab: "kinds", kind: null, nf: 2, na: 1}; await load(); }
   draw();
 });
