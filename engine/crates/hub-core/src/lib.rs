@@ -28,6 +28,7 @@ pub mod profiles;
 pub mod guard;
 pub mod briefs;
 pub mod ledger;
+pub mod model_port;
 pub mod catchup;
 pub mod access;
 pub mod digest;
@@ -232,6 +233,12 @@ impl Hub {
     /// Teamspace roles and shares alone (for /studio/api/teamspaces).
     pub fn teamspaces(&self) -> teamspaces::State {
         self.access().teams().cloned().unwrap_or_default()
+    }
+
+    /// BQ-ai-model-port: the AI port's routing (SET-ai-routing) and each teamspace's tightening, folded from the record.
+    pub fn model_routing(&self) -> model_port::Routing {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        model_port::Routing::fold(&self.owners, docs.iter().filter_map(|d| d.get("event")))
     }
 
     /// Teamspace roles and shares with support access judged at `now` (ms).
