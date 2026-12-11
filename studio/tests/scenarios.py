@@ -3653,6 +3653,36 @@ async def s_kinds_on_record_payment_stage(b):
 SCENARIOS += [s_kinds_on_record_payment_stage]
 
 
+async def s_reply_number_reserve_addendum_inside_reply(b):
+    """BQ-reply-number-reserve (4, 412a a): two chats answer jointly. The lead writes R-261211-417; the other adds a
+    comment with {addendum: true}. Opening the reply shows the addendum inside it, under the body, marked 'Added by
+    other chats'; a plain comment stays in the history only. Taking the addendum back removes it from the reply."""
+    H = team_hub(); H["authors"] = True
+    o = await open_teams_hub(b, H, "Morami49", True)
+    rid = "R-261211-417"
+    await o.evaluate(f"write('item.create', null, {{id: {json.dumps(rid)}, type: 'reply', title: 'Lead reply', body: '417.1 The lead answer.'}})"); await o.wait_for_timeout(150)
+    add = await o.evaluate(f"write('comment', {json.dumps(rid)}, {{text: '417.1 also: the costs side', addendum: true}})"); await o.wait_for_timeout(150)
+    await o.evaluate(f"write('comment', {json.dumps(rid)}, {{text: 'a plain note'}})"); await o.wait_for_timeout(150)
+    await o.evaluate("show('list')"); await o.evaluate(f"select({json.dumps(rid)})"); await o.wait_for_timeout(300)
+    box = o.locator('#insp [data-nodach-part="item.addenda"]')
+    shown = await box.count() == 1
+    text = await box.inner_text() if shown else ""
+    hist = await o.inner_text('#insp [data-nodach-part="item.history"]')
+    above = await o.evaluate("""() => { const a = document.querySelector('#insp [data-nodach-part="item.addenda"]'), b = document.querySelector('#inspBody');
+        return !!(a && b && (b.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)); }""")
+    if shown: await box.scroll_into_view_if_needed()
+    await shot(o, "s_reply_number_reserve-1-addendum-inside-reply")
+    await o.evaluate(f"revert({json.dumps(add)})")
+    await o.wait_for_timeout(200); await o.evaluate(f"select({json.dumps(rid)})"); await o.wait_for_timeout(200)
+    gone = await o.locator('#insp [data-nodach-part="item.addenda"]').count() == 0
+    ok = (shown and "added by other chats · 1" in text.lower() and "the costs side" in text and "a plain note" not in text and above
+          and "added to this reply" in hist and gone and not o.errors)
+    return ok, f"shown={shown} text={text[:120]!r} after_body={above} hist_has={'added to this reply' in hist} gone_after_take_back={gone} errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_reply_number_reserve_addendum_inside_reply]
+
+
 def scenario_id(name: str) -> str:
     """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item
     (G-test-names: s_k1_map_code_node → s_k1_map_code_node), so parallel sessions never race for the next number."""
@@ -3725,4 +3755,5 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
 
