@@ -41,6 +41,10 @@ pub struct Claim {
     /// the Brief this session works for (BQ-in-flight-briefs); its pause or stop binds the session
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// the reply id (R-...) begin_answer handed this session (BQ-reply-number-reserve); no other session may create it
+    /// while this one is active, and it is never handed out again
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_hold: Option<String>,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -106,6 +110,7 @@ impl State {
                     released: None,
                     reply: None,
                     brief: Some(s(&b, "brief").to_string()).filter(|x| !x.is_empty()),
+                    reply_hold: Some(s(&b, "reply_hold").to_string()).filter(|x| !x.is_empty()),
                 });
                 self.order.push(session);
             }
@@ -133,6 +138,17 @@ impl State {
     /// The first earlier session that answered (or is answering) the same message.
     pub fn duplicate_of(&self, fp: &str) -> Option<&Claim> {
         self.order.iter().filter_map(|id| self.claims.get(id)).find(|c| c.fingerprint == fp)
+    }
+
+    /// BQ-reply-number-reserve: every reply id ever handed out by begin_answer, so the next one skips them all
+    /// (a hold that went unused leaves a gap, which is fine).
+    pub fn reply_holds(&self) -> impl Iterator<Item = &str> {
+        self.claims.values().filter_map(|c| c.reply_hold.as_deref())
+    }
+
+    /// The active session (other than `except`) holding reply id `id`, if any.
+    pub fn reply_held_by(&self, id: &str, now: i64, except: Option<&str>) -> Option<&Claim> {
+        self.active(now).into_iter().find(|c| c.reply_hold.as_deref() == Some(id) && Some(c.session.as_str()) != except)
     }
 
     /// Which of `items` another active session has claimed: (item, that claim).
@@ -172,6 +188,15 @@ impl State {
             }
         }
         let target = if kind == "item.create" { s(body, "id") } else { item.unwrap_or("") };
+        // BQ-reply-number-reserve (1): an R- id another live session holds can't be created by anyone else. Comments,
+        // answers and links on a reply stay open to every chat (3); to interject, write your own reply.
+        if kind == "item.create" && target.starts_with("R-") {
+            if let Some(h) = self.reply_held_by(target, now, session) {
+                return Err(format!("{target} is held by session {} ({}) until it ends or {}; take the next_reply begin_answer gave you. \
+                    To add to that reply, comment on it with {{addendum: true}}; to interject, write your own reply that refers to it",
+                    h.session, h.role, crate::mcp::iso(h.until_ms)));
+            }
+        }
         if !target.is_empty() && kind != "comment" && !steer {
             if let Some((_, other)) = self.locked(&[target.to_string()], now, session).first() {
                 return Err(format!("{target} is claimed by session {} ({}) until {}; comment on it, or read its writes and wait",
@@ -227,6 +252,43 @@ mod tests {
         assert!(dup_create.is_err(), "creating a claimed id is blocked too");
         // BQ-in-flight-briefs: a claim never stops someone pausing or stopping the Brief it holds
         assert!(st.check_write(None, "status", Some("A-spec-identity"), &json!({"status": "paused"}), NOW, true).is_ok());
+    }
+
+    fn claim_holding(session: &str, reply: &str, until: i64) -> Value {
+        let mut c = claim(session, "builder", &[], session, until, "");
+        c["body"]["reply_hold"] = json!(reply);
+        c
+    }
+
+    #[test]
+    fn reply_number_reserve_refuses_a_held_reply_id_naming_its_holder() {
+        let st = State::fold(&[claim_holding("S-1", "R-261211-417", NOW + 60_000), claim("S-2", "builder", &[], "g", NOW + 60_000, "")]);
+        let create = |sid: Option<&str>, t: i64| st.check_write(sid, "item.create", None, &json!({"id": "R-261211-417", "type": "reply"}), t, false);
+        let e = create(Some("S-2"), NOW).unwrap_err();
+        assert!(e.contains("R-261211-417 is held by session S-1 (builder)") && e.contains("addendum"), "{e}");
+        assert!(create(None, NOW).is_err(), "a write without a session can't take it either");
+        assert!(create(Some("S-1"), NOW).is_ok(), "the holder writes its own reply");
+        assert!(st.check_write(Some("S-2"), "item.create", None, &json!({"id": "R-261211-418"}), NOW, false).is_ok(), "other numbers stay free");
+    }
+
+    #[test]
+    fn reply_number_reserve_keeps_comments_answers_and_links_open() {
+        let st = State::fold(&[claim_holding("S-1", "R-261211-417", NOW + 60_000), claim("S-2", "builder", &[], "g", NOW + 60_000, "")]);
+        for k in ["comment", "answer", "link"] {
+            assert!(st.check_write(Some("S-2"), k, Some("R-261211-417"), &json!({"text": "x", "addendum": true}), NOW, false).is_ok(), "{k}");
+        }
+    }
+
+    #[test]
+    fn reply_number_reserve_hold_ends_with_the_session() {
+        let st = State::fold(&[claim_holding("S-1", "R-261211-417", NOW + 1000), claim_holding("S-3", "R-261211-418", NOW + 60_000),
+                               release("S-3", "R-261211-418")]);
+        let create = |id: &str, t: i64| st.check_write(None, "item.create", None, &json!({"id": id}), t, false);
+        assert!(create("R-261211-417", NOW).is_err());
+        assert!(create("R-261211-417", NOW + 1000).is_ok(), "expired");
+        assert!(create("R-261211-418", NOW).is_ok(), "released");
+        let mut holds: Vec<&str> = st.reply_holds().collect(); holds.sort();
+        assert_eq!(holds, ["R-261211-417", "R-261211-418"], "every number ever handed out stays skipped");
     }
 
     #[test]

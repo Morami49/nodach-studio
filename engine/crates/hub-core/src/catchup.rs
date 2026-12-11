@@ -87,11 +87,23 @@ fn reply_no(id: &str) -> Option<u32> {
 
 /// The next free reply id: today's date and one more than the highest number used by any reply on the record.
 pub fn next_reply_number<'a>(events: impl IntoIterator<Item = &'a Value>, yymmdd: &str) -> String {
+    next_free_reply(events, yymmdd, std::iter::empty())
+}
+
+/// BQ-reply-number-reserve: as `next_reply_number`, also skipping every number begin_answer has handed out
+/// (`holds`), live or not, so two chats are never given the same R- id. An unused hold leaves a gap.
+pub fn next_free_reply<'a, 'h>(events: impl IntoIterator<Item = &'a Value>, yymmdd: &str, holds: impl IntoIterator<Item = &'h str>) -> String {
     let max = events.into_iter()
         .filter(|e| s(e, "kind") == "item.create")
         .filter_map(|e| e.pointer("/body/id").and_then(Value::as_str).and_then(reply_no))
+        .chain(holds.into_iter().filter_map(reply_no))
         .max().unwrap_or(0);
     format!("R-{yymmdd}-{}", max + 1)
+}
+
+/// BQ-reply-number-reserve (4): a comment that adds to another chat's reply (joint answer: one lead writes the reply).
+fn is_addendum(e: &Value) -> bool {
+    s(e, "kind") == "comment" && e.pointer("/body/addendum").and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// What others wrote after `last_reply` (by its creation time): new replies, answers, decisions and status changes,
@@ -113,6 +125,7 @@ pub fn since<'a>(events: impl IntoIterator<Item = &'a Value> + Clone, last_reply
                 json!({"ts": s(e, "ts"), "kind": ty, "id": s(&b, "id"), "title": clip(s(&b, "title"), 160), "session": s(e, "session")})
             }
             "answer" => json!({"ts": s(e, "ts"), "kind": "answer", "item": s(e, "item"), "code": s(&b, "code"), "text": clip(s(&b, "text"), 200), "session": s(e, "session")}),
+            "comment" if is_addendum(e) => json!({"ts": s(e, "ts"), "kind": "addendum", "item": s(e, "item"), "text": clip(s(&b, "text"), 200), "session": s(e, "session")}),
             "status" => json!({"ts": s(e, "ts"), "kind": "status", "item": s(e, "item"), "status": s(&b, "status")}),
             "item.edit" if s(e, "item").starts_with("D-") => json!({"ts": s(e, "ts"), "kind": "decision edited", "item": s(e, "item")}),
             _ => continue,
@@ -150,6 +163,8 @@ pub fn since_you_began<'a>(events: impl IntoIterator<Item = &'a Value>, session:
             "status" if binding(item) => json!({"ts": s(e, "ts"), "kind": "status", "item": item, "status": s(&b, "status")}),
             "answer" if claimed.iter().any(|c| c == item) =>
                 json!({"ts": s(e, "ts"), "kind": "answer", "item": item, "code": s(&b, "code"), "text": clip(s(&b, "text"), 200)}),
+            "comment" if is_addendum(e) && claimed.iter().any(|c| c == item) =>
+                json!({"ts": s(e, "ts"), "kind": "addendum", "item": item, "text": clip(s(&b, "text"), 200)}),
             _ => continue,
         };
         out.push(line);
@@ -200,6 +215,25 @@ mod tests {
     fn next_reply_number_is_one_past_the_highest_on_the_record() {
         assert_eq!(next_reply_number(record().iter(), "261129"), "R-261129-284");
         assert_eq!(next_reply_number(std::iter::empty(), "261129"), "R-261129-1");
+    }
+
+    #[test]
+    fn reply_number_reserve_skips_every_number_handed_out() {
+        // The 11 Dec case: two chats both wrote R-261211-415. A held number is never handed out again, used or not.
+        assert_eq!(next_free_reply(record().iter(), "261129", ["R-261129-290", "R-261129-286"]), "R-261129-291");
+        assert_eq!(next_free_reply(record().iter(), "261129", ["R-261129-100", "not-a-reply"]), "R-261129-284", "lower holds don't matter");
+    }
+
+    #[test]
+    fn reply_number_reserve_addendum_shows_in_catch_up() {
+        let mut r = record();
+        r.push(ev("2026-11-29T01:00:00.000Z", "comment", Some("R-261129-283"), json!({"text": "and the costs", "addendum": true})));
+        r.push(ev("2026-11-29T01:01:00.000Z", "comment", Some("R-261129-283"), json!({"text": "plain comment"})));
+        let v = since(r.iter(), "R-261129-283");
+        assert_eq!(v["count"], 1, "only the addendum, not a plain comment: {v}");
+        assert_eq!((v["writes"][0]["kind"].as_str(), v["writes"][0]["item"].as_str()), (Some("addendum"), Some("R-261129-283")));
+        let b = since_you_began(r.iter(), "S-lead", "2026-11-29T00:54:00.000Z", &["R-261129-283".into()]);
+        assert_eq!(b["writes"][0]["kind"], "addendum", "the lead chat hears of an addendum to its reply: {b}");
     }
 
     #[test]

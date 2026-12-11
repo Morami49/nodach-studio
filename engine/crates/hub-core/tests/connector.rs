@@ -181,7 +181,7 @@ fn mcp_initialize_list_and_tools() {
     assert!(handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), T0).is_none());
     let tools = handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), T0).unwrap();
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["hub_status", "read_events", "read_item", "hub_log", "read_private", "write_private", "write_private_batch", "send_invite", "link_sign_in", "read_profiles", "begin_answer", "end_answer", "resume", "read_claims", "in_flight", "import_studio_events", "write_event"]);
+    assert_eq!(names, ["hub_status", "read_events", "read_item", "hub_log", "read_private", "write_private", "write_private_batch", "send_invite", "link_sign_in", "read_profiles", "begin_answer", "end_answer", "resume", "read_claims", "in_flight", "import_studio_events", "write_event", "what_can_i_do", "run_action"]);
 
     let call = |hub: &mut Hub, name: &str, args: Value| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}}), T0 + 60_000).unwrap()["result"].clone();
     let w = call(&mut hub, "write_event", json!({"kind": "answer", "item": "Q-duress", "body": {"code": "Q86", "text": "A"}}));
@@ -361,6 +361,38 @@ fn guard_replays_the_17_nov_double_answer() {
     assert!(docs.iter().any(|(_, ev)| ev["kind"] == "branch.create" && ev["body"]["name"] == "what-if-shifts"));
     assert!(!docs.iter().any(|(_, ev)| ev.to_string().contains("solicitor")), "the message text is never stored");
     assert_eq!(call(&mut hub, "begin_answer", json!({"message": "x", "role": "explorer"}), T0)["isError"], true);
+}
+
+#[test]
+fn reply_number_reserve_two_chats_never_get_the_same_reply_id() {
+    // The 10-11 Dec case (R-261210-400, -409, R-261211-415): two chats at once were both told the same next_reply.
+    let mut hub = Hub::new();
+    let key = KeyPair::from_seed([9u8; 32]);
+    let call = |hub: &mut Hub, name: &str, args: Value, t: i64| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": args}}), t).unwrap()["result"].clone();
+    let a = call(&mut hub, "begin_answer", json!({"message": "go on the lead", "role": "builder"}), T0)["structuredContent"].clone();
+    let b = call(&mut hub, "begin_answer", json!({"message": "go on the other lane", "role": "builder"}), T0 + 1000)["structuredContent"].clone();
+    let (sa, sb) = (a["session"].as_str().unwrap().to_string(), b["session"].as_str().unwrap().to_string());
+    assert_eq!(a["next_reply"], "R-251108-1");
+    assert_eq!(b["next_reply"], "R-251108-2", "the second chat skips the number the first holds");
+    // (1) the second chat can't write the first's number, and is told who holds it
+    let stolen = call(&mut hub, "write_event", json!({"kind": "item.create", "session": sb, "body": {"id": "R-251108-1", "type": "reply", "title": "x"}}), T0 + 2000);
+    assert_eq!(stolen["isError"], true);
+    assert!(stolen.to_string().contains(&format!("held by session {sa}")), "{stolen}");
+    let lead = call(&mut hub, "write_event", json!({"kind": "item.create", "session": sa, "body": {"id": "R-251108-1", "type": "reply", "title": "lead"}}), T0 + 3000);
+    assert_eq!(lead["isError"], false, "{lead}");
+    // (3)(4) the other chat still adds to the lead reply, as an addendum; the lead hears of it
+    let add = call(&mut hub, "write_event", json!({"kind": "comment", "item": "R-251108-1", "session": sb, "body": {"text": "and the costs", "addendum": true}}), T0 + 4000);
+    assert_eq!(add["isError"], false, "{add}");
+    let c = call(&mut hub, "begin_answer", json!({"message": "next", "role": "builder", "last_reply": "R-251108-1"}), T0 + 5000)["structuredContent"].clone();
+    assert_eq!(c["catch_up"]["writes"][0]["kind"], "addendum", "{c}");
+    // (2) an unused hold is skipped for good: b never wrote 2, so c gets 3 and, after b ends, d gets 4
+    assert_eq!(c["next_reply"], "R-251108-3");
+    assert_eq!(call(&mut hub, "end_answer", json!({"session": sb}), T0 + 6000)["isError"], false);
+    let d = call(&mut hub, "begin_answer", json!({"message": "after", "role": "builder"}), T0 + 7000)["structuredContent"].clone();
+    assert_eq!(d["next_reply"], "R-251108-4");
+    // once b's session has ended, its number may be written (a late write isn't lost), but is never handed out again
+    assert_eq!(call(&mut hub, "write_event", json!({"kind": "item.create", "body": {"id": "R-251108-2", "type": "reply", "title": "late"}}), T0 + 8000)["isError"], false);
 }
 
 #[test]
