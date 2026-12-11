@@ -1094,7 +1094,7 @@ function fold(){
   const gone = new Set(evs.filter(e => e.kind==="retract").map(e => e.body.of));
   const reverted = new Set(evs.filter(e => e.body?.revert_of).map(e => e.body.revert_of));
   for (const e of evs){
-    const h = {id:e._id, ts:e.ts, kind:e.kind, author:e.author, body:e.body, branch:e.branch, via:e.via||null, gone:gone.has(e._id), reverted:reverted.has(e._id)};
+    const h = {id:e._id, ts:e.ts, kind:e.kind, author:e.author, body:e.body, branch:e.branch, via:e.via||null, session:e.session||null, gone:gone.has(e._id), reverted:reverted.has(e._id)};
     if (e.kind==="item.create" && items.has(e.body.id)){ h.dup = true; items.get(e.body.id).history.push(h); continue; } // F-19: a second create never replaces an item
     if (e.kind==="item.create"){ items.set(e.body.id, {id:e.body.id, type:e.body.type, title:e.body.title, body:e.body.body||"", status:e.body.status||"open",
       refs:e.body.refs||[], sketch:e.body.sketch||null, source:e.body.source||null, private:!!e._private, value:e.body.value, meta:e.body.meta||null, point:e.body.point||null, show:e.body.show||null, live:e.body.live||null, answers:[], comments:[], lines:[], history:[h], by:e.author}); continue; }
@@ -1619,7 +1619,7 @@ function select(id){
 function describe(h){
   const b = h.body || {};
   const src = b.source ? ` <span class="mute">(from ${esc(b.source)})</span>` : "";
-  return h.kind==="answer" ? `answered <b>${esc(b.code||"")}</b> ${esc(b.text||"")}${src}` : h.kind==="comment" ? esc(b.text)+src :
+  return h.kind==="answer" ? `answered <b>${esc(b.code||"")}</b> ${esc(b.text||"")}${src}` : h.kind==="comment" ? (b.addendum ? "added to this reply: " : "")+esc(b.text)+src :
     h.kind==="status" ? (b.revert_of ? `reverted status → ${esc(b.status)}` : `set status → ${esc(b.status)}`) : h.dup ? "tried to create this id again (ignored)" : h.kind==="item.edit" ? (b.value!=null ? (b.revert_of?`reverted value → ${esc(b.value)}`:`set value → ${esc(b.value)}`) : "edited") :
     h.kind==="item.create" ? "created"+src : h.kind==="retract" ? "took back an earlier entry" :
     h.kind==="link" ? `linked ${esc((b.refs||[]).join(", "))}${b.rel && REL_LABEL[b.rel] ? " ("+esc(REL_LABEL[b.rel])+")" : ""}` :
@@ -1635,6 +1635,15 @@ function line(n, h, withUndo){
               (["answer","comment","status","link","live.line"].includes(h.kind) || (h.kind==="item.edit" && h.body?.value!=null)) && (h.author?.id===S.me || editor());
   return `<li class="${h.gone||h.reverted?"gone":""}"><span class="n">${n}</span><span><span class="mono mute">${esc((h.ts||"").slice(0,16).replace("T"," "))} · ${esc(who(h.author))}${h.branch&&h.branch!=="main"?" · "+esc(h.branch):""}</span>
     ${can?`<button class="link" data-revert="${esc(h.id)}">${h.kind==="status"?"Revert":"Take back"}</button>`:""}<br><span class="what">${describe(h)}</span>${h.gone?' <span class="mute">(taken back)</span>':h.reverted?' <span class="mute">(reverted)</span>':""}</span></li>`;
+}
+/* BQ-reply-number-reserve (4, 412a a): a joint answer has one lead chat that writes the reply; the others add
+   comments with {addendum: true}, shown here inside that reply, under its body, not as replies of their own. */
+function addendaSection(it){
+  const adds = it.comments.filter(c => c.body?.addendum && !c.reverted);
+  if (!adds.length) return "";
+  return `<div class="stack addenda" data-nodach-part="item.addenda" style="border-left:3px solid var(--accent);padding:4px 0 4px 10px">
+    <span class="eyebrow">Added by other chats · ${adds.length}</span>
+    ${adds.map(c => `<div class="addendum"><span class="mono mute">${esc((c.ts||"").slice(0,16).replace("T"," "))} · ${esc(who(c.author))}${c.session ? " · " + esc(c.session) : ""}</span><div class="body">${bodyLines(c.body.text)}</div></div>`).join("")}</div>`;
 }
 /* Show items (show.v1): the live log interleaves his steps (comments carrying {step}) with replies from anyone else,
    Claude included, by time. Once saved, the steps come from the item's show object, the record of what was kept. */
@@ -1716,6 +1725,7 @@ function renderInspector(){
     <h2>${esc(it.title)}</h2>
     <div class="row"><span class="mono mute">studio/${esc(it.id)}@${it.history.length-1}</span><button class="link" id="copyAddr">copy address</button></div>
     <div class="body" id="inspBody" data-nodach-part="item.body">${bodyLines(it.body)}</div>
+    ${addendaSection(it)}
     ${wordsThenHtml(it)}
     ${it.sketch?`<img src="${it.sketch}" alt="Sketch attached to ${esc(it.id)}" style="border:1px solid var(--line);border-radius:8px">`:""}
     ${showSection(it)}

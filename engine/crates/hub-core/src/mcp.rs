@@ -516,7 +516,13 @@ fn begin_answer(hub: &mut Hub, login: &str, key: &KeyPair, args: &Value, now: i6
             return text_result(json!({"error": e}), true);
         }
     }
-    let mut body = json!({"session": session, "role": role, "items": mine, "fingerprint": fp, "branch": branch, "until_ms": now + minutes * 60_000});
+    // BQ-reply-number-reserve: the next free reply id is held by this session (its claim records it), so the next
+    // begin_answer skips it and nobody else may create it while this session runs
+    let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+    let evs: Vec<&Value> = docs.iter().filter_map(|d| d.get("event")).collect();
+    let day = iso(now);
+    let next_reply = crate::catchup::next_free_reply(evs.iter().copied(), &format!("{}{}{}", &day[2..4], &day[5..7], &day[8..10]), g.reply_holds());
+    let mut body = json!({"session": session, "role": role, "items": mine, "fingerprint": fp, "branch": branch, "until_ms": now + minutes * 60_000, "reply_hold": next_reply});
     if let Some(b) = &brief { body["brief"] = json!(b); }
     if let Err(e) = write_studio(hub, login, key, "session.claim", Value::Null, body, "main", Some(&format!("{session}/claim")), now) {
         return text_result(json!({"error": e}), true);
@@ -525,10 +531,8 @@ fn begin_answer(hub: &mut Hub, login: &str, key: &KeyPair, args: &Value, now: i6
     let mut r = json!({"session": session, "role": role, "branch": branch, "claimed": mine, "until": iso(now + minutes * 60_000), "locked_by_others": locked});
     // BQ-process-fixes 2 and 6: the next free reply number, and what other sessions (or forks) wrote since this chat's last reply
     {
-        let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
-        let evs: Vec<&Value> = docs.iter().filter_map(|d| d.get("event")).collect();
-        let day = iso(now);
-        r["next_reply"] = json!(crate::catchup::next_reply_number(evs.iter().copied(), &format!("{}{}{}", &day[2..4], &day[5..7], &day[8..10])));
+        r["next_reply"] = json!(next_reply);
+        r["next_reply_held"] = json!("held for this session until end_answer or the claim runs out; use it for your reply");
         if let Some(last) = args.get("last_reply").and_then(Value::as_str).filter(|x| !x.is_empty()) {
             r["catch_up"] = crate::catchup::since(evs.iter().copied(), last);
         }
