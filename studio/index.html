@@ -1624,10 +1624,21 @@ function select(id){
   if (cy){ cy.nodes().unselect(); const n=cy.getElementById(id); if (n.length) n.select(); }
   if (window.NodachCanvas && !S.classicMap && S.view==="map") renderMap(false);
 }
+/* BQ-ai-model-port: one line per AI call on LOG-ai-port (ids and numbers only), and a Brief's usage entries, in words. */
+function aiCallWords(c){
+  const items = (c.items || []).length ? (c.items || []).map(esc).join(", ") : "no record items";
+  const toks = (c.tokens_in || 0) + (c.tokens_out || 0);
+  const what = c.outcome === "answered" ? `<b>${esc(c.service)}</b> (${esc(c.model)}) saw ${items} · ${fmtTok(toks)} tokens`
+    : c.outcome === "refused" ? `<b>refused</b>: no service may take it, so nothing was sent (${items})` : `<b>failed</b>: every allowed service was busy or refused (${items})`;
+  return `<span data-ai-call="${esc(c.outcome)}">AI port · ${esc(c.task_kind)} work, ${esc(String(c.data_class).replace("_", " "))} data · ${what}${c.brief ? " · for " + esc(c.brief) : ""}</span>`;
+}
+function usageWords(u){
+  return `<span data-usage-entry>used ${u.tokens != null ? fmtTok(u.tokens) + " tokens" : ""}${u.minutes ? " " + u.minutes + " min" : ""}${u.model ? " on " + esc(u.model) : ""} <span class="mute">(${esc(u.source)})</span></span>`;
+}
 function describe(h){
   const b = h.body || {};
   const src = b.source ? ` <span class="mute">(from ${esc(b.source)})</span>` : "";
-  return h.kind==="answer" ? `answered <b>${esc(b.code||"")}</b> ${esc(b.text||"")}${src}` : h.kind==="comment" ? (b.addendum ? "added to this reply: " : "")+esc(b.text)+src :
+  return h.kind==="answer" ? `answered <b>${esc(b.code||"")}</b> ${esc(b.text||"")}${src}` : h.kind==="comment" ? (b.ai_call ? aiCallWords(b.ai_call) : b.usage && !b.text ? usageWords(b.usage) : (b.addendum ? "added to this reply: " : "")+esc(b.text)+src) :
     h.kind==="status" ? (b.revert_of ? `reverted status → ${esc(b.status)}` : `set status → ${esc(b.status)}`) : h.dup ? "tried to create this id again (ignored)" : h.kind==="item.edit" ? (b.value!=null ? (b.revert_of?`reverted value → ${esc(b.value)}`:`set value → ${esc(b.value)}`) : "edited") :
     h.kind==="item.create" ? "created"+src : h.kind==="retract" ? "took back an earlier entry" :
     h.kind==="link" ? `linked ${esc((b.refs||[]).join(", "))}${b.rel && REL_LABEL[b.rel] ? " ("+esc(REL_LABEL[b.rel])+")" : ""}` :
