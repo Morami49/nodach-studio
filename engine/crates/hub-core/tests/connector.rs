@@ -364,6 +364,38 @@ fn guard_replays_the_17_nov_double_answer() {
 }
 
 #[test]
+fn reply_number_reserve_two_chats_never_get_the_same_reply_id() {
+    // The 10-11 Dec case (R-261210-400, -409, R-261211-415): two chats at once were both told the same next_reply.
+    let mut hub = Hub::new();
+    let key = KeyPair::from_seed([9u8; 32]);
+    let call = |hub: &mut Hub, name: &str, args: Value, t: i64| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": args}}), t).unwrap()["result"].clone();
+    let a = call(&mut hub, "begin_answer", json!({"message": "go on the lead", "role": "builder"}), T0)["structuredContent"].clone();
+    let b = call(&mut hub, "begin_answer", json!({"message": "go on the other lane", "role": "builder"}), T0 + 1000)["structuredContent"].clone();
+    let (sa, sb) = (a["session"].as_str().unwrap().to_string(), b["session"].as_str().unwrap().to_string());
+    assert_eq!(a["next_reply"], "R-251108-1");
+    assert_eq!(b["next_reply"], "R-251108-2", "the second chat skips the number the first holds");
+    // (1) the second chat can't write the first's number, and is told who holds it
+    let stolen = call(&mut hub, "write_event", json!({"kind": "item.create", "session": sb, "body": {"id": "R-251108-1", "type": "reply", "title": "x"}}), T0 + 2000);
+    assert_eq!(stolen["isError"], true);
+    assert!(stolen.to_string().contains(&format!("held by session {sa}")), "{stolen}");
+    let lead = call(&mut hub, "write_event", json!({"kind": "item.create", "session": sa, "body": {"id": "R-251108-1", "type": "reply", "title": "lead"}}), T0 + 3000);
+    assert_eq!(lead["isError"], false, "{lead}");
+    // (3)(4) the other chat still adds to the lead reply, as an addendum; the lead hears of it
+    let add = call(&mut hub, "write_event", json!({"kind": "comment", "item": "R-251108-1", "session": sb, "body": {"text": "and the costs", "addendum": true}}), T0 + 4000);
+    assert_eq!(add["isError"], false, "{add}");
+    let c = call(&mut hub, "begin_answer", json!({"message": "next", "role": "builder", "last_reply": "R-251108-1"}), T0 + 5000)["structuredContent"].clone();
+    assert_eq!(c["catch_up"]["writes"][0]["kind"], "addendum", "{c}");
+    // (2) an unused hold is skipped for good: b never wrote 2, so c gets 3 and, after b ends, d gets 4
+    assert_eq!(c["next_reply"], "R-251108-3");
+    assert_eq!(call(&mut hub, "end_answer", json!({"session": sb}), T0 + 6000)["isError"], false);
+    let d = call(&mut hub, "begin_answer", json!({"message": "after", "role": "builder"}), T0 + 7000)["structuredContent"].clone();
+    assert_eq!(d["next_reply"], "R-251108-4");
+    // once b's session has ended, its number may be written (a late write isn't lost), but is never handed out again
+    assert_eq!(call(&mut hub, "write_event", json!({"kind": "item.create", "body": {"id": "R-251108-2", "type": "reply", "title": "late"}}), T0 + 8000)["isError"], false);
+}
+
+#[test]
 fn a_tenant_sees_and_writes_only_their_space() {
     // A1 d step one: before Insydr signs in, a member must never see Nodach's governance or other spaces.
     let mut hub = Hub::new();
