@@ -135,6 +135,8 @@ jobs:
           NODE_SECRET_GEMINI: ${{ secrets.NODE_SECRET_GEMINI }}
           NODE_SECRET_ADZUNA_ID: ${{ secrets.NODE_SECRET_ADZUNA_ID }}
           NODE_SECRET_ADZUNA_KEY: ${{ secrets.NODE_SECRET_ADZUNA_KEY }}
+          # BQ-ai-model-port (410b a): the Claude adapter, staging only; production gets no Anthropic key yet
+          NODE_SECRET_ANTHROPIC: ${{ secrets.NODE_SECRET_ANTHROPIC }}
           # BQ-1 step 4: Stripe TEST MODE only, staging only (the hub refuses any key that isn't sk_test_/rk_test_)
           NODE_SECRET_STRIPE_TEST: ${{ secrets.NODE_SECRET_STRIPE_TEST }}
           NODE_SECRET_STRIPE_TEST_WEBHOOK: ${{ secrets.NODE_SECRET_STRIPE_TEST_WEBHOOK }}
@@ -159,7 +161,7 @@ jobs:
             v="${!n}"; [ -n "$v" ] && printf '%s' "$v" | $W secret put "$n" --env staging || true
           done
           # step secrets for runnable flows (D-174): same keys as production, so flows can be tried on staging first
-          for n in NODE_SECRET_REED NODE_SECRET_GEMINI NODE_SECRET_ADZUNA_ID NODE_SECRET_ADZUNA_KEY; do
+          for n in NODE_SECRET_REED NODE_SECRET_GEMINI NODE_SECRET_ADZUNA_ID NODE_SECRET_ADZUNA_KEY NODE_SECRET_ANTHROPIC; do
             v="${!n}"; [ -n "$v" ] && printf '%s' "$v" | $W secret put "$n" --env staging || true
           done
           # Stripe test mode (money v1): only a test key is ever put; a live key is skipped here and refused by the hub
