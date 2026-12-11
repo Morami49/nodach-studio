@@ -12,6 +12,10 @@ name: approved-merge
 # the label then re-runs the hold check, and the merge's push starts ci on main, so the deploy follows its normal path.
 # Without the secrets it falls back to the built-in token and its two work-arounds (see scripts/approved_merge.py).
 # Logic and tests: scripts/approved_merge.py, scripts/test_approved_merge.py.
+# BQ-code-host-port (413a a): the hub now does both steps itself, through its code-host port (hub/src/code_host.rs,
+# hub_core::code_host), on its own 10-minute alarm and the moment the second device confirms. This job stays as a
+# fallback until the port has proved itself, then it is removed. When the hub already acted it changes nothing: the
+# meta it would write is identical (code_host_port_meta_matches_the_actions_fallback) and merged approvals aren't ready.
 on:
   schedule:
     - cron: "*/10 * * * *"

@@ -69,6 +69,8 @@ use serde::Deserialize;
 use std::cell::RefCell;
 use worker::*;
 
+mod code_host;
+
 /// The Studio page, its host shim and its genesis seed, built into the Worker (one file each in studio/).
 const STUDIO_HTML: &str = include_str!("../../studio/index.html");
 const STUDIO_SHIM: &str = include_str!("../../studio/standalone.js");
@@ -680,12 +682,13 @@ impl Record {
         docs.into_iter().filter_map(|d| d.get("event").cloned()).collect()
     }
 
-    /// The hub's hourly wake-up (S3): Durable Object alarms need no cron, route or account. Set if missing.
+    /// The hub's wake-up (S3): Durable Object alarms need no cron, route or account. Set if missing. Every 10 minutes
+    /// since BQ-code-host-port (a minute past each 10-minute mark); the hourly work still runs once an hour.
     async fn ensure_alarm(&self) -> Result<()> {
         let st = self.state.storage();
         if st.get_alarm().await?.is_none() {
             let now = Date::now().as_millis() as i64;
-            st.set_alarm(3_600_000 - now.rem_euclid(3_600_000) + 60_000).await?;   // a minute past the next hour
+            st.set_alarm(code_host::next_tick(now)).await?;
         }
         Ok(())
     }
@@ -1274,8 +1277,14 @@ impl Record {
                                                 .map_err(|e| Error::RustError(format!("{e:?}")))?;
                                             self.persist(&made)?;
                                             self.log(now, "/studio/api/approvals/confirm", "confirm", if n == 2 { "approved" } else { "first" }, &l);
+                                            // BQ-code-host-port: the second confirm merges now, through the port, not on GitHub's timer
+                                            let merge = if n == 2 {
+                                                let (m, soon) = self.code_host_pass(now, false).await;
+                                                if soon { self.code_host_soon().await; }
+                                                m
+                                            } else { serde_json::Value::Null };
                                             let a = self.approvals_state().and_then(|s| s.get(&item).cloned());
-                                            json_status(&serde_json::json!({"step": n, "note": note.trim(), "approval": a}), 200)?
+                                            json_status(&serde_json::json!({"step": n, "note": note.trim(), "approval": a, "merge": merge}), 200)?
                                         }
                                     }
                                 }
@@ -1691,12 +1700,20 @@ impl DurableObject for Record {
         Self { state, env, hub: RefCell::new(None), oauth: RefCell::new(None) }
     }
 
-    /// Hourly: run every scheduled start step that is due this UK hour and hasn't run in this slot yet.
+    /// Every 10 minutes: the code-host pass (BQ-code-host-port). Hourly: run every scheduled start step that is due
+    /// this UK hour and hasn't run in this slot yet.
     async fn alarm(&self) -> Result<Response> {
         self.load()?;
         let now = Date::now().as_millis() as i64;
         // next wake-up first, so a failed run can never stop the schedule
-        self.state.storage().set_alarm(3_600_000 - now.rem_euclid(3_600_000) + 60_000).await?;
+        self.state.storage().set_alarm(code_host::next_tick(now)).await?;
+        let (_, soon) = self.code_host_pass(now, true).await;
+        if soon { self.code_host_soon().await; }
+        let hour = now.div_euclid(3_600_000);
+        if self.state.storage().get::<i64>("hourly_hour").await.ok().flatten() == Some(hour) {
+            return Response::ok("code host only");
+        }
+        self.state.storage().put("hourly_hour", hour).await?;
         let due = flows::due(&self.all_events(), now);
         for (board, start, slot) in &due {
             let res = self.run_flow(board, start, "schedule", now, Some(slot), None).await?;
