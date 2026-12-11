@@ -1321,8 +1321,13 @@ impl Record {
                             let team_refused = hub_core::authorship::teamspace_refusal(&self.hub.borrow().as_ref().unwrap().access(), &ev);
                             // B-profile-windows: the event's author.profile must agree with the window and be the author's
                             let wrong_profile = hub_core::authorship::write_profile_refusal(&self.hub.borrow().as_ref().unwrap().profiles(), &l, profile_hdr.as_deref(), &ev);
+                            // BQ-kinds-on-record: kind definitions and nodes of defined kinds (a person's write from Studio)
+                            let kinds_refused = { let h = self.hub.borrow(); let h = h.as_ref().unwrap(); h.kinds().refusal(&h.access(), &ev, hub_core::kinds::Writer::Person) };
                             if !valid_doc_id(&doc_id) || !ok_ev {
                                 json_status(&serde_json::json!({"error": "need {doc_id, event:{kind, ts, ...}}"}), 400)?
+                            } else if let Some(e) = kinds_refused {
+                                self.log(now, "/studio/api/events", &kind, "refused: kinds", &l);
+                                json_status(&serde_json::json!({"error": e, "refused": true, "kinds_refused": true}), 403)?
                             } else if let Some(e) = wrong_profile {
                                 self.log(now, "/studio/api/events", &kind, "profile mismatch", &l);
                                 json_status(&serde_json::json!({"error": e, "refused": true, "profile_mismatch": true}), 403)?
@@ -1620,6 +1625,8 @@ impl Record {
                                 mcp::tool_result(serde_json::json!({"error": e, "refused": true, "profile_mismatch": true}), true)
                             } else if let Some(e) = team_refused(&docs) {
                                 mcp::tool_result(serde_json::json!({"error": e, "refused": true, "teamspace_refused": true}), true)
+                            } else if let Some(e) = { let h = self.hub.borrow(); let h = h.as_ref().unwrap(); hub_core::kinds::batch_refusal(&h.kinds(), &h.access(), &docs) } {
+                                mcp::tool_result(serde_json::json!({"error": e, "refused": true, "kinds_refused": true}), true)
                             } else if let Some(e) = refused(&docs) {
                                 mcp::tool_result(serde_json::json!({"error": e, "refused": true}), true)
                             } else {

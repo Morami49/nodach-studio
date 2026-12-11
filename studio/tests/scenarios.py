@@ -1809,6 +1809,9 @@ async def open_teams_hub(browser, H, login, owner):
             if e.get("kind") == "member.role" and login.lower() != H["owner"]:
                 H["refused"].append(e.get("kind"))
                 return await js({"error": f"only an owner of {e.get('item')} can change roles", "refused": True, "teamspace_refused": True}, 403)
+            if H.get("refuse_kinds") and (H["refuse_kinds"])(e):   # BQ-kinds-on-record: the hub's kinds.rs refusal, as it answers
+                H["refused"].append(e.get("kind"))
+                return await js({"error": H["refuse_kinds"](e), "refused": True, "kinds_refused": True}, 403)
             H["posts"].append(b)
             if not any(d["doc_id"] == b["doc_id"] for d in H["docs"]):
                 H["docs"].append({"doc_id": b["doc_id"], "event": e})
@@ -2948,6 +2951,34 @@ async def s_ai_model_port_log(b):
 SCENARIOS += [s_ai_model_port_log]
 
 
+async def s_resource_ledger_budget_default(b):
+    """400b a: the + Brief form starts with the budget '2 h, 2M tokens'. Nowed changes it to 'one session' (no number):
+    the first click warns that the ledger could never stop it and writes nothing; a second click keeps it. A Brief
+    made with the default carries it, and the form goes back to the default afterwards."""
+    H = team_hub(); H["authors"] = True
+    o = await open_teams_hub(b, H, "Morami49", True)
+    await o.evaluate("show('flight')"); await o.wait_for_timeout(200)
+    await o.click("#briefNew summary")
+    default = await o.input_value("#bfBudget")
+    await o.fill("#bfTitle", "Plain budget"); await o.fill("#bfGoal", "Goal one")
+    await o.click("#bfCreate"); await o.wait_for_timeout(400)
+    reset = await o.input_value("#bfBudget")
+    await o.fill("#bfTitle", "No number"); await o.fill("#bfGoal", "Goal two"); await o.fill("#bfBudget", "one session")
+    await o.click("#bfCreate"); await o.wait_for_timeout(300)
+    warned = await o.locator("#bfNote [data-bfnonumber]").count() == 1
+    before = len([x for x in H["posts"] if x["event"]["kind"] == "item.create"])
+    await shot(o, "s_resource_ledger_budget_default-1-no-number-warned")
+    await o.click("#bfCreate"); await o.wait_for_timeout(400)
+    made = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("type") == "brief"]
+    budgets = [m["meta"]["budget"] for m in made]
+    ok = (default == "2 h, 2M tokens" and reset == "2 h, 2M tokens" and warned and before == 1
+          and budgets == ["2 h, 2M tokens", "one session"] and not o.errors)
+    return ok, f"default={default!r}, reset={reset!r}, warned={warned}, creates before 2nd click={before}, budgets={budgets}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_resource_ledger_budget_default]
+
+
 async def s103_delivery_chain(b):
     """310a a: Nowed opens Home → Delivery. The deploy records the hub keeps show as a chain left to right: #99
     deployed, #100 not deployed (the checks on main failed), #102 deployed and live. Clicking the red node says why."""
@@ -3564,6 +3595,101 @@ async def s_two_device_confirm_refusals_shown(b):
 
 
 SCENARIOS += [s_two_device_confirm_two_devices_approve, s_two_device_confirm_refusals_shown]
+
+
+# ---------------------------------------------------------------- BQ-kinds-on-record: kinds made through Nodach, as a code node
+K1_KINDS = (Path(__file__).parent / "code_kinds.js").read_text()
+
+
+async def s_kinds_on_record_payment_stage(b):
+    """BQ-kinds-on-record: CODE-kinds (the Kinds editor, a code node approved by Nowed to read kinds only) runs in
+    the dock. Nowed's switch SW-kinds touches kinds. He defines Payment stage there: a field left without a data
+    class is caught before anything is proposed; with every field classed, the proposal asks first and is written
+    to the switch's branch only. He makes a node of it (Deposit, GBP 500.00), sees its fields and actions, and marks
+    it due through its declared action, again confirmed. Nassar runs the same editor and sees no kinds: the switch's
+    branch is Nowed's until he merges it."""
+    H = team_hub(); H["authors"] = True
+    k1_add(H, "branch.create", None, {"name": "sw-kinds", "fork_ts": "2026-12-08T10:01:00.000Z", "from": "main", "switch": "SW-kinds"})
+    k1_add(H, "item.create", None, {"id": "SW-kinds", "type": "setting", "title": "Try kinds: Payment stage", "status": "on", "refs": ["D-switches", "BQ-kinds-on-record"],
+                                    "meta": {"rswitch": {"branch": "sw-kinds", "owner": "github:Morami49", "audience": "owner", "touches": "kinds", "ends": "2099-01-01"}}})
+    code = k1_code(K1_KINDS); code.update({"reads": ["kinds"], "summary": "The Kinds editor: define kinds, make their nodes, take their actions."})
+    k1_add(H, "item.create", None, {"id": "CODE-kinds", "type": "code", "title": "Kinds", "status": "open", "refs": ["BQ-kinds-on-record"], "meta": {"code": code}}, via="claude-connector")
+    k1_add(H, "status", "CODE-kinds", {"status": "approved", "sha256": code["sha256"], "reads": ["kinds"]})
+    o = await open_teams_hub(b, H, "Morami49", True)
+    await o.wait_for_timeout(1500)
+    box = o.frame_locator("#k1Dock iframe").first
+    empty = await k1_text(o, "#root")
+    await box.locator('button[data-act="tab"][data-value="new"]').click(); await o.wait_for_timeout(500)
+    await box.locator("#nk_name").fill("payment_stage"); await box.locator("#nk_label").fill("Payment stage")
+    await box.locator("#nk_statuses").fill("planned, due, paid")
+    await box.locator("#f0_key").fill("amount"); await box.locator("#f0_type").select_option("money"); await box.locator("#f0_class").select_option("business"); await box.locator("#f0_req").check()
+    await box.locator("#f1_key").fill("payer"); await box.locator("#f1_type").select_option("text")
+    await box.locator("#a0_id").fill("mark_due"); await box.locator("#a0_op").select_option("set_status"); await box.locator("#a0_to").fill("due")
+    await box.locator('button[data-act="adda"]').click(); await o.wait_for_timeout(400)
+    await box.locator("#a1_id").fill("mark_paid"); await box.locator("#a1_to").fill("paid"); await box.locator("#a1_needs").select_option("money"); await box.locator("#a1_risk").select_option("high")
+    await box.locator('button[data-act="mkkind"]').click(); await o.wait_for_timeout(500)
+    caught = await k1_text(o, "#said")
+    none_yet = not any(x["event"].get("body", {}).get("type") == "kind" for x in H["posts"])
+    await box.locator("#f1_class").select_option("personal")
+    await box.locator('button[data-act="mkkind"]').click(); await o.wait_for_timeout(600)
+    ask = await o.evaluate("(document.querySelector('#k1Dock [data-k1ask]') || {}).innerText || ''")
+    await o.evaluate("document.querySelector('#k1Dock [data-k1ask]')?.scrollIntoView({block: 'end'})")
+    await shot(o, "s_kinds_on_record-1-define-asks-first")
+    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    kinds = [x["event"] for x in H["posts"] if x["event"].get("body", {}).get("type") == "kind"]
+    said1 = await k1_text(o, "#said")
+    await shot(o, "s_kinds_on_record-2-kind-defined")
+    await box.locator('button[data-act="open"]').first.click(); await o.wait_for_timeout(600)
+    await box.locator("#nn_id").fill("PS-1"); await box.locator("#nn_title").fill("Deposit")
+    await box.locator("#nv_amount__amt").fill("500"); await box.locator("#nv_payer").fill("Acme Ltd")
+    await box.locator('button[data-act="mknode"]').click(); await o.wait_for_timeout(600)
+    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    made = [x["event"] for x in H["posts"] if x["event"].get("body", {}).get("type") == "payment_stage"]
+    card = await k1_text(o, ".node")
+    await shot(o, "s_kinds_on_record-3-node-with-its-fields-and-actions")
+    await box.locator('button[data-act="do"][data-value="PS-1|mark_due"]').click(); await o.wait_for_timeout(600)
+    ask2 = await o.evaluate("(document.querySelector('#k1Dock [data-k1ask]') || {}).innerText || ''")
+    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    due = [x["event"] for x in H["posts"] if x["event"]["kind"] == "status" and x["event"].get("item") == "PS-1"]
+    card2 = await k1_text(o, ".node")
+    await shot(o, "s_kinds_on_record-4-marked-due")
+    # 403a a: Edit kind opens the form filled in; proposing writes a new version on the same branch
+    await box.locator('button[data-act="tab"][data-value="kinds"]').click(); await o.wait_for_timeout(500)
+    await box.locator('button[data-act="edit"]').first.click(); await o.wait_for_timeout(500)
+    filled = await box.locator("#f0_key").input_value(), await box.locator("#f1_class").input_value()
+    await box.locator("#f2_key").fill("due_on"); await box.locator("#f2_type").select_option("date"); await box.locator("#f2_class").select_option("business")
+    await shot(o, "s_kinds_on_record-5-edit-kind")
+    await box.locator('button[data-act="mkkind"]').click(); await o.wait_for_timeout(600)
+    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    edits = [x["event"] for x in H["posts"] if x["event"]["kind"] == "item.edit" and x["event"].get("item") == "KIND-payment_stage"]
+    # the hub refuses a version (an action sets a status the kind doesn't list): the panel says the hub's reason, Studio stays writable
+    H["refuse_kinds"] = lambda e: "action mark_due sets status \"due\", which isn't one of open, done, closed" if e.get("kind") == "item.edit" and e.get("item") == "KIND-payment_stage" else None
+    await box.locator('button[data-act="edit"]').first.click(); await o.wait_for_timeout(500)
+    await box.locator('button[data-act="mkkind"]').click(); await o.wait_for_timeout(600)
+    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    refused_said = await k1_text(o, "#said")
+    still_writable = await o.evaluate("S.canWrite !== false")
+    H["refuse_kinds"] = None
+    n = await open_teams_hub(b, H, "nassar", False)
+    await n.wait_for_timeout(1500)
+    nassar = await k1_text(n, "#root")
+    ok = ("No kinds yet" in empty and "needs a data class" in caught and none_yet
+          and "new kind" in ask and "Payment stage" in ask and "sw-kinds" in ask
+          and len(kinds) == 1 and kinds[0]["branch"] == "sw-kinds" and kinds[0]["body"]["id"] == "KIND-payment_stage"
+          and [f["data_class"] for f in kinds[0]["body"]["meta"]["kind"]["fields"]] == ["business", "personal"]
+          and said1.startswith("Kind Payment stage written")
+          and len(made) == 1 and made[0]["branch"] == "sw-kinds" and made[0]["body"]["meta"]["fields"]["amount"] == {"amount": 50000, "currency": "GBP"}
+          and "GBP 500.00" in card and "Acme Ltd" in card and "planned" in card
+          and "status becomes due" in ask2 and len(due) == 1 and due[0]["body"]["status"] == "due" and due[0]["branch"] == "sw-kinds"
+          and "due" in card2 and "No kinds yet" in nassar and not o.errors
+          and filled == ("amount", "personal") and len(edits) == 1 and edits[0]["branch"] == "sw-kinds"
+          and [f["key"] for f in edits[0]["body"]["meta"]["kind"]["fields"]] == ["amount", "payer", "due_on"]
+          and "isn't one of open, done, closed" in refused_said and still_writable)
+    return ok, (f"empty={empty[:40]!r}, caught={caught!r}, none before confirm={none_yet}, ask={ask[:120]!r}, kinds={[(k['branch'], k['body']['id']) for k in kinds]}, said={said1!r}, "
+                f"made={[(m['branch'], m['body'].get('meta')) for m in made]}, card={card[:120]!r}, ask2={ask2[:90]!r}, due={[(d['branch'], d['body']) for d in due]}, "
+                f"card2={card2[:60]!r}, nassar={nassar[:60]!r}, refused={refused_said!r} writable={still_writable}, filled={filled}, edits={[(x['branch'], [f['key'] for f in x['body']['meta']['kind']['fields']]) for x in edits]}, errors={o.errors[:2]}")
+
+SCENARIOS += [s_kinds_on_record_payment_stage]
 
 
 def scenario_id(name: str) -> str:

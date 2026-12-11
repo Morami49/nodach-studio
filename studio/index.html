@@ -446,7 +446,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
           </div>
           <div class="row" style="flex-wrap:wrap;gap:8px">
             <label>Who <input id="bfHolder" placeholder="a login, or agent:claude-code"></label>
-            <label>Budget <input id="bfBudget" placeholder="2 hours, or 20% of today's usage"></label>
+            <label>Budget <input id="bfBudget" value="2 h, 2M tokens" placeholder="2 h, 2M tokens"></label>
             <label>Deadline <input id="bfDeadline" type="date"></label>
             <label>Where <select id="bfSpace"></select></label>
           </div>
@@ -685,7 +685,11 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
    - meta.code.summary: what it does, in plain words, written by its author and shown on the approval.
    - Approval shows the testing Brief's results for this exact version (a Brief with meta.tests {code, sha256, branch}
      whose latest report carries report.results [{scenario, passed, note?}]), the summary, what it may read (enforced),
-     and the source one click away. */
+     and the source one click away.
+   Kinds (BQ-kinds-on-record), still API 1 (only additions): read() also gives a kind node its definition (kind) and a
+   node of a defined kind its kind_of, fields and actions (each with ok and why). propose() also takes a new kind or a
+   new version of one, a new node of a defined kind (meta.fields), and {kind:"act", item, body:{action, value?}} for a
+   declared action; the adapter shapes each and the person confirms it. reads ["kinds"] covers kinds and their nodes. */
 window.NodachK1 = (() => {
   const API = 1, KEY = "nodach.k1.", TIMING = window.__k1Timing || {};
   const HELLO_MS = TIMING.hello || 3000, HEALTH_MS = TIMING.health || 30000;
@@ -845,7 +849,7 @@ window.NodachK1 = (() => {
     const d = e.data; if (!d || d.k1 !== 1) return;
     const b = [...boxes.values()].find(x => x.frame.contentWindow === e.source); if (!b) return;
     const r = b.r; if (run.get(r.id) !== r) return;
-    const win = () => b.frame.contentWindow, reply = (rid, value) => win()?.postMessage({rid, value}, "*");
+    const win = () => b.frame.contentWindow, reply = (rid, value) => win()?.postMessage({rid, value}, "*"); let kw = null;
     if (d.t === "loaded") win()?.postMessage({t:"hello", ctx:{api:API, viewer:A.me(), module:r.id, sha256:r.sha, surface:b.surface, reads:r.reads}}, "*");
     else if (d.t === "ack"){ if (b.acked) return; b.acked = true; clearTimeout(b.hello);
       if (b.surface !== "panel" || r.state !== "starting") return;
@@ -857,7 +861,14 @@ window.NodachK1 = (() => {
     else if (d.t === "error"){ if (r.state !== "good") fail(r.id, r.sha, `it threw during its first ${Math.round(HEALTH_MS / 1000)} s${b.surface === "panel" ? "" : " (in its " + b.surface + ")"}: ${String(d.msg || "").slice(0, 200)}`); }
     else if (d.t === "size"){ const [lo, hi] = SIZE[b.surface], h = Math.max(lo, Math.min(hi, +d.h || 0)); b.frame.style.height = h + "px"; }
     // BQ-k1-map: reads are held to what the approval named
-    else if (d.t === "read") reply(d.rid, A.nodes(d.q || {}).filter(n => !r.reads || r.reads.includes(n.type)).slice(0, 200));
+    // BQ-kinds-on-record: reads "kinds" covers kind nodes and the nodes of defined kinds (their types aren't known ahead)
+    else if (d.t === "read") reply(d.rid, A.nodes(d.q || {}).filter(n => !r.reads || r.reads.includes(n.type) || (r.reads.includes("kinds") && (n.type === "kind" || n.kind_of))).slice(0, 200));
+    // BQ-kinds-on-record: a kind, a node of a defined kind, or a declared action; the adapter shapes and checks it, the
+    // person confirms it like any proposal, and the hub checks it again (kinds.rs)
+    else if (d.t === "propose" && (kw = A.kindWrite ? A.kindWrite(d.write || {}) : null)){
+      if (!kw.ok) return reply(d.rid, {ok:false, why:kw.why});
+      const list = pending.get(r.id) || []; if (list.length >= 3) return reply(d.rid, {ok:false, why:"three proposals are already waiting"});
+      list.push({rid:d.rid, frame:b.frame, write:kw.write, say:kw.say}); pending.set(r.id, list); ls.set("open", true); render(); }
     else if (d.t === "propose"){ const w = d.write || {}, ok = PROPOSE_KINDS.includes(w.kind) && (w.kind === "item.create" ? PROPOSE_TYPES.includes(w.body?.type) && /^[A-Za-z]+-[A-Za-z0-9_.-]{1,80}$/.test(w.body?.id || "") : typeof w.item === "string" && typeof w.body?.text === "string");
       if (!ok) return reply(d.rid, {ok:false, why:"the host only takes a comment, an answer, or a new idea, question, finding, lead or story"});
       const list = pending.get(r.id) || []; if (list.length >= 3) return reply(d.rid, {ok:false, why:"three proposals are already waiting"});
@@ -910,7 +921,7 @@ window.NodachK1 = (() => {
   }
   function asksHtml(m){
     return (pending.get(m.id) || []).map((p, i) => {
-      const w = p.write, what = w.kind === "item.create" ? `a new ${esc(w.body.type)} ${esc(w.body.id)}: “${esc(w.body.title || "")}”` : `${w.kind === "answer" ? "an answer" : "a comment"} on ${esc(w.item)}: “${esc(w.body.text)}”`;
+      const w = p.write, what = p.say ? p.say : w.kind === "item.create" ? `a new ${esc(w.body.type)} ${esc(w.body.id)}: “${esc(w.body.title || "")}”` : `${w.kind === "answer" ? "an answer" : "a comment"} on ${esc(w.item)}: “${esc(w.body.text)}”`;
       return `<div class="k1-ask" data-k1ask="${i}">${esc(m.title)} proposes ${what}. <div class="k1-row"><button class="primary" data-k1="yes" data-k1id="${esc(m.id)}" data-k1i="${i}">Write it</button><button data-k1="no" data-k1id="${esc(m.id)}" data-k1i="${i}">Dismiss</button></div></div>`; }).join("");
   }
   const mine = m => !!m.approver && m.approver === A.me();
@@ -998,8 +1009,8 @@ window.NodachK1 = (() => {
       if (await A.write("status", id, body, b.dataset.k1br)) A.toast("Approved: it runs sealed, on this device first."); else b.disabled = false; return; }
     if (act === "yes" || act === "no"){ const list = pending.get(id) || [], p = list[+b.dataset.k1i]; if (!p) return;
       list.splice(+b.dataset.k1i, 1);
-      let ok = false; if (act === "yes") ok = !!(await A.write(p.write.kind, p.write.item, p.write.body, "main"));
-      p.frame?.contentWindow?.postMessage({rid:p.rid, value:{ok, why:act === "no" ? "dismissed by the person" : ok ? "" : "couldn't write"}}, "*"); render(); }
+      let ok = false; if (act === "yes") ok = !!(await A.write(p.write.kind, p.write.item, p.write.body, p.write.branch || "main"));
+      p.frame?.contentWindow?.postMessage({rid:p.rid, value:{ok, why:act === "no" ? "dismissed by the person" : ok ? "" : (A.lastWhy && A.lastWhy()) || "couldn't write"}}, "*"); render(); }
   }
   return {
     attach(adapter){ A = adapter; sync(); },
@@ -1277,7 +1288,7 @@ async function write(kind, item, body, opts={}){
   try { const ref = await S.db.collection(isPrivate ? privPath() : "events").add(ev); return ref?.id || "pending"; }
   catch(err){
     if (err.profile_mismatch){ NodachProfile.refused(err.message); return null; }
-    if (err.teamspace_refused){ S.lastRefusal = err.message; toast(err.message); return null; }
+    if (err.teamspace_refused || err.kinds_refused){ S.lastRefusal = err.message; toast(err.message); return null; }
     if (err.code==="invalid_argument"){ S.canWrite = false; renderBanners(); refreshView(); toast("This Studio is view only for you. Nothing was changed."); }
     else toast(err.code==="quota_exceeded" ? "The Studio's storage is full. Nothing was saved." : "Couldn't save — check your connection. Your text is kept.");
     return null;
@@ -1314,7 +1325,7 @@ function renderBanners(){
   if (S.asof) b.push(`<div class="banner"><b>Viewing ${S.asof==="0"?"the genesis record":"as of "+esc(S.asof.slice(0,16).replace("T"," "))}.</b> Nothing can be changed from the past. <button id="toLive">Return to live</button></div>`);
   if (S.branch !== "main") b.push(`<div class="banner">You're on branch <b class="mono">${esc(S.branch)}</b>. Changes here stay on this branch until it's merged into main. <button id="toMain">Back to main</button></div>`);
   const sw = swActive();
-  if (sw) b.push(`<div class="banner" id="swBanner">Switch on: <b>${esc(sw.title)}</b>. ${String(sw.meta.rswitch.touches || "").includes("code") ? `Code nodes on its branch <span class="mono">${esc(sw.meta.rswitch.branch)}</span> run only for you` : "Nodes you drag on a planet move only for you, on its record branch,"} until you merge it. <button id="swBannerOff">Turn off</button></div>`);
+  if (sw) b.push(`<div class="banner" id="swBanner">Switch on: <b>${esc(sw.title)}</b>. ${String(sw.meta.rswitch.touches || "").includes("code") ? `Code nodes on its branch <span class="mono">${esc(sw.meta.rswitch.branch)}</span> run only for you` : String(sw.meta.rswitch.touches || "").includes("kinds") ? `Kinds and their nodes on its branch <span class="mono">${esc(sw.meta.rswitch.branch)}</span> are seen only by you` : "Nodes you drag on a planet move only for you, on its record branch,"} until you merge it. <button id="swBannerOff">Turn off</button></div>`);
   if (S.canWrite === false) b.push(`<div class="banner"><b>View only.</b> You can read everything and copy the context pack, but not change anything. Ask the owner for Contributor access to answer.</div>`);
   if (S.windowFull && S.olderState==="failed") b.push(`<div class="banner">This Studio has more than 1,000 changes and the older ones couldn't be loaded just now, so some items may look out of date. Reload to try again.</div>`);
   $("#banners").innerHTML = b.join("");
@@ -1938,12 +1949,20 @@ $("#bfCreate").onclick = async () => {
   if (!title || !goal){ $("#bfNote").textContent = "A Brief needs a title and a goal."; return; }
   const d = new Date(), stamp = d.toISOString().slice(2, 10).replaceAll("-", "") + "-" + Math.random().toString(36).slice(2, 6);
   const id = "BRIEF-" + stamp, ts = $("#bfSpace").value;
+  // 400b a: a budget with no number (time or tokens) can't stop an agent at 100% (BQ-resource-ledger), so say so once
+  const budget = $("#bfBudget").value.trim(), bl = ledgerBudget(budget);
+  if (bl.minutes == null && bl.tokens == null && $("#bfCreate").dataset.nonumber !== budget){
+    $("#bfCreate").dataset.nonumber = budget;
+    $("#bfNote").innerHTML = '<span data-bfnonumber style="color:var(--warn)">This budget has no number of hours or tokens, so the ledger can show its use but never stop it. Write e.g. "2 h, 2M tokens", or click Create Brief again to keep it.</span>';
+    return;
+  }
+  delete $("#bfCreate").dataset.nonumber;
   const touch = $("#bfTouch").value.split(",").map(x => x.trim()).filter(Boolean);
   const meta = {goal, done_means: $("#bfDone").value.trim(), limits: {touch, risk: $("#bfRisk").value}, holder: $("#bfHolder").value.trim(),
-                budget: $("#bfBudget").value.trim(), deadline: $("#bfDeadline").value};
+                budget, deadline: $("#bfDeadline").value};
   const body = {id, type: "brief", title, body: goal, status: "open", refs: [], meta}; if (ts) body.teamspace = ts;
   const w = await write("item.create", null, body);
-  if (w){ for (const k of ["#bfTitle","#bfGoal","#bfDone","#bfTouch","#bfHolder","#bfBudget","#bfDeadline"]) $(k).value = "";
+  if (w){ for (const k of ["#bfTitle","#bfGoal","#bfDone","#bfTouch","#bfHolder","#bfBudget","#bfDeadline"]) $(k).value = k === "#bfBudget" ? "2 h, 2M tokens" : "";
     $("#bfNote").textContent = `Created ${id}. An agent starts it with: begin_answer … brief: "${id}".`; toast(`Brief ${id} created`, [w]); refreshView(); }
 };
 
@@ -3480,7 +3499,7 @@ async function worldAct(act, card, b){
   const PROF = /^[A-Za-z0-9_.:-]{1,80}$/;
   b.disabled = true;
   try {
-    if (act === "swnew"){ const title = val("wcSwTitle"), ends = val("wcSwEnds"), touches = val("wcSwTouches") === "code" ? "code" : "layouts";
+    if (act === "swnew"){ const title = val("wcSwTitle"), ends = val("wcSwEnds"), touches = ["code", "kinds"].includes(val("wcSwTouches")) ? val("wcSwTouches") : "layouts";
       if (!S.owner) return note("In this first version only the hub's owner makes switches.");
       if (!title) return note("Say what the switch changes.");
       if (!/^\d{4}-\d{2}-\d{2}$/.test(ends) || ends < swToday()) return note("Pick an end date from today on.");
@@ -3488,9 +3507,10 @@ async function worldAct(act, card, b){
       if (!await write("branch.create", null, {name:branch, fork_ts:new Date().toISOString(), from:"main", switch:sid}, {branch:"main"})) return;
       if (await write("item.create", null, {id:sid, type:"setting", title, status:"on", refs:["D-switches"],
           body:touches === "code" ? `Switch: ${title}. It changes code nodes only: versions on its branch ${branch} run only for its owner while it's on, after their approval; merging makes them everyone's (BQ-k1-host).`
+            : touches === "kinds" ? `Switch: ${title}. It changes kinds of node: new or changed kinds, and nodes of them, go to its branch ${branch}, seen only by its owner until merged (BQ-kinds-on-record).`
             : `Switch: ${title}. It changes layouts only, and only its owner sees it while it's on (BQ-switches slice 1).`,
           meta:{rswitch:{branch, owner:S.me, audience:"owner", touches, ends}}}, {branch:"main"}))
-        done(["wcSwTitle", "wcSwEnds", "wcSwTouches"], touches === "code" ? `Switch on. Code nodes written to its branch ${branch} run only for you, once you approve them.` : "Switch on. Drag nodes on any planet: only you see where they land.");
+        done(["wcSwTitle", "wcSwEnds", "wcSwTouches"], touches === "code" ? `Switch on. Code nodes written to its branch ${branch} run only for you, once you approve them.` : touches === "kinds" ? `Switch on. Kinds you define, and their nodes, go to its branch ${branch}: only you see them until you merge it.` : "Switch on. Drag nodes on any planet: only you see where they land.");
       return; }
     if (["swon", "swoff", "swmerge", "swend"].includes(act)){ const it = F.items.get(b.dataset.sw); if (!it) return;
       if (!swMine(it)) return note("Only its owner can do that.");
@@ -3500,7 +3520,7 @@ async function worldAct(act, card, b){
         if (!await write("branch.merge", null, {name:it.meta.rswitch.branch, into:"main", switch:it.id}, {branch:"main"})) return; }
       const to = {swon:"on", swoff:"off", swmerge:"merged", swend:"ended"}[act];
       if (await write("status", it.id, {status:to}, {branch:"main"})){ delete S.ctlNote[id];
-        const what = it.meta.rswitch.touches === "code" ? "code nodes" : "layouts";
+        const what = it.meta.rswitch.touches === "code" ? "code nodes" : it.meta.rswitch.touches === "kinds" ? "kinds" : "layouts";
         toast({on:`Switch on: only you see its ${what}.`, off:`Switch off: you see main's ${what}.`, merged:`Merged: everyone now sees its ${what}.`, ended:`Ended: its ${what} are dropped.`}[to]); refresh(); }
       return; }
     if (act === "create"){ if (!val("wcLabel")) return note("Give the teamspace a name.");
@@ -3688,9 +3708,9 @@ function swBody(it){
 }
 function swNewBody(){
   const can = S.owner && writable(), ends = ctlTyped("wcSwEnds", new Date(Date.now() + SW_DAYS * 864e5).toISOString().slice(0, 10));
-  return `<p class="mute">A switch tries a new layout, or new code nodes, on production. While it's on, only you see it. Merging it makes it everyone's; ending it throws it away.</p>
+  return `<p class="mute">A switch tries a new layout, new code nodes or new kinds of node, on production. While it's on, only you see it. Merging it makes it everyone's; ending it throws it away.</p>
     ${ctlIn("wcSwTitle", "What it changes, e.g. Definitions grouped by section", {max:120, dis:!can, label:"What the switch changes"})}
-    <div class="row"><label>Touches ${ctlSel("wcSwTouches", [["layouts", "Layouts"], ["code", "Code nodes"]], "layouts", "What the switch touches")}</label></div>
+    <div class="row"><label>Touches ${ctlSel("wcSwTouches", [["layouts", "Layouts"], ["code", "Code nodes"], ["kinds", "Kinds of node"]], "layouts", "What the switch touches")}</label></div>
     <div class="row"><label>Ends <input id="wcSwEnds" type="date" aria-label="End date" value="${esc(ends)}"${can ? "" : " disabled"}></label>
     <button class="primary" data-act="swnew" ${can ? "" : "disabled"}>Create and turn on</button></div>${ctlNoteHtml("ctl:switch")}`;
 }
@@ -4063,6 +4083,52 @@ addEventListener("resize", () => { if (S.view==="capture") sizePad(); });
 /* K1's adapter (BQ-k1-host): the only place the tiny host touches Studio. The host gets the code nodes' events as this
    viewer sees them (main, plus the branch of their own switch that touches code), who is signed in, the nodes they
    may read, a way to write (each write is still the person's click, or a finding the host leaves after a fallback). */
+/* BQ-kinds-on-record: kinds for K1. A kind is a node KIND-<name> whose meta.kind holds its fields (each with a data
+   class), statuses and declared actions. The hub checks every definition and node (kinds.rs); this only tells a code
+   node what it may read and shapes what it may propose. A switch that touches "kinds" sends them to its branch. */
+const kindBranch = () => { const sw = swActive(), r = sw?.meta.rswitch; return r && String(r.touches || "").split(/[ ,]+/).includes("kinds") ? r.branch : "main"; };
+// the record as the switch's owner sees it for kinds: main, plus what the switch's branch made or changed on top
+function kindItems(){
+  const m = new Map(F.items), br = kindBranch(); if (br === "main") return m;
+  for (const e of S.events){ if (e.branch !== br || (S.asof && e.ts > S.asof)) continue; const b = e.body || {};
+    if (e.kind === "item.create" && b.id && !m.has(b.id)) m.set(b.id, {id:b.id, type:b.type, title:b.title || "", status:b.status || "open", body:b.body || "", meta:b.meta || {}, branch:br});
+    else if (e.kind === "item.edit" && m.has(e.item)){ const i = {...m.get(e.item)}; if (b.title != null) i.title = b.title; if (b.meta) i.meta = {...(i.meta || {}), ...b.meta}; m.set(e.item, i); }
+    else if (e.kind === "status" && m.has(e.item)) m.set(e.item, {...m.get(e.item), status:b.status}); }
+  return m; }
+const kindDefs = (items = kindItems()) => { const m = new Map(); for (const i of items.values()) if (i.type === "kind" && i.meta?.kind?.name) m.set(i.meta.kind.name, i); return m; };
+function kindActions(i, def){ const ts = TEAMS?.itemSpace?.get(i.id), me = myLogin();
+  const has = sw => ts ? TEAMS.switchesAt(me, ts, i.type, i.id).has(sw) : !!S.owner;
+  return (def.actions || []).map(a => ({id:a.id, label:a.label || a.id.replace(/_/g, " "), risk:a.risk || "low", needs:a.needs, op:a.does?.op || "", field:a.does?.field || null,
+    ok:has(a.needs), why:has(a.needs) ? "" : `needs the '${String(a.needs).replace(/_/g, " ")}' switch here`})); }
+function kindInfo(i, defs){
+  if (i.type === "kind") return {kind:i.meta?.kind || null};
+  const k = defs.get(i.type); if (!k) return {};
+  return {kind_of:k.id, fields:i.meta?.fields || {}, actions:kindActions(i, k.meta.kind), teamspace:TEAMS?.itemSpace?.get(i.id) || null}; }
+function kindWrite(w){
+  const defs = kindDefs(), b = w.body || {}, br = kindBranch(), str = (x, n) => String(x ?? "").slice(0, n), on = br !== "main" ? ` on your switch's branch ${esc(br)}` : "";
+  const okId = id => /^[A-Za-z]+-[A-Za-z0-9_.-]{1,80}$/.test(id || "");
+  if (w.kind === "item.create" && b.type === "kind"){ const k = b.meta?.kind || {}, name = String(k.name || "");
+    if (b.id !== "KIND-" + name || !okId(b.id)) return {ok:false, why:"a kind named x lives at KIND-x (lowercase letters, digits, _)"};
+    const body = {id:b.id, type:"kind", title:str(b.title || k.label || name, 200), body:str(b.body, 4000), status:"open", meta:{kind:k}};
+    if (b.teamspace) body.teamspace = str(b.teamspace, 80);
+    return {ok:true, write:{kind:"item.create", item:null, body, branch:br}, say:`a new kind <b>${esc(body.title)}</b> (${(k.fields || []).length} fields, each with its data class; ${(k.actions || []).length} actions)${on}`}; }
+  if (w.kind === "item.edit" && /^KIND-/.test(w.item || "") && b.meta?.kind)
+    return {ok:true, write:{kind:"item.edit", item:w.item, body:{meta:{kind:b.meta.kind}}, branch:br}, say:`a new version of the kind ${esc(w.item)}${on}`};
+  if (w.kind === "item.create" && defs.has(b.type)){ const k = defs.get(b.type).meta.kind;
+    if (!okId(b.id)) return {ok:false, why:"give the node an id like PS-1"};
+    const body = {id:b.id, type:b.type, title:str(b.title, 200), body:str(b.body, 4000), status:str(b.status || (k.statuses || ["open"])[0], 40), meta:{fields:b.meta?.fields || {}}};
+    if (b.teamspace) body.teamspace = str(b.teamspace, 80);
+    if (Array.isArray(b.refs)) body.refs = b.refs.filter(okId).slice(0, 10);
+    return {ok:true, write:{kind:"item.create", item:null, body, branch:br}, say:`a new ${esc(k.label || b.type)} <b>${esc(body.title || body.id)}</b> (${esc(body.id)})${on}`}; }
+  if (w.kind === "act"){ const i = kindItems().get(w.item), k = i && defs.get(i.type), a = k && (k.meta.kind.actions || []).find(x => x.id === b.action);
+    if (!a) return {ok:false, why:"that node's kind declares no such action"};
+    const info = kindActions(i, k.meta.kind).find(x => x.id === a.id), d = a.does || {}, hi = a.risk === "high" ? " · <b>high risk</b>" : "";
+    if (!info.ok) return {ok:false, why:info.why};
+    if (d.op === "set_status") return {ok:true, write:{kind:"status", item:i.id, body:{status:d.status, action:a.id}, branch:br}, say:`<b>${esc(info.label)}</b> on ${esc(i.title || i.id)}: status becomes ${esc(d.status)}${hi}`};
+    if (d.op === "set_field"){ const v = d.value !== undefined ? d.value : b.value;
+      return {ok:true, write:{kind:"item.edit", item:i.id, body:{meta:{fields:{...(i.meta?.fields || {}), [d.field]:v}}, action:a.id}, branch:br}, say:`<b>${esc(info.label)}</b> on ${esc(i.title || i.id)}: ${esc(d.field)} becomes ${esc(typeof v === "string" ? v : JSON.stringify(v))}${hi}`}; }
+    return {ok:false, why:`a ${d.op} action runs through the hub (run_action) for now`}; }
+  return null; }
 const k1Switch = () => { const sw = swActive(), r = sw?.meta.rswitch; return r && String(r.touches || "").split(/[ ,]+/).includes("code") ? {id:sw.id, branch:r.branch, owner:r.owner} : null; };
 window.NodachK1?.attach({
   codeSwitch: k1Switch,
@@ -4071,9 +4137,11 @@ window.NodachK1?.attach({
     return S.events.filter(e => isCode(e) && (visible(e, "main", bs) || (sw && e.branch === sw.branch && (!S.asof || e.ts <= S.asof)))); },
   me: () => S.me, isOwner: () => !!S.owner,
   inTeamspace: id => !!TEAMS?.itemSpace?.get(id),
-  nodes: q => [...F.items.values()].filter(i => !i.private && i.type !== "code" && (!q.type || i.type === q.type) && (!Array.isArray(q.ids) || q.ids.includes(i.id)))
-    .map(i => ({id:i.id, type:i.type, title:i.title, status:i.status, body:String(i.body || "").slice(0, 2000)})),
-  write: (kind, item, body, branch) => write(kind, item, body, {branch:branch || "main"}),
+  nodes: q => { const items = kindItems(), defs = kindDefs(items); return [...items.values()].filter(i => !i.private && i.type !== "code" && (!q.type || i.type === q.type) && (!Array.isArray(q.ids) || q.ids.includes(i.id)))
+    .map(i => ({id:i.id, type:i.type, title:i.title, status:i.status, body:String(i.body || "").slice(0, 2000), ...kindInfo(i, defs)})); },
+  kindWrite,
+  write: (kind, item, body, branch) => { S.lastRefusal = ""; return write(kind, item, body, {branch:branch || "main"}); },
+  lastWhy: () => S.lastRefusal || "",
   finding({id, title, sha, why, back}){ const fid = NodachK1.findingId(id, sha);
     if (F.items.has(fid) || !writable()) return;
     write("item.create", null, {id:fid, type:"finding", status:"open", refs:[id, "BQ-k1-host"],

@@ -443,6 +443,8 @@ mod tests {
             assert!(allowed(c, own).is_ok());
         }
         assert!(allowed(DataClass::Special, own).is_ok());
+        // the port reads the same classes a kind's fields declare (BQ-kinds-on-record)
+        assert_eq!(DataClass::ALL.map(DataClass::name), crate::kinds::DATA_CLASSES);
         for sv in SERVICES.iter().filter(|s| !s.own) { assert!(allowed(DataClass::Special, sv).unwrap_err().contains("our own server, or to no AI")); }
     }
 
