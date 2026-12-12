@@ -520,7 +520,10 @@ pub fn hold<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&
         let body = json!({"id": id, "type": "question", "status": "open", "title": title,
             "body": format!("Flow {board}, step {} ({}), waits for {whom}. Mark this agreed (or done) to let the flow go on with the {} item(s) it holds; challenge it to stop the flow here. Then run the flow from step {} again.",
                             node.id, node.step, items.len(), node.id),
-            "meta": {"ask": {"board": board, "step": node.id, "kind": node.step, "who": who, "items": items}}});
+            "meta": {"ask": {"board": board, "step": node.id, "kind": node.step, "who": who, "items": items},
+                     // D-studio-interaction-model point 9 (447a a): the one step model every chain shares
+                     "step": {"acts": "person", "where": "Studio", "type": if node.step == "approval" { "approval" } else { "action" },
+                              "handoff": format!("the {} item(s) it holds go on to the next step", items.len())}}});
         Hold::Ask { id, body }
     };
     let Some((&n, (items, status, by))) = asks.iter().next_back() else { return new_ask(next) };

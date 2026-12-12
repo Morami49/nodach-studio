@@ -25,6 +25,8 @@ fn connector_flows_person_step_asks_once_then_waits() {
     let body = &evs[0]["body"];
     assert_eq!((body["type"].as_str(), body["title"].as_str()), (Some("question"), Some("Are the three keys in GitHub?")));
     assert_eq!(body["meta"]["ask"]["items"].as_array().unwrap().len(), 2, "the ask holds the items for the steps after it");
+    // the one step model (447a a): who acts, where, step type, hand-off
+    assert_eq!((body["meta"]["step"]["acts"].as_str(), body["meta"]["step"]["where"].as_str(), body["meta"]["step"]["type"].as_str()), (Some("person"), Some("Studio"), Some("action")));
     // run again before anyone answers: wait, don't ask twice
     assert_eq!(hold(evs.iter(), &owner, "keys", &node("person", "Morami49"), &items()), Hold::Wait { id: id.clone(), who: "Morami49".into() });
 }
