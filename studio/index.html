@@ -111,6 +111,7 @@ header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:tra
   .nb-sections{order:3;flex-basis:100%}
   .nb-slot[data-slot]{order:2}
   .nb-avatar{order:2}
+  #sideBtn{order:2;margin-left:auto;padding:4px 8px}
   #hdr[data-open="false"] .nb-sections,#hdr[data-open="false"] .nb-slot[data-slot]{display:none}
   .nb-hint{top:18px}
 }
@@ -269,6 +270,26 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
   aside.closed{display:none}
   #asof{width:110px}
 }
+/* BQ-studio-side-by-side: Studio in half a screen beside any AI chat app */
+#sideBtn[aria-pressed="true"]{background:var(--accent);color:var(--surface);border-color:var(--accent)}
+#sideStrip{border-bottom:1px solid var(--line);background:var(--surface);padding:6px 12px;display:flex;flex-direction:column;gap:4px;font-size:13px}
+#sideStrip[hidden]{display:none}
+#sideStrip .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#sideStrip details{font-size:12px}
+#sideStrip details ul{margin:4px 0;padding-left:18px}
+#sideFeed{list-style:none;margin:0;padding:0;max-height:132px;overflow:auto;display:flex;flex-direction:column;gap:1px}
+#sideFeed button{width:100%;text-align:left;border:0;border-radius:6px;background:transparent;padding:3px 6px;display:grid;grid-template-columns:auto 1fr;gap:0 8px;align-items:baseline;font-size:12px}
+#sideFeed button:hover,#sideFeed button:focus-visible{background:var(--raise)}
+#sideFeed .who{color:var(--mute);font-size:11px;grid-column:2}
+#sideFeed .empty{color:var(--mute);font-size:12px;padding:3px 6px}
+.side-fresh{animation:sideFlash 2s ease-out 2;box-shadow:inset 3px 0 0 var(--accent)}
+.side-new{font-size:10px;font-weight:600;color:var(--accent);margin-left:6px}
+@keyframes sideFlash{0%{background:color-mix(in srgb,var(--accent) 28%,transparent)}100%{background:transparent}}
+body.side main{grid-template-columns:minmax(0,1fr) minmax(280px,42%)}
+body.side main.nopanel{grid-template-columns:minmax(0,1fr)}
+#sendWarn{border:1px solid var(--warn);border-radius:8px;padding:8px;font-size:13px;display:flex;flex-direction:column;gap:6px}
+#sendWarn[hidden]{display:none}
+@media (max-width:860px){ body.side main{grid-template-columns:1fr} }
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
 /* K1 (BQ-k1-host): the dock where code nodes from the record draw, each in its own sealed box */
 #k1Dock{position:fixed;right:16px;bottom:16px;z-index:60;width:min(360px,calc(100vw - 32px));max-height:70vh;overflow:auto;background:var(--raise);
@@ -314,6 +335,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
       <button data-s="settings">Settings</button>
     </nav>
     <span class="nb-slot nb-reveal" data-slot="search"></span>
+    <button id="sideBtn" aria-pressed="false" aria-label="Side by side" title="Side by side: Studio in half the screen next to your AI chat app, live">◧</button>
     <button id="avatarBtn" class="nb-avatar" aria-haspopup="menu" aria-expanded="false" aria-controls="avatarMenu" aria-label="Account and profiles">·</button>
   </div>
   <div id="profStrip" role="status" aria-live="polite" hidden data-nodach-part="studio.profile" title="This window works as this profile. Every save carries it."></div>
@@ -1734,7 +1756,8 @@ function renderInspector(){
       <button id="closeInsp" aria-label="Close">✕</button></div>
     ${it.private?`<div class="pill" style="color:var(--accent);align-self:flex-start">🔒 Only you can see this</div>`:""}
     <h2>${esc(it.title)}</h2>
-    <div class="row"><span class="mono mute">studio/${esc(it.id)}@${it.history.length-1}</span><button class="link" id="copyAddr">copy address</button></div>
+    <div class="row"><span class="mono mute">studio/${esc(it.id)}@${it.history.length-1}</span><button class="link" id="copyAddr">copy address</button><button class="link" id="sendChat" data-nodach-part="item.send-to-chat" title="Copy a ready-to-paste block for any AI chat app">Send to chat</button></div>
+    <div id="sendWarn" role="alertdialog" aria-label="Before sending to a chat app" hidden></div>
     <div class="body" id="inspBody" data-nodach-part="item.body">${bodyLines(it.body)}</div>
     ${addendaSection(it)}
     ${wordsThenHtml(it)}
@@ -1758,6 +1781,7 @@ function renderInspector(){
   const rp = $("#showReplayBtn"); if (rp) rp.onclick = () => window.NodachShow?.replay(it.id);
   const lj = $("#liveJoinBtn"); if (lj) lj.onclick = () => window.NodachLive?.open(it.id);
   $("#insp").querySelectorAll("[data-live-draft]").forEach(b => b.onclick = () => window.NodachLive?.draft(it.id, b.dataset.liveDraft));
+  $("#sendChat").onclick = () => window.NodachSide?.send(it.id);
   $("#copyAddr").onclick = async () => { const a = `studio/${it.id}@${it.history.length-1}`;
     try { await navigator.clipboard.writeText(a); toast("Copied "+a); } catch { toast(a); } };
   if (S.line){ const el = document.getElementById("L-"+S.line); if (el){ el.classList.add("hit"); el.scrollIntoView({block:"center"}); } S.line = null; }
@@ -2965,6 +2989,7 @@ function refresh(){
   sel.innerHTML = names.map(x => `<option value="${esc(x)}">${esc(x)}${bs[x].merged?" (merged)":""}</option>`).join(""); if (!names.includes(S.branch)) S.branch = "main"; sel.value = S.branch;
   renderBanners(); buildFilters(); badge(); refreshView(); if (S.sel) renderInspector(); avatarInitial();
   window.NodachLive?.render();
+  window.NodachSide?.render();
   window.NodachK1?.sync();
 }
 
@@ -4764,6 +4789,157 @@ const PTR = {
   };
 })();
 
+/* ---------------------------------------------------------------- fast pull (F-live-replies-late, BQ-studio-side-by-side)
+   Studio served by the hub pulls new events every 15 s. Anything that needs replies within seconds (a Live session
+   open here, side-by-side mode) asks for the fast pull under its own key; one timer pulls every FAST_MS while any
+   key wants it, and the normal poll takes over again when none does. */
+const FAST_MS = window.__nodachFastPollMs ?? 2500;
+const FastPull = (() => {
+  const want = new Set(); let t = null;
+  function set(key, on){
+    const pull = window.__nodach?.pull; on = !!on && !!pull;
+    if (on) want.add(key); else want.delete(key);
+    if (want.size && !t){ t = setInterval(() => { if (!document.hidden) window.__nodach.pull().catch(() => {}); }, FAST_MS); pull().catch(() => {}); }
+    else if (!want.size && t){ clearInterval(t); t = null; }
+    return on;
+  }
+  return {set, has: k => want.has(k), ms: () => t ? FAST_MS : 0};
+})();
+
+/* ---------------------------------------------------------------- side by side (BQ-studio-side-by-side, slice 1; 429a c)
+   People keep their own AI chat (claude.ai, ChatGPT, any) in one half of the screen and Studio in the other.
+   ?side=1 or the ◧ button turns it on (remembered on this device). While it's on: Studio lays out for half a screen
+   (down to 400 px), pulls every FAST_MS, flashes what's new with who wrote it, and shows an activity strip (sessions
+   working now, step reports under Briefs, new replies, PRs). "Send to chat" on a node copies a block any chat app
+   can take; a personal or personal-developer node warns first, naming what the chat app's provider will see
+   (G-compartments, D-ai-own-providers). Nothing here writes to the record. */
+(() => {
+  const btn = $("#sideBtn"); if (!btn) return;
+  const FLASH_MS = window.__nodachFlashMs ?? 8000;
+  const strip = document.createElement("section");
+  strip.id = "sideStrip"; strip.dataset.nodachPart = "studio.side"; strip.hidden = true;
+  strip.setAttribute("aria-label", "Side by side: what's happening now");
+  strip.innerHTML = `<div class="row"><b>◧ Side by side</b><span class="mute" id="sideLive" style="font-size:12px"></span><span class="spacer" style="flex:1"></span>
+      <button class="link" id="sideOff">turn off</button></div>
+    <ol id="sideFeed" aria-live="polite"></ol>
+    <details id="sideHow"><summary>How to put Studio and your chat app side by side</summary><ul>
+      <li><b>Windows</b>: with this window in front press <kbd>Win</kbd> + <kbd>←</kbd>. It fills the left half and Windows offers your other windows for the right half: pick your chat app (claude.ai, ChatGPT, any).</li>
+      <li><b>Chrome or Edge</b>: recent versions can show two tabs in one window. Right-click this tab and look for a split view option, then choose your chat tab for the other half. If there's none, use two windows and the Windows or Mac steps.</li>
+      <li><b>Mac</b>: hold the pointer over the green button at the top left of this window and choose the left-half option, then click your chat app's window for the right half.</li>
+      <li><b>From the chat</b>: <b>Send to chat</b> on any node copies its id, title, link and a short body. Paste it into the chat; a chat with the Nodach connector can read the whole node by its id.</li>
+    </ul></details>`;
+  $("#hdr").after(strip);
+  let on = false, seen = null, timer = null, last = null;
+  const fresh = new Map();   // event id → time its highlight ends
+
+  const fromUrl = () => { try { const v = new URLSearchParams(location.search).get("side"); return v == null ? null : v !== "0"; } catch { return null; } };
+  const byWhom = e => e.via === "claude-connector" ? "Claude via connector" : e.author?.role === "agent" ? `${who(e.author)} (agent)` : who(e.author);
+  const ago = ts => { const s = Math.max(0, (Date.now() - Date.parse(ts)) / 1000); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)} min ago` : (ts || "").slice(5, 16).replace("T", " "); };
+  const title = id => F.items.get(id)?.title || "";
+
+  function set(v, remember = true){
+    on = !!v; document.body.classList.toggle("side", on); btn.setAttribute("aria-pressed", String(on)); strip.hidden = !on;
+    if (remember) store.set("side", on ? "1" : "");
+    try { const u = new URL(location.href); if (on) u.searchParams.set("side", "1"); else u.searchParams.delete("side"); history.replaceState(history.state, "", u); } catch {}
+    seen = null; fresh.clear();
+    FastPull.set("side", on);
+    render();
+  }
+
+  /* what the strip lists: sessions working now first, then the newest step reports, replies, PRs and anything new */
+  function feed(now = Date.now()){
+    const evs = S.events, released = new Set(evs.filter(e => e.kind === "session.release").map(e => e.body?.session));
+    const rows = [];
+    for (const e of evs){
+      const b = e.body || {};
+      if (e.kind === "session.claim" && !released.has(b.session) && Number(b.until_ms || 0) > now){
+        const at = b.brief || (b.items || [])[0] || null;
+        rows.push({e, kind:"working", icon:"⚙", go:at, text:`Working now: ${b.role || "session"} ${b.session || ""}${at ? " on " + at : ""}`, pin:true});
+        continue;
+      }
+      if (e.kind === "comment" && b.report){
+        const r = b.report, prs = (Array.isArray(r.prs) ? r.prs : r.prs ? [r.prs] : []).map(x => String(x).match(/(\d+)\s*$/)?.[1]).filter(Boolean);
+        rows.push({e, kind:"report", icon:"▸", go:e.item, text:`Step report on ${e.item}: ${String(r.did || b.text || "").slice(0, 120)}`});
+        for (const n of prs) rows.push({e, kind:"pr", icon:"⇡", go:e.item, text:`PR #${n} (${e.item})`, key:e._id + "#pr" + n});
+        continue;
+      }
+      if (e.kind === "item.create" && b.type === "reply"){ rows.push({e, kind:"reply", icon:"✉", go:b.id, text:`New reply ${b.id}: ${String(b.title || "").slice(0, 120)}`}); continue; }
+      if (e.kind === "item.create" && b.meta?.target?.kind === "pr"){ rows.push({e, kind:"pr", icon:"⇡", go:b.id, text:`PR #${b.meta.target.pr}: ${String(b.meta.target.title || b.title || "").slice(0, 100)}`}); continue; }
+      if (fresh.has(e._id) && e.kind !== "session.release"){
+        const it = e.item || b.id, what = e.kind === "item.create" ? "new" : e.kind === "answer" ? "answered" : e.kind === "comment" ? "commented on" : e.kind === "status" ? `set ${b.status || "status"} on` : e.kind.replace(/[._]/g, " ") + " on";
+        if (it) rows.push({e, kind:"change", icon:"•", go:it, text:`${what} ${it}${title(it) ? ": " + title(it).slice(0, 80) : ""}`});
+      }
+    }
+    const pinned = rows.filter(r => r.pin).reverse(), rest = rows.filter(r => !r.pin).reverse().slice(0, 12);
+    return [...pinned, ...rest];
+  }
+
+  function render(){
+    if (!on) return;
+    const ids = S.events.map(e => e._id), now = Date.now();
+    if (seen == null){ if (S.events.length) seen = new Set(ids); }   // the first load is not "new"
+    else for (const id of ids) if (!seen.has(id)){ seen.add(id); fresh.set(id, now + FLASH_MS); }
+    for (const [id, until] of fresh) if (until <= now) fresh.delete(id);
+    $("#sideLive").textContent = FastPull.ms() ? `live · checks every ${Math.round(FAST_MS / 100) / 10} s` : "live · updates as they arrive";
+    const rows = feed(now), box = $("#sideFeed");
+    box.innerHTML = rows.length ? rows.map(r => { const f = fresh.has(r.e._id);
+      return `<li><button data-side-go="${esc(r.go || "")}" data-side-kind="${r.kind}" class="${f ? "side-fresh" : ""}"${r.go ? "" : " disabled"}>
+        <span aria-hidden="true">${r.icon}</span><span>${esc(r.text)}${f ? '<span class="side-new">NEW</span>' : ""}</span>
+        <span class="who">${esc(byWhom(r.e))} · ${esc(ago(r.e.ts))}</span></button></li>`; }).join("")
+      : '<li class="empty">Nothing yet. Sessions at work, step reports, replies and PRs show here as they happen.</li>';
+    box.querySelectorAll("[data-side-go]").forEach(b => b.onclick = () => { const id = b.dataset.sideGo; if (id && F.items.has(id)) select(id); else if (id) toast(`${id} isn't on your record yet.`); });
+    // the node that's open, and rows in the list, flash too when something new lands on them
+    const hot = new Set([...fresh.keys()].map(id => S.events.find(e => e._id === id)).filter(Boolean).map(e => e.item || e.body?.id));
+    $("#insp")?.classList.toggle("side-fresh", !!S.sel && hot.has(S.sel));
+    document.querySelectorAll("#listView [data-open]").forEach(b => b.classList.toggle("side-fresh", hot.has(b.dataset.open)));
+    clearTimeout(timer); if (fresh.size) timer = setTimeout(render, Math.max(250, Math.min(...fresh.values()) - now + 20));
+  }
+
+  /* ---- Send to chat: a block any chat app takes; personal compartments warn first */
+  function compartment(it){
+    const m = it.meta || {}, c = String(m.compartment || "").toLowerCase();
+    if (c === "personal" || c === "personal-developer") return c;
+    if (/\[personal\]/i.test(it.title || "") || ["personal", "special"].includes(String(m.data_class || "").toLowerCase())) return "personal";
+    if (it.private) return "personal";
+    return null;
+  }
+  const link = id => location.origin + location.pathname + "#" + encodeURIComponent(id);
+  function block(it, withBody = true){
+    const body = String(it.body || "").replace(/\s+\n/g, "\n").trim(), short = body.length > 600 ? body.slice(0, 600).trimEnd() + " …" : body;
+    return [`[Nodach] ${it.id} · ${it.title || ""}`, `${TYPES[it.type] || it.type || "node"} · ${it.status || "open"}`, `Link: ${link(it.id)}`,
+      ...(withBody && short ? ["", short] : []), "", `(A chat with the Nodach connector can read all of it: read_item "${it.id}".)`].join("\n");
+  }
+  async function copy(text){
+    last = text;
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch { const t = document.createElement("textarea"); t.value = text; t.style.position = "fixed"; t.style.opacity = "0"; document.body.append(t); t.select();
+      let ok = false; try { ok = document.execCommand("copy"); } catch {} t.remove(); return ok; }
+  }
+  async function done(it, ok, what){ $("#sendWarn")?.setAttribute("hidden", ""); toast(ok ? `Copied ${it.id}${what}. Paste it into your chat app.` : `Couldn't reach the clipboard. Select the text in the box and copy it.`); }
+  async function send(id){
+    const it = F.items.get(id); if (!it) return null;
+    const c = compartment(it), warn = $("#sendWarn");
+    if (!c){ const ok = await copy(block(it)); await done(it, ok, ""); return {copied:true, warned:false}; }
+    if (!warn) return null;
+    warn.hidden = false; warn.dataset.compartment = c;
+    warn.innerHTML = `<b>This is a ${c === "personal" ? "personal" : "personal-developer"} node.</b>
+      <span>Pasting it into a chat app shows its id, title, link and body (${esc(it.id)}: “${esc((it.title || "").slice(0, 80))}”) to that app and the AI company behind it, under that app's own terms. Only developer nodes are meant to leave your private side (G-compartments).</span>
+      <div class="row" style="gap:6px;flex-wrap:wrap"><button id="sendIdOnly" class="primary">Copy the id and link only</button><button id="sendAnyway">Copy it all anyway</button><button id="sendCancel" class="link">Cancel</button></div>`;
+    warn.querySelector("#sendIdOnly").onclick = async () => done(it, await copy(block(it, false).replace(`[Nodach] ${it.id} · ${it.title || ""}`, `[Nodach] ${it.id}`)), " (id and link only)");
+    warn.querySelector("#sendAnyway").onclick = async () => done(it, await copy(block(it)), "");
+    warn.querySelector("#sendCancel").onclick = () => { warn.hidden = true; };
+    return {copied:false, warned:true, compartment:c};
+  }
+
+  btn.onclick = () => set(!on);
+  strip.querySelector("#sideOff").onclick = () => set(false);
+  const u = fromUrl(); set(u ?? store.get("side") === "1", u != null);
+
+  window.NodachSide = {set, render, send, block, compartment, on: () => on,
+    /* a readout for tests: on, the fast pull, what the strip lists and which rows are new, the last copied block */
+    state: () => ({on, fast_poll_ms:on && FastPull.has("side") ? FAST_MS : 0, fresh:fresh.size, rows:feed().map(r => ({kind:r.kind, go:r.go, text:r.text, new:fresh.has(r.e._id), who:byWhom(r.e)})), last})};
+})();
+
 /* ---------------------------------------------------------------- Live session (B-live-session, Q-LIVE1)
    Talk and point; Claude and builders answer in the same stream. A session is an item (source "live", status "live",
    live.v1) that the owner starts; each line is a live.line event on it {session, speaker, text, ts, point?, via}.
@@ -4783,13 +4959,9 @@ const PTR = {
   /* F-live-replies-late (20 Nov): served by the hub, Studio pulls new events every 15 s, so a reply Claude wrote
      through the connector could take that long to show. While a live session is open here (in this panel or the
      item panel) it pulls every FAST_MS instead; the normal poll takes over again when nothing live is open. */
-  const FAST_MS = window.__nodachFastPollMs ?? 2500;
-  let fastT = null;
   function follow(){
-    const pull = window.__nodach?.pull, it = cur();
-    const want = !!pull && ((!!panel && it?.status === "live") || F.items?.get?.(S.sel)?.status === "live");
-    if (want && !fastT){ fastT = setInterval(() => { if (!document.hidden) window.__nodach.pull().catch(() => {}); }, FAST_MS); pull().catch(() => {}); }
-    else if (!want && fastT){ clearInterval(fastT); fastT = null; }
+    const it = cur();
+    FastPull.set("live", (!!panel && it?.status === "live") || F.items?.get?.(S.sel)?.status === "live");
   }
   const queue = fn => (L.q = L.q.then(fn).catch(() => {}));
   const sessions = () => [...F.items.values()].filter(i => i.source === "live" && i.status === "live")
@@ -4962,7 +5134,7 @@ const PTR = {
 
   window.NodachLive = {open, close, render, start, end, send, draft, session: () => L.id, listening: () => !!L.rec, parse: liveTask,
     /* a readout for tests and graphs: the machine's state, the session, the fast pull and the transitions so far */
-    state: () => ({state:M.state, session:L.id, listening:!!L.rec, fast_poll_ms:fastT ? FAST_MS : 0, trace:M.trace(), edges:M.edges()})};
+    state: () => ({state:M.state, session:L.id, listening:!!L.rec, fast_poll_ms:FastPull.has("live") ? FAST_MS : 0, trace:M.trace(), edges:M.edges()})};
 })();
 </script>
 <script type="module">
