@@ -18,6 +18,37 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 pub const STEPS: [&str; 5] = ["fetch", "filter", "calc", "ai", "post"];
+
+/// BQ-connector-flows (442a a): the shape of a flow.node or flow.wire event an agent writes through the connector, so a
+/// map an agent draws is one the hub can run. Err says what's wrong. Studio's canvas writes the same shapes.
+pub fn check_event(kind: &str, body: &Value) -> Result<(), String> {
+    let ok_id = |v: &str| !v.is_empty() && v.len() <= 60 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let field = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("");
+    let board = body.get("board").and_then(Value::as_str).unwrap_or("main");
+    if !ok_id(board) { return Err("board is letters, digits, '-' and '_' (60 at most)".into()); }
+    if !ok_id(field("id")) { return Err(format!("{kind} needs an id of letters, digits, '-' and '_' (60 at most)")); }
+    if body.get("deleted").and_then(Value::as_bool) == Some(true) { return Ok(()); }
+    match kind {
+        "flow.node" => {
+            if !STEPS.contains(&field("step")) { return Err(format!("step must be one of {STEPS:?}")); }
+            if field("title").chars().count() > 120 { return Err("a step's title is 120 characters at most".into()); }
+            match body.get("config") {
+                None => {}
+                Some(c) if c.is_object() && c.to_string().len() <= 8_000 => {}
+                Some(_) => return Err("config is an object of at most 8,000 bytes".into()),
+            }
+            for k in ["x", "y"] { if body.get(k).is_some_and(|v| !v.is_number()) { return Err(format!("{k} is a number")); } }
+            Ok(())
+        }
+        "flow.wire" => {
+            let (from, to) = (field("from"), field("to"));
+            if !ok_id(from) || !ok_id(to) { return Err("a wire needs from and to: the ids of two steps".into()); }
+            if from == to { return Err("a wire can't join a step to itself".into()); }
+            Ok(())
+        }
+        _ => Err(format!("{kind} isn't a flow event")),
+    }
+}
 pub const MAX_STEPS: usize = 20;
 pub const MAX_ITEMS: usize = 500;
 

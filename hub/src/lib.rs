@@ -1492,6 +1492,22 @@ impl Record {
                         self.log(now, "/mcp", &tool, "ok", &login);
                         let v = self.read_log(limit)?;
                         Some(serde_json::json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": v.to_string()}], "structuredContent": v, "isError": false}}))
+                    } else if tool == "run_flow" && m.get("id").is_some() {
+                        // BQ-connector-flows (442a a): an agent runs a flow the way Studio's Run button does, owners only
+                        let args = m.pointer("/params/arguments").cloned().unwrap_or_default();
+                        let board = args.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
+                        let start = args.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let owner = self.hub.borrow().as_ref().unwrap().access().is_owner(&login);
+                        let v = if !owner {
+                            mcp::tool_result(serde_json::json!({"error": "running flows is for owners for now", "refused": true}), true)
+                        } else if start.is_empty() {
+                            mcp::tool_result(serde_json::json!({"error": "start: the id of the step to run from"}), true)
+                        } else {
+                            let res = self.run_flow(&board, &start, &login, now, None, None).await?;
+                            let failed = !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                            mcp::tool_result(res, failed)
+                        };
+                        Some(serde_json::json!({"jsonrpc": "2.0", "id": m["id"], "result": v}))
                     } else if tool == "read_private" && m.get("id").is_some() {
                         // I1 + Q53 A: the connector is a grantee of its signed-in owner's Private tier (Sealed stays unreadable)
                         let on = self.env.var("CONNECTOR_PRIVATE_READ").map(|v| v.to_string()).unwrap_or_default() == "on";
