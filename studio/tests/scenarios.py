@@ -3015,7 +3015,15 @@ async def s_connector_flows_person_step(b):
     await shot(p, "s_connector_flows-1-person-step")
     ok = ("STEP · PERSON" in form and "Who does it" in form and "Are the three keys in GitHub?" in await p.input_value("#stAsk")
           and "waiting for Morami49 on " + ask in form and "Last run is waiting on " + ask in form and not p.errors)
-    return ok, f"form={form[:500]!r} errors={p.errors[:1]}"
+    # 450c a: the one step model shows on the step, and a person step can say where it happens and carry on by itself
+    await p.select_option("#stWhere", "GitHub"); await p.check("#stCarry")
+    await p.get_by_role("button", name="Save step").click(); await p.wait_for_timeout(300)
+    saved = [e for e in st.events if e["kind"] == "flow.node" and e["body"].get("id") == sid][-1]["body"].get("config", {})
+    await p.evaluate(f"selectStep('{sid}')"); await p.wait_for_timeout(300)
+    model = await p.inner_text("[data-step-model]")
+    await shot(p, "s_connector_flows-2-step-model")
+    ok = ok and "Who acts: person · where: GitHub · step type: action" in model and saved.get("where") == "GitHub" and saved.get("carry_on") == "auto"
+    return ok, f"form={form[:300]!r} model={model!r} saved={saved} errors={p.errors[:1]}"
 
 
 SCENARIOS += [s_connector_flows_person_step]

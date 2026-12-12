@@ -63,3 +63,33 @@ fn connector_flows_approval_needs_an_owner_and_a_no_stops_the_flow() {
     let Hold::Ask { body, .. } = hold([].iter(), &owner, "keys", &node("approval", ""), &many) else { panic!() };
     assert_eq!(body["meta"]["ask"]["items"].as_array().unwrap().len(), flows::HOLD_ITEMS);
 }
+
+// ------------------------------------------------------------ 450c a: the one step model on every step, and carry-on
+#[test]
+fn connector_flows_step_model_on_every_step() {
+    let n = |step: &str, config: Value| Node { id: "s".into(), step: step.into(), title: "t".into(), config };
+    let m = |step: &str, config: Value| { let v = flows::step_model(&n(step, config)); (v["acts"].as_str().unwrap().to_string(), v["where"].as_str().unwrap().to_string(), v["type"].as_str().unwrap().to_string()) };
+    assert_eq!(m("fetch", json!({})), ("automation".into(), "Studio".into(), "action".into()));
+    assert_eq!(m("ai", json!({})), ("agent".into(), "Studio".into(), "action".into()));
+    assert_eq!(m("post", json!({})), ("automation".into(), "Studio".into(), "result".into()));
+    assert_eq!(m("approval", json!({})), ("person".into(), "Studio".into(), "approval".into()));
+    // a step done outside Nodach says where: the merge click on GitHub in PROC-build-free-routes
+    assert_eq!(m("approval", json!({"where": "GitHub"})).1, "GitHub");
+    assert!(flows::check_event("flow.node", &json!({"id": "merge", "step": "approval", "config": {"where": "GitHub", "carry_on": "auto"}})).is_ok());
+    assert!(flows::check_event("flow.node", &json!({"id": "x", "step": "person", "config": {"where": "Slack"}})).unwrap_err().contains("config.where"));
+    assert!(flows::check_event("flow.node", &json!({"id": "x", "step": "person", "config": {"carry_on": "soon"}})).unwrap_err().contains("carry_on"));
+}
+
+#[test]
+fn connector_flows_answered_ask_carries_on_only_when_its_step_says_auto() {
+    let step = |carry: &str| ev("flow.node", None, json!({"board": "keys", "id": "check", "step": "person", "title": "Check", "config": {"who": "Morami49", "carry_on": carry}}), "github:Morami49");
+    let (id, asked) = opened("person", "Morami49");
+    let answered = |carry: &str| { let mut e = vec![step(carry)]; e.extend(asked.clone()); e.push(ev("status", Some(&id), json!({"status": "agreed"}), "github:Morami49")); e };
+    assert_eq!(flows::answered_asks(answered("auto").iter(), &owner), vec![("keys".to_string(), "check".to_string())]);
+    assert!(flows::answered_asks(answered("manual").iter(), &owner).is_empty(), "manual steps wait for Run from here");
+    // not yet answered, or already carried on (closed): nothing to do
+    let mut open = vec![step("auto")]; open.extend(asked.clone());
+    assert!(flows::answered_asks(open.iter(), &owner).is_empty());
+    let mut done = answered("auto"); done.push(ev("status", Some(&id), json!({"status": "closed"}), "flow:runner"));
+    assert!(flows::answered_asks(done.iter(), &owner).is_empty());
+}

@@ -1539,6 +1539,12 @@ function parseSums(txt){
   }
   return {cfg:{sets}, bad};
 }
+/* D-studio-interaction-model 9 (447a a): the one step model, as the hub's flows::step_model says */
+function stepModel(n){
+  const c = n.config || {};
+  const d = {person:["person","action"], approval:["person","approval"], ai:["agent","action"], post:["automation","result"]}[n.step] || ["automation","action"];
+  return {acts: c.acts || d[0], where: c.where || "Studio", type: c.type || d[1]};
+}
 function renderStepInspector(){
   const st = flowState(); const n = st.nodes.find(x => x.id===S.selStep);
   const box = $("#inspector");
@@ -1555,6 +1561,9 @@ function renderStepInspector(){
   if (n.step==="filter") form += field("stConds", "Keep items where every line holds; lines starting with “not” drop matches. e.g. <code>minimumSalary >= 12</code>, <code>not jobTitle contains driver</code>", condLines(c), true);
   if (n.step==="calc") form += field("stSums", "One sum per line: <code>ratio = minimumSalary / travel</code> (+ − * / max min)", sumLines(c), true);
   if (n.step==="ai") form += field("stPrompt", "Prompt, with {{field}} from each item", c.prompt, true) + field("stSet", "Save the answer as field", c.set) + field("stMax", "At most this many items (free tier: keep it small)", c.max_items) + field("stSecret", "Secret name (NODE_SECRET_…)", c.secret);
+  { const m = stepModel(n); form += `<p class="mute" data-step-model style="margin:2px 0 8px">Who acts: <b>${esc(m.acts)}</b> · where: <b>${esc(m.where)}</b> · step type: <b>${esc(m.type)}</b></p>`; }
+  if (n.step==="person" || n.step==="approval") form += `<label for="stWhere">Where it happens</label><select id="stWhere" ${dis}>${["Studio","GitHub","claude.ai","ChatGPT","other"].map(w=>`<option ${((c.where||"Studio")===w)?"selected":""}>${w}</option>`).join("")}</select>` +
+    `<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="stCarry" style="width:auto;flex:none" ${c.carry_on==="auto"?"checked":""} ${dis}> Carry on by itself once answered (the hub checks every hour)</label>`;
   if (n.step==="person" || n.step==="approval") form += field("stWho", n.step==="approval" ? "Who approves (a login; empty = any hub owner)" : "Who does it (a login; empty = anyone who can write here)", c.who) +
     field("stAsk", "What to ask them", c.ask, true) + `<p class="mute" style="margin:4px 0">The run opens an ask item for them and waits. Once they mark it agreed or done, run from this step again and the flow goes on with the items it held.</p>`;
   if (n.step==="post") form += field("stItem", "Post to item id (created if missing)", c.item) + field("stText", "Each line says", c.text, true) + field("stOnce", "Only new: skip items already posted here, matched by e.g. <code>{{jobId}}</code> (empty = post every time)", c.once) + field("stMax", "At most this many lines", c.max_items);
@@ -1579,7 +1588,7 @@ async function saveStep(n){
   if (n.step==="filter"){ const r = parseConds(v("stConds")); cfg = r.cfg; bad = r.bad; }
   if (n.step==="calc"){ const r = parseSums(v("stSums")); cfg = r.cfg; bad = r.bad; }
   if (n.step==="ai") cfg = {...cfg, prompt:v("stPrompt"), set:v("stSet").trim()||"ai", max_items:+v("stMax")||10, secret:v("stSecret").trim()||"GEMINI"};
-  if (n.step==="person" || n.step==="approval") cfg = {...cfg, who:v("stWho").trim(), ask:v("stAsk").trim()};
+  if (n.step==="person" || n.step==="approval") cfg = {...cfg, who:v("stWho").trim(), ask:v("stAsk").trim(), where:v("stWhere"), carry_on:$("#stCarry").checked ? "auto" : "manual"};
   if (n.step==="post") cfg = {...cfg, item:v("stItem").trim(), text:v("stText"), once:v("stOnce").trim(), max_items:+v("stMax")||30};
   if (bad.length) return toast(`Not saved: couldn't read “${bad[0]}”.`);
   const id = await write("flow.node", null, {board:BOARD, id:n.id, title:v("stTitle").trim()||n.title, config:cfg});

@@ -809,6 +809,10 @@ impl Record {
                 }
             }
         }
+        // the one step model (447a a) on every step of the run record
+        for st in steps.iter_mut() {
+            if let Some(n) = st.get("id").and_then(|v| v.as_str()).and_then(|id| flow.nodes.get(id)) { st["model"] = flows::step_model(n); }
+        }
         let mut summary = serde_json::json!({"board": board, "start": start, "ok": !failed, "by": login, "steps": steps,
             "usage": us::usage_body(&scope, 1, budget.used)});
         if let Some(ask) = &waiting { summary["waiting_on"] = serde_json::json!(ask); }
@@ -1749,6 +1753,13 @@ impl DurableObject for Record {
         let now = Date::now().as_millis() as i64;
         // next wake-up first, so a failed run can never stop the schedule
         self.state.storage().set_alarm(3_600_000 - now.rem_euclid(3_600_000) + 60_000).await?;
+        // BQ-connector-flows (450c a): answered asks on carry-on steps go on by themselves, from the step that asked
+        let answered = { let evs = self.all_events(); let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access(); flows::answered_asks(&evs, &|l: &str| acc.is_owner(l)) };
+        for (board, step) in &answered {
+            let res = self.run_flow(board, step, "schedule", now, None, None).await?;
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            self.log(now, "/alarm", "carry-on", if ok { "ok" } else { "failed" }, step);
+        }
         let due = flows::due(&self.all_events(), now);
         for (board, start, slot) in &due {
             let res = self.run_flow(board, start, "schedule", now, Some(slot), None).await?;

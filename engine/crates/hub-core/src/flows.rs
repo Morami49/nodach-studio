@@ -42,6 +42,16 @@ pub fn check_event(kind: &str, body: &Value) -> Result<(), String> {
                 Some(_) => return Err("config is an object of at most 8,000 bytes".into()),
             }
             for k in ["x", "y"] { if body.get(k).is_some_and(|v| !v.is_number()) { return Err(format!("{k} is a number")); } }
+            // the one step model (447a a): optional overrides, each from its fixed list
+            let c = body.get("config").cloned().unwrap_or(Value::Null);
+            for (k, allowed) in [("acts", &ACTS[..]), ("where", &WHERE[..]), ("type", &STEP_TYPES[..])] {
+                if let Some(v) = c.get(k) {
+                    if !v.as_str().is_some_and(|v| allowed.contains(&v)) { return Err(format!("config.{k} must be one of {allowed:?}")); }
+                }
+            }
+            if let Some(v) = c.get("carry_on") {
+                if !v.as_str().is_some_and(|v| v == "auto" || v == "manual") { return Err("config.carry_on is auto or manual".into()); }
+            }
             Ok(())
         }
         "flow.wire" => {
@@ -517,13 +527,14 @@ pub fn hold<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&
         let whom = if who.is_empty() { if node.step == "approval" { "a hub owner".to_string() } else { "anyone who can write here".to_string() } } else { who.clone() };
         let ask = node.config.get("ask").and_then(Value::as_str).unwrap_or("").trim();
         let title = if ask.is_empty() { format!("{}: {}", if node.step == "approval" { "Approve" } else { "Your step" }, node.title) } else { ask.chars().take(120).collect() };
+        let mut model = step_model(node);
+        model["handoff"] = json!(format!("the {} item(s) it holds go on to the next step", items.len()));
         let body = json!({"id": id, "type": "question", "status": "open", "title": title,
             "body": format!("Flow {board}, step {} ({}), waits for {whom}. Mark this agreed (or done) to let the flow go on with the {} item(s) it holds; challenge it to stop the flow here. Then run the flow from step {} again.",
                             node.id, node.step, items.len(), node.id),
             "meta": {"ask": {"board": board, "step": node.id, "kind": node.step, "who": who, "items": items},
                      // D-studio-interaction-model point 9 (447a a): the one step model every chain shares
-                     "step": {"acts": "person", "where": "Studio", "type": if node.step == "approval" { "approval" } else { "action" },
-                              "handoff": format!("the {} item(s) it holds go on to the next step", items.len())}}});
+                     "step": model}});
         Hold::Ask { id, body }
     };
     let Some((&n, (items, status, by))) = asks.iter().next_back() else { return new_ask(next) };
@@ -541,4 +552,53 @@ pub fn hold<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&
         "challenged" | "rejected" if allowed(by) => Hold::No { why: format!("{by} said no on {id}"), id },
         _ => Hold::Wait { id, who: if who.is_empty() { "an owner".into() } else { who.clone() } },
     }
+}
+
+// ------------------------------------------------------------------ the one step model (D-studio-interaction-model 9, 447a a)
+// Every step says who acts, where, its step type and what it hands on, so the chain view and flows read the same thing.
+pub const ACTS: [&str; 3] = ["person", "agent", "automation"];
+pub const WHERE: [&str; 5] = ["claude.ai", "ChatGPT", "Studio", "GitHub", "other"];
+pub const STEP_TYPES: [&str; 5] = ["ask", "thought", "action", "approval", "result"];
+
+/// A step's place in the one step model: its own defaults, then any `acts`, `where` or `type` its config names.
+pub fn step_model(node: &Node) -> Value {
+    let (acts, typ) = match node.step.as_str() {
+        "person" => ("person", "action"),
+        "approval" => ("person", "approval"),
+        "ai" => ("agent", "action"),
+        "post" => ("automation", "result"),
+        _ => ("automation", "action"),
+    };
+    let handoff = match node.step.as_str() {
+        "fetch" => "the items it found",
+        "filter" => "the items that passed",
+        "calc" => "the items, with the new fields",
+        "ai" => "the items, each with the model's answer",
+        "post" => "comments on a node",
+        _ => "the items it holds, once answered",
+    };
+    let pick = |k: &str, d: &str| node.config.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(d).to_string();
+    json!({"acts": pick("acts", acts), "where": pick("where", "Studio"), "type": pick("type", typ), "handoff": handoff})
+}
+
+/// BQ-connector-flows (450c a): asks answered yes whose step carries on by itself (config.carry_on "auto"), not yet
+/// closed. The hourly wake-up runs each from its step. (board, step) pairs, oldest ask first.
+pub fn answered_asks<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
+    let evs: Vec<&Value> = events.into_iter().collect();
+    let mut seen: Vec<(String, String)> = vec![];
+    for e in &evs {
+        if e.get("kind").and_then(Value::as_str) != Some("item.create") { continue; }
+        let Some(a) = e.pointer("/body/meta/ask") else { continue };
+        let (board, step) = (a.get("board").and_then(Value::as_str).unwrap_or(""), a.get("step").and_then(Value::as_str).unwrap_or(""));
+        if board.is_empty() || step.is_empty() || seen.iter().any(|(b, s)| b == board && s == step) { continue; }
+        seen.push((board.to_string(), step.to_string()));
+    }
+    let mut out = vec![];
+    for (board, step) in seen {
+        let flow = fold(evs.iter().copied(), &board);
+        let Some(node) = flow.nodes.get(&step) else { continue };
+        if !HOLD_STEPS.contains(&node.step.as_str()) || node.config.get("carry_on").and_then(Value::as_str) != Some("auto") { continue; }
+        if matches!(hold(evs.iter().copied(), is_owner, &board, node, &[]), Hold::Pass { .. }) { out.push((board, step)); }
+    }
+    out
 }
