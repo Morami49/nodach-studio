@@ -581,8 +581,8 @@ pub fn step_model(node: &Node) -> Value {
     json!({"acts": pick("acts", acts), "where": pick("where", "Studio"), "type": pick("type", typ), "handoff": handoff})
 }
 
-/// BQ-connector-flows (450c a): asks answered yes whose step carries on by itself (config.carry_on "auto"), not yet
-/// closed. The hourly wake-up runs each from its step. (board, step) pairs, oldest ask first.
+/// BQ-connector-flows (450c a, 450b a): asks answered yes whose step carries on by itself (the default; config.carry_on
+/// "manual" opts out), not yet closed. The hourly wake-up runs each from its step. (board, step) pairs, oldest ask first.
 pub fn answered_asks<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
     let evs: Vec<&Value> = events.into_iter().collect();
     let mut seen: Vec<(String, String)> = vec![];
@@ -597,7 +597,8 @@ pub fn answered_asks<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: 
     for (board, step) in seen {
         let flow = fold(evs.iter().copied(), &board);
         let Some(node) = flow.nodes.get(&step) else { continue };
-        if !HOLD_STEPS.contains(&node.step.as_str()) || node.config.get("carry_on").and_then(Value::as_str) != Some("auto") { continue; }
+        // 450b a: carry-on is the default; a step opts out with carry_on "manual"
+        if !HOLD_STEPS.contains(&node.step.as_str()) || node.config.get("carry_on").and_then(Value::as_str) == Some("manual") { continue; }
         if matches!(hold(evs.iter().copied(), is_owner, &board, node, &[]), Hold::Pass { .. }) { out.push((board, step)); }
     }
     out

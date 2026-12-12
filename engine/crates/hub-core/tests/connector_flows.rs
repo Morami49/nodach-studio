@@ -81,12 +81,16 @@ fn connector_flows_step_model_on_every_step() {
 }
 
 #[test]
-fn connector_flows_answered_ask_carries_on_only_when_its_step_says_auto() {
+fn connector_flows_answered_ask_carries_on_unless_its_step_says_manual() {
     let step = |carry: &str| ev("flow.node", None, json!({"board": "keys", "id": "check", "step": "person", "title": "Check", "config": {"who": "Morami49", "carry_on": carry}}), "github:Morami49");
     let (id, asked) = opened("person", "Morami49");
     let answered = |carry: &str| { let mut e = vec![step(carry)]; e.extend(asked.clone()); e.push(ev("status", Some(&id), json!({"status": "agreed"}), "github:Morami49")); e };
     assert_eq!(flows::answered_asks(answered("auto").iter(), &owner), vec![("keys".to_string(), "check".to_string())]);
     assert!(flows::answered_asks(answered("manual").iter(), &owner).is_empty(), "manual steps wait for Run from here");
+    // 450b a: a step that doesn't say carries on by itself
+    let unset = { let mut e = vec![ev("flow.node", None, json!({"board": "keys", "id": "check", "step": "person", "title": "Check", "config": {"who": "Morami49"}}), "github:Morami49")];
+                  e.extend(asked.clone()); e.push(ev("status", Some(&id), json!({"status": "agreed"}), "github:Morami49")); e };
+    assert_eq!(flows::answered_asks(unset.iter(), &owner).len(), 1, "carry-on is the default");
     // not yet answered, or already carried on (closed): nothing to do
     let mut open = vec![step("auto")]; open.extend(asked.clone());
     assert!(flows::answered_asks(open.iter(), &owner).is_empty());
