@@ -3722,6 +3722,115 @@ async def s_reply_number_reserve_addendum_inside_reply(b):
 SCENARIOS += [s_reply_number_reserve_addendum_inside_reply]
 
 
+
+# ---------------------------------------------------------------- BQ-studio-side-by-side: Studio beside any AI chat app
+def side_docs():
+    """A record with a little going on: a Brief with a session at work and a step report naming a PR, a reply, a
+    developer node and a personal-developer node."""
+    until = int(time.time() * 1000) + 30 * 60 * 1000
+    return [
+        hub_doc("sd1", "item.create", None, {"id": "BQ-demo-side", "type": "build", "title": "A developer node", "body": "Line one.\nLine two.", "refs": [], "status": "queued"}),
+        hub_doc("sd2", "item.create", None, {"id": "BRIEF-demo-side", "type": "brief", "title": "Demo Brief", "body": "x", "refs": ["BQ-demo-side"], "status": "open",
+                                              "meta": {"goal": "g", "budget": "1 h", "limits": {"risk": "low", "touch": ["studio/"]}}}),
+        hub_doc("sd3", "session.claim", None, {"session": "S-demo1", "role": "builder", "brief": "BRIEF-demo-side", "items": ["BQ-demo-side"], "until_ms": until},
+                via="claude-connector"),
+        hub_doc("sd4", "comment", "BRIEF-demo-side", {"text": "step 1", "report": {"did": "Built the strip", "why": "done-means 3", "files": ["studio/index.html"], "prs": [140]}},
+                via="claude-connector"),
+        hub_doc("sd5", "item.create", None, {"id": "R-261211-999", "type": "reply", "title": "A demo reply", "body": "999.1 hi", "refs": [], "status": "open"}, via="claude-connector"),
+        hub_doc("sd6", "item.create", None, {"id": "IDEA-demo-personal", "type": "idea", "title": "Ask my landlord about the boiler", "body": "My flat, my landlord's number.",
+                                              "refs": [], "status": "open", "meta": {"compartment": "personal-developer"}}),
+    ]
+
+
+async def side_page(b, width):
+    p = await open_hub_page(b, side_docs(), width=width, height=820)
+    await p.goto("http://hub.test/studio?side=1"); await p.wait_for_timeout(1400)
+    return p
+
+
+async def s_studio_side_by_side_live_strip(b):
+    """BQ-studio-side-by-side (1)(2)(3): Nowed opens Studio with ?side=1 in half a 1920 px screen. It's in side mode
+    and pulls fast; the strip lists the session at work, the step report, its PR and the new reply. Claude then
+    comments through the connector: within a few seconds it shows in the strip as NEW, 'Claude via connector', and
+    the open node flashes. A click on a row opens its node. Turning it off drops back to the normal poll and the URL."""
+    p = await side_page(b, 960)
+    st = await p.evaluate("NodachSide.state()")
+    kinds = [r["kind"] for r in st["rows"]]
+    side_cls = await p.evaluate("document.body.classList.contains('side')")
+    await p.evaluate("select('BQ-demo-side')"); await p.wait_for_timeout(200)
+    p.hub["docs"].append(hub_doc("sd7", "comment", "BQ-demo-side", {"text": "Started on this"}, via="claude-connector"))
+    t0 = time.monotonic(); row = None
+    while time.monotonic() - t0 < 5:
+        rows = (await p.evaluate("NodachSide.state()"))["rows"]
+        row = next((r for r in rows if r["kind"] == "change" and r["go"] == "BQ-demo-side"), None)
+        if row: break
+        await p.wait_for_timeout(100)
+    took = round(time.monotonic() - t0, 1)
+    flash = await p.evaluate("document.getElementById('insp').classList.contains('side-fresh')")
+    new_badge = await p.locator("#sideFeed .side-new").count()
+    await shot(p, "s_studio_side_by_side-1-960-live-strip")
+    await p.click('#sideFeed [data-side-kind="reply"]'); await p.wait_for_timeout(200)
+    opened = await p.evaluate("S.sel")
+    await p.evaluate("NodachSide.set(false)"); await p.wait_for_timeout(100)
+    off = await p.evaluate("NodachSide.state()")
+    url = await p.evaluate("location.search")
+    ok = (side_cls and st["on"] and st["fast_poll_ms"] > 0 and kinds[:1] == ["working"] and {"report", "pr", "reply"} <= set(kinds)
+          and row and row["new"] and row["who"] == "Claude via connector" and took < 4 and flash and new_badge >= 1
+          and opened == "R-261211-999" and not off["on"] and off["fast_poll_ms"] == 0 and "side" not in url and not p.errors)
+    return ok, (f"side={side_cls} fast={st['fast_poll_ms']} kinds={kinds} new row={row} after {took}s flash={flash} badges={new_badge} "
+                f"opened={opened} off={off['on']},{off['fast_poll_ms']} url={url!r} errors={p.errors[:1]}")
+
+
+async def s_studio_side_by_side_narrow(b):
+    """BQ-studio-side-by-side (1)(5): a stakeholder on a small laptop gives Studio a 400 px strip of the screen. Nothing
+    scrolls sideways, the strip and the ◧ toggle are on screen, and the split-screen how-to opens with steps for
+    Windows, Chrome/Edge and Mac. The ◧ button turns side mode off and on again, and the choice is remembered."""
+    p = await side_page(b, 400)
+    over = await p.evaluate("document.documentElement.scrollWidth - innerWidth")
+    vis = await p.evaluate("""() => { const r = e => { const x = document.querySelector(e)?.getBoundingClientRect(); return !!x && x.width > 0 && x.right <= innerWidth + 1; };
+        return {strip: r('#sideStrip'), btn: r('#sideBtn')}; }""")
+    await p.click("#sideHow summary"); await p.wait_for_timeout(150)
+    how = await p.inner_text("#sideHow")
+    await shot(p, "s_studio_side_by_side-2-400-howto")
+    await p.click("#sideHow summary")
+    await p.evaluate("select('BQ-demo-side')"); await p.wait_for_timeout(250)
+    over2 = await p.evaluate("document.documentElement.scrollWidth - innerWidth")
+    await shot(p, "s_studio_side_by_side-3-400-node")
+    await p.evaluate("document.getElementById('sideBtn').click()"); await p.wait_for_timeout(100)
+    off = await p.evaluate("[NodachSide.on(), localStorage.getItem('studio.side')]")
+    await p.evaluate("document.getElementById('sideBtn').click()"); await p.wait_for_timeout(100)
+    back = await p.evaluate("[NodachSide.on(), localStorage.getItem('studio.side')]")
+    ok = (over <= 0 and over2 <= 0 and vis["strip"] and vis["btn"] and all(w in how for w in ("Windows", "Chrome or Edge", "Mac", "Send to chat"))
+          and off == [False, None] and back == [True, "1"] and not p.errors)
+    return ok, f"overflow={over},{over2} visible={vis} how has all={all(w in how for w in ('Windows', 'Chrome or Edge', 'Mac'))} off={off} back={back} errors={p.errors[:1]}"
+
+
+async def s_studio_side_by_side_send_to_chat(b):
+    """BQ-studio-side-by-side (4): 'Send to chat' on a developer node copies a block any chat app takes: id, title, a
+    link that opens the node, a short body, and how a connector reads the rest. On a personal-developer node it copies
+    nothing at first: a warning names the node and who will see it; 'id and link only' copies no title or body."""
+    p = await side_page(b, 960)
+    await p.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    await p.evaluate("select('BQ-demo-side')"); await p.wait_for_timeout(200)
+    await p.click("#sendChat"); await p.wait_for_timeout(200)
+    dev = (await p.evaluate("NodachSide.state()"))["last"] or ""
+    warn_dev = await p.evaluate("!document.getElementById('sendWarn').hidden")
+    await p.evaluate("select('IDEA-demo-personal')"); await p.wait_for_timeout(200)
+    await p.click("#sendChat"); await p.wait_for_timeout(200)
+    warned = await p.evaluate("!document.getElementById('sendWarn').hidden")
+    warn_text = await p.inner_text("#sendWarn") if warned else ""
+    still = (await p.evaluate("NodachSide.state()"))["last"]
+    await shot(p, "s_studio_side_by_side-4-960-personal-warning")
+    await p.click("#sendIdOnly"); await p.wait_for_timeout(200)
+    only = (await p.evaluate("NodachSide.state()"))["last"] or ""
+    ok = (dev.startswith("[Nodach] BQ-demo-side · A developer node") and "Link: http://hub.test/studio#BQ-demo-side" in dev and "Line one." in dev
+          and 'read_item "BQ-demo-side"' in dev and not warn_dev and warned and "personal-developer" in warn_text and "IDEA-demo-personal" in warn_text
+          and still == dev and "IDEA-demo-personal" in only and "landlord" not in only and "boiler" not in only and not p.errors)
+    return ok, f"dev block={dev[:90]!r} warned={warned} kept={still == dev} id-only={only[:80]!r} errors={p.errors[:1]}"
+
+
+SCENARIOS += [s_studio_side_by_side_live_strip, s_studio_side_by_side_narrow, s_studio_side_by_side_send_to_chat]
+
 def scenario_id(name: str) -> str:
     """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item
     (G-test-names: s_k1_map_code_node → s_k1_map_code_node), so parallel sessions never race for the next number."""
