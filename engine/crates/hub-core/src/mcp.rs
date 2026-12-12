@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 /// Commit the node was built from (set by the deploy as BUILD_SHA), so a test knows which code answered.
 pub const BUILD: &str = match option_env!("BUILD_SHA") { Some(b) => b, None => "dev" };
-pub const WRITE_KINDS: [&str; 28] = ["answer", "comment", "status", "item.create", "item.edit", "link",
+pub const WRITE_KINDS: [&str; 30] = ["answer", "comment", "status", "item.create", "item.edit", "link", "flow.node", "flow.wire",
     "account.link", "profile.create", "profile.revoke", "profile.assign", "connection.create", "connection.revoke", "access.grant", "access.revoke", "access.invite", "access.uninvite",
     "teamspace.create", "member.invite", "member.join", "member.role", "member.remove", "node.share", "support.access",
     "role.create", "role.edit", "role.assign", "override.set", "agent.allow"];
@@ -135,6 +135,12 @@ fn tools() -> Value {
          "description": "How the AI model port routes a call now (BQ-ai-model-port): which services take judgment and routine work, which are switched on (SET-ai-routing), what each service does with data (learns, keeps) and so which data classes it may take under 397b a, and any refused setting versions. Every call is logged, ids and numbers only, on LOG-ai-port.",
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
+        {"name": "run_flow", "title": "Run a flow",
+         "description": "Run a flow the way Studio's Run button does (BQ-connector-flows, 442a a): the hub plans the steps reachable from `start` on `board` and runs them in order, with the same monthly limits, AI port routing and logs. Owners only, as in Studio. Draw steps and wires first with write_event kinds flow.node {board, id, step, title, config, x, y} and flow.wire {board, id, from, to}; steps are fetch, filter, calc, ai and post. Returns each step's result and writes a flow.run event.",
+         "inputSchema": {"type": "object", "required": ["start"], "properties": {
+             "board": {"type": "string", "description": "the flow's board (default main)"},
+             "start": {"type": "string", "description": "the id of the step to start from"},
+             "session": {"type": "string", "description": "the session from begin_answer"}}}},
         {"name": "import_studio_events", "title": "Import Studio events",
          "description": "Copy Studio Web events into the hub's shared record, keeping each event's original author (Q99 A); the hub's importer key signs the copy. Doc ids already in the hub are skipped, so repeating is safe. Used by Studio Web's sync (D-129).",
          "inputSchema": {"type": "object", "required": ["docs"], "properties": {
@@ -142,7 +148,7 @@ fn tools() -> Value {
                  "doc_id": {"type": "string"}, "event": {"type": "object"}}}}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true}},
         {"name": "write_event", "title": "Write a Studio event",
-         "description": "Add an event to the shared Clanstack record, e.g. an answer to a question, a comment, a status change or a new item. It appears in Studio Web on its next sync. Never use for private material. Profile kinds (account.link {identity}, profile.create {id,kind,label}, profile.revoke {profile}, profile.assign {profile,items}, connection.create {id,profile,tool,scope,secret_ref}, connection.revoke {connection}) are checked first and refused with the reason if they break a rule. With a session, the result's since_you_began lists new G-/RULE- rules, D- decisions and answers on your claimed items written since your begin_answer: read and follow them before your next step.",
+         "description": "Add an event to the shared Clanstack record, e.g. an answer to a question, a comment, a status change or a new item. It appears in Studio Web on its next sync. Never use for private material. Flow kinds (flow.node {board,id,step,title,config,x,y}, flow.wire {board,id,from,to}; item null) draw a flow that run_flow can run. Profile kinds (account.link {identity}, profile.create {id,kind,label}, profile.revoke {profile}, profile.assign {profile,items}, connection.create {id,profile,tool,scope,secret_ref}, connection.revoke {connection}) are checked first and refused with the reason if they break a rule. With a session, the result's since_you_began lists new G-/RULE- rules, D- decisions and answers on your claimed items written since your begin_answer: read and follow them before your next step.",
          "inputSchema": {"type": "object", "required": ["kind", "body"], "properties": {
              "kind": {"type": "string", "enum": WRITE_KINDS},
              "item": {"type": ["string", "null"], "description": "target item id, e.g. Q-duress; null for item.create"},
@@ -234,6 +240,8 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             }
         }
         "ai_routing" => text_result(crate::model_port::table(&hub.model_routing()), false),
+        // BQ-connector-flows: a run needs the network, so the hub Worker answers it before this point
+        "run_flow" => text_result(json!({"error": "run_flow runs on the hub Worker; this copy of the hub can't fetch or call AI services"}), true),
         "in_flight" => {
             let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
             let briefs = crate::briefs::State::fold(docs.iter().filter_map(|d| d.get("event")));
@@ -311,7 +319,12 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                     return text_result(json!({"error": e, "refused": true, "teamspace_refused": true}), true);
                 }
             }
-            if kind != "item.create" && !crate::profiles::KINDS.contains(&kind) && !crate::access::KINDS.contains(&kind) && !crate::teamspaces::KINDS.contains(&kind) && !item.is_string() {
+            // BQ-connector-flows: flow steps and wires carry their board and id in the body, with no item
+            let flow_kind = matches!(kind, "flow.node" | "flow.wire");
+            if flow_kind {
+                if let Err(e) = crate::flows::check_event(kind, &body) { return text_result(json!({"error": e, "refused": true}), true); }
+            }
+            if kind != "item.create" && !flow_kind && !crate::profiles::KINDS.contains(&kind) && !crate::access::KINDS.contains(&kind) && !crate::teamspaces::KINDS.contains(&kind) && !item.is_string() {
                 return text_result(json!({"error": "item is required for this kind"}), true);
             }
             if kind == "item.create" && body.get("id").and_then(Value::as_str).is_none() {

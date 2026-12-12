@@ -181,7 +181,7 @@ fn mcp_initialize_list_and_tools() {
     assert!(handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), T0).is_none());
     let tools = handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), T0).unwrap();
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["hub_status", "read_events", "read_item", "hub_log", "read_private", "write_private", "write_private_batch", "send_invite", "link_sign_in", "read_profiles", "begin_answer", "end_answer", "resume", "read_claims", "in_flight", "ai_routing", "import_studio_events", "write_event", "what_can_i_do", "run_action"]);
+    assert_eq!(names, ["hub_status", "read_events", "read_item", "hub_log", "read_private", "write_private", "write_private_batch", "send_invite", "link_sign_in", "read_profiles", "begin_answer", "end_answer", "resume", "read_claims", "in_flight", "ai_routing", "run_flow", "import_studio_events", "write_event", "what_can_i_do", "run_action"]);
 
     let call = |hub: &mut Hub, name: &str, args: Value| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}}), T0 + 60_000).unwrap()["result"].clone();
     // BQ-ai-model-port: the routing table anyone can read; Claude off until SET-ai-routing turns it on
@@ -595,4 +595,60 @@ fn a_running_session_learns_of_a_decision_made_after_it_began() {
     assert_eq!(s["since"], json!(iso(T0 + 1000)));
     let plain = ok(&call(&mut hub, "write_event", json!({"kind": "comment", "item": "BQ-k1", "body": {"text": "no session"}}), T0 + 7000));
     assert!(plain.get("since_you_began").is_none(), "only a session has a start to compare with");
+}
+
+// ------------------------------------------------------------ BQ-connector-flows (442a a)
+fn flow_call(hub: &mut Hub, who: &str, name: &str, args: Value) -> Value {
+    let key = KeyPair::from_seed([7; 32]);
+    handle(hub, who, &key, &json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": name, "arguments": args}}), T0 + 60_000).unwrap()["result"].clone()
+}
+
+#[test]
+fn connector_flows_agent_draws_a_flow_the_hub_can_plan() {
+    let mut hub = Hub::new();
+    hub.set_owners(vec!["Morami49".into()]);
+    let node = |id: &str, step: &str, config: Value| json!({"kind": "flow.node", "item": null,
+        "body": {"board": "agent-demo", "id": id, "step": step, "title": format!("{step} step"), "config": config, "x": 40, "y": 80}});
+    for n in [node("items", "fetch", json!({"url": "https://example.org/list.json", "list": "items"})),
+              node("sort", "ai", json!({"prompt": "One word for {{title}}", "data_class": "public", "set": "tag"})),
+              node("post", "post", json!({"item": "LOBBY-agent-demo", "text": "{{title}}: {{tag}}"}))] {
+        let r = flow_call(&mut hub, "Morami49", "write_event", n);
+        assert_eq!(r["isError"], false, "{r}");
+    }
+    for (id, from, to) in [("w1", "items", "sort"), ("w2", "sort", "post")] {
+        let r = flow_call(&mut hub, "Morami49", "write_event", json!({"kind": "flow.wire", "item": null, "body": {"board": "agent-demo", "id": id, "from": from, "to": to}}));
+        assert_eq!(r["isError"], false, "{r}");
+    }
+    // the hub reads the agent's drawing exactly as it reads Studio's canvas, and plans it from the first step
+    let (docs, _, _, _) = hub.studio_events(0, usize::MAX);
+    let evs: Vec<Value> = docs.iter().filter_map(|d| d.get("event").cloned()).collect();
+    let flow = hub_core::flows::fold(&evs, "agent-demo");
+    assert_eq!(flow.nodes.len(), 3);
+    assert_eq!(hub_core::flows::plan(&flow, "items").unwrap(), ["items", "sort", "post"]);
+    assert_eq!(evs[0]["via"], "claude-connector", "the record says an agent drew it");
+}
+
+#[test]
+fn connector_flows_refuse_bad_shapes_and_non_owners() {
+    let mut hub = Hub::new();
+    hub.set_owners(vec!["Morami49".into()]);
+    let w = |hub: &mut Hub, who: &str, kind: &str, body: Value| flow_call(hub, who, "write_event", json!({"kind": kind, "item": null, "body": body}));
+    let bad = [("flow.node", json!({"id": "a", "step": "shell", "title": "x"}), "step must be one of"),
+               ("flow.node", json!({"id": "a b", "step": "ai"}), "needs an id"),
+               ("flow.node", json!({"id": "a", "step": "ai", "config": "rm -rf"}), "config is an object"),
+               ("flow.wire", json!({"id": "w", "from": "a", "to": "a"}), "can't join a step to itself"),
+               ("flow.wire", json!({"id": "w", "from": "a"}), "needs from and to")];
+    for (kind, body, why) in bad {
+        let r = w(&mut hub, "Morami49", kind, body);
+        assert_eq!(r["isError"], true);
+        assert!(r["structuredContent"]["error"].as_str().unwrap().contains(why), "{r}");
+    }
+    // deleting a step needs only its id
+    assert_eq!(w(&mut hub, "Morami49", "flow.node", json!({"id": "a", "deleted": true}))["isError"], false);
+    // someone who isn't an owner can't draw on the shared canvas
+    let r = w(&mut hub, "mallory", "flow.node", json!({"id": "a", "step": "ai"}));
+    assert_eq!(r["structuredContent"]["refused"], true, "{r}");
+    // running needs the hub Worker (network); this copy says so instead of pretending
+    let r = flow_call(&mut hub, "Morami49", "run_flow", json!({"board": "agent-demo", "start": "items"}));
+    assert!(r["structuredContent"]["error"].as_str().unwrap().contains("hub Worker"), "{r}");
 }

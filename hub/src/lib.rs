@@ -751,14 +751,48 @@ impl Record {
         };
         let mut outs: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
         let (mut steps, mut failed) = (vec![], false);
+        let mut waiting: Option<String> = None;
         for id in &order {
             let node = flow.nodes[id].clone();
-            if failed {
-                steps.push(serde_json::json!({"id": id, "step": node.step, "skipped": true}));
+            if failed || waiting.is_some() {
+                let why = if failed { "skipped" } else { "waiting" };
+                steps.push(serde_json::json!({"id": id, "step": node.step, why: true}));
                 continue;
             }
+            // the start step of a resumed run takes the items its ask holds; others take their inputs
             let input: Vec<serde_json::Value> = flows::inputs_of(&flow, id).iter()
                 .flat_map(|i| outs.get(i).cloned().unwrap_or_default()).take(flows::MAX_ITEMS).collect();
+            // BQ-connector-flows slice 2 (446c a): a person or approval step asks, waits, or lets the run go on
+            if flows::HOLD_STEPS.contains(&node.step.as_str()) {
+                let decided = {
+                    let h = self.hub.borrow();
+                    let acc = h.as_ref().unwrap().access();
+                    flows::hold(&evs, &|l: &str| acc.is_owner(l), board, &node, &input)
+                };
+                match decided {
+                    flows::Hold::Ask { id: ask, body } => {
+                        if let Err(e) = self.runner_write("item.create", None, body, login, now) {
+                            failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "error": e}));
+                        } else {
+                            steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "waiting": true, "ask": ask}));
+                            waiting = Some(ask);
+                        }
+                    }
+                    flows::Hold::Wait { id: ask, who } => {
+                        steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "waiting": true, "ask": ask, "who": who}));
+                        waiting = Some(ask);
+                    }
+                    flows::Hold::Pass { id: ask, items, by } => {
+                        let _ = self.runner_write("status", Some(&ask), serde_json::json!({"status": "closed", "text": format!("answered by {by}; the flow went on")}), login, now);
+                        steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "count": items.len(), "ask": ask, "by": by}));
+                        outs.insert(id.clone(), items);
+                    }
+                    flows::Hold::No { id: ask, why } => {
+                        failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "ask": ask, "error": why}));
+                    }
+                }
+                continue;
+            }
             let got = match node.step.as_str() {
                 "fetch" => self.step_fetch(&node.config).await,
                 "filter" => flows::filter(input, &node.config),
@@ -778,8 +812,13 @@ impl Record {
                 }
             }
         }
+        // the one step model (447a a) on every step of the run record
+        for st in steps.iter_mut() {
+            if let Some(n) = st.get("id").and_then(|v| v.as_str()).and_then(|id| flow.nodes.get(id)) { st["model"] = flows::step_model(n); }
+        }
         let mut summary = serde_json::json!({"board": board, "start": start, "ok": !failed, "by": login, "steps": steps,
             "usage": us::usage_body(&scope, 1, budget.used)});
+        if let Some(ask) = &waiting { summary["waiting_on"] = serde_json::json!(ask); }
         if refused_limit { summary["refused_limit"] = serde_json::json!(true); summary["error"] = serde_json::json!(us::REFUSAL); }
         if let Some(sl) = slot { summary["slot"] = serde_json::json!(sl); }
         let _ = self.runner_write("flow.run", None, summary.clone(), login, now);
@@ -1501,6 +1540,22 @@ impl Record {
                         self.log(now, "/mcp", &tool, "ok", &login);
                         let v = self.read_log(limit)?;
                         Some(serde_json::json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": v.to_string()}], "structuredContent": v, "isError": false}}))
+                    } else if tool == "run_flow" && m.get("id").is_some() {
+                        // BQ-connector-flows (442a a): an agent runs a flow the way Studio's Run button does, owners only
+                        let args = m.pointer("/params/arguments").cloned().unwrap_or_default();
+                        let board = args.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
+                        let start = args.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let owner = self.hub.borrow().as_ref().unwrap().access().is_owner(&login);
+                        let v = if !owner {
+                            mcp::tool_result(serde_json::json!({"error": "running flows is for owners for now", "refused": true}), true)
+                        } else if start.is_empty() {
+                            mcp::tool_result(serde_json::json!({"error": "start: the id of the step to run from"}), true)
+                        } else {
+                            let res = self.run_flow(&board, &start, &login, now, None, None).await?;
+                            let failed = !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                            mcp::tool_result(res, failed)
+                        };
+                        Some(serde_json::json!({"jsonrpc": "2.0", "id": m["id"], "result": v}))
                     } else if tool == "read_private" && m.get("id").is_some() {
                         // I1 + Q53 A: the connector is a grantee of its signed-in owner's Private tier (Sealed stays unreadable)
                         let on = self.env.var("CONNECTOR_PRIVATE_READ").map(|v| v.to_string()).unwrap_or_default() == "on";
@@ -1715,6 +1770,13 @@ impl DurableObject for Record {
             return Response::ok("code host only");
         }
         self.state.storage().put("hourly_hour", hour).await?;
+        // BQ-connector-flows (450c a): answered asks on carry-on steps go on by themselves, from the step that asked
+        let answered = { let evs = self.all_events(); let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access(); flows::answered_asks(&evs, &|l: &str| acc.is_owner(l)) };
+        for (board, step) in &answered {
+            let res = self.run_flow(board, step, "schedule", now, None, None).await?;
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            self.log(now, "/alarm", "carry-on", if ok { "ok" } else { "failed" }, step);
+        }
         let due = flows::due(&self.all_events(), now);
         for (board, start, slot) in &due {
             let res = self.run_flow(board, start, "schedule", now, Some(slot), None).await?;
