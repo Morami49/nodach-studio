@@ -2951,6 +2951,45 @@ async def s_ai_model_port_log(b):
 SCENARIOS += [s_ai_model_port_log]
 
 
+# ---------------------------------------------------------------- BQ-ai-free-routes: Groq and Workers AI in the log
+async def s_ai_free_routes_log(b):
+    """BQ-ai-free-routes: with the free routes switched on in SET-ai-routing (caps 3,000 a month each), routine work
+    goes to Workers AI or Groq before Gemini. Studio's LOG-ai-port reads which free service saw which item: Workers AI
+    took personal data (it neither learns from nor keeps it), Groq took Nodach's own work, and a personal call with
+    Workers AI at its cap was refused, so nothing was sent."""
+    H = team_hub(); H["authors"] = True
+    o = await open_teams_hub(b, H, "Morami49", True)
+    routing = {"switches": {"gemini": True, "groq": True, "workers-ai": True}, "caps": {"groq": 3000, "workers-ai": 3000}}
+    calls = [{"task_kind": "routine", "data_class": "personal", "service": "workers-ai", "model": "@cf/meta/llama-3.1-8b-instruct-fp8", "items": ["PS-1"],
+              "brief": "BRIEF-261211-free-routes", "teamspace": None, "tokens_in": 60, "tokens_out": 3, "outcome": "answered"},
+             {"task_kind": "routine", "data_class": "nodach_work", "service": "groq", "model": "openai/gpt-oss-20b", "items": ["BQ-x"],
+              "brief": None, "teamspace": None, "tokens_in": 210, "tokens_out": 14, "outcome": "answered"},
+             {"task_kind": "routine", "data_class": "personal", "service": None, "model": None, "items": ["PS-2"], "brief": None,
+              "teamspace": None, "tokens_in": 0, "tokens_out": 0, "outcome": "refused"}]
+    await o.evaluate(f"""write('item.create', null, {{id: 'SET-ai-routing', type: 'setting', title: 'AI port routing',
+        body: 'Free routes on (BQ-ai-free-routes): routine work to Workers AI, then Groq, then Gemini. Caps: 3,000 calls a month each.',
+        status: 'open', meta: {{routing: {json.dumps(routing)}}}}})""")
+    await o.evaluate("""write('item.create', null, {id: 'LOG-ai-port', type: 'log', title: 'AI port: which service saw which items',
+        body: 'One line per AI call (BQ-ai-model-port): task kind, data class, service, model, item ids, tokens. Never the prompt or the answer.', status: 'open'})""")
+    await o.wait_for_timeout(200)
+    for c in calls:
+        await o.evaluate(f"write('comment', 'LOG-ai-port', {{ai_call: {json.dumps(c)}}})"); await o.wait_for_timeout(120)
+    await o.evaluate("show('list'); select('LOG-ai-port')"); await o.wait_for_timeout(300)
+    hist = await o.inner_text('[data-nodach-part="item.history"]')
+    await o.locator('[data-nodach-part="item.history"]').scroll_into_view_if_needed()
+    await shot(o, "s_ai_free_routes-1-log")
+    await o.evaluate("select('SET-ai-routing')"); await o.wait_for_timeout(250)
+    setting = await o.inner_text("#inspector")
+    await shot(o, "s_ai_free_routes-2-routing")
+    ok = ("workers-ai (@cf/meta/llama-3.1-8b-instruct-fp8) saw PS-1 · 63 tokens" in hist and "personal data · workers-ai" in hist
+          and "nodach work data · groq (openai/gpt-oss-20b) saw BQ-x" in hist and "refused: no service may take it, so nothing was sent (PS-2)" in hist
+          and "Workers AI, then Groq, then Gemini" in setting and not o.errors)
+    return ok, f"hist={hist[-500:]!r} setting={setting[:200]!r} errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_ai_free_routes_log]
+
+
 async def s_resource_ledger_budget_default(b):
     """400b a: the + Brief form starts with the budget '2 h, 2M tokens'. Nowed changes it to 'one session' (no number):
     the first click warns that the ledger could never stop it and writes nothing; a second click keeps it. A Brief
