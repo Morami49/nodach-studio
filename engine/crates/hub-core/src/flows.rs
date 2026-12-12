@@ -17,7 +17,11 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-pub const STEPS: [&str; 5] = ["fetch", "filter", "calc", "ai", "post"];
+pub const STEPS: [&str; 7] = ["fetch", "filter", "calc", "ai", "post", "person", "approval"];
+/// BQ-connector-flows slice 2 (446c a): steps a person does. The run pauses there until they answer.
+pub const HOLD_STEPS: [&str; 2] = ["person", "approval"];
+/// The most items an ask holds for the steps after it.
+pub const HOLD_ITEMS: usize = 50;
 
 /// BQ-connector-flows (442a a): the shape of a flow.node or flow.wire event an agent writes through the connector, so a
 /// map an agent draws is one the hub can run. Err says what's wrong. Studio's canvas writes the same shapes.
@@ -456,4 +460,82 @@ pub fn posted_keys<'a>(events: impl IntoIterator<Item = &'a Value>, item: &str) 
         .filter(|e| e.get("kind").and_then(Value::as_str) == Some("comment") && e.get("item").and_then(Value::as_str) == Some(item))
         .filter_map(|e| e.pointer("/body/key").and_then(Value::as_str).map(str::to_string))
         .collect()
+}
+
+// ------------------------------------------------------------------ person and approval steps (BQ-connector-flows, 446c a)
+// A run that reaches a person or approval step opens an ask item for that person (ASK-<board>-<step>-<n>) holding the
+// items that reached it, and pauses. Marking the ask agreed or done lets the next run from that step go on with the
+// stored items. An approval needs an owner (or the named person); a person step needs the named person (or an owner).
+// Challenging the ask stops the flow there. Once an ask has let a run through, the runner closes it, so the next run
+// that reaches the step asks again.
+
+/// What a person or approval step does in this run.
+#[derive(Debug, PartialEq)]
+pub enum Hold {
+    /// Open this ask (item.create body) and pause.
+    Ask { id: String, body: Value },
+    /// The ask is still open: pause, don't ask again.
+    Wait { id: String, who: String },
+    /// Answered yes: go on with these items, then close the ask.
+    Pass { id: String, items: Vec<Value>, by: String },
+    /// Answered no: the step fails with this reason.
+    No { id: String, why: String },
+}
+
+fn ask_prefix(board: &str, step: &str) -> String { format!("ASK-{board}-{step}-") }
+
+/// Decide a person or approval step from the record. `is_owner` says whether a login is a hub owner.
+pub fn hold<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&str) -> bool, board: &str, node: &Node, input: &[Value]) -> Hold {
+    let prefix = ask_prefix(board, &node.id);
+    let who = node.config.get("who").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    // latest ask for this step: (n, items, status, status author)
+    let mut asks: BTreeMap<u32, (Vec<Value>, String, String)> = BTreeMap::new();
+    for e in events {
+        if e.get("branch").and_then(Value::as_str).is_some_and(|b| b != "main") { continue; }
+        let kind = e.get("kind").and_then(Value::as_str).unwrap_or("");
+        let b = e.get("body").cloned().unwrap_or(Value::Null);
+        let id = if kind == "item.create" { b.get("id").and_then(Value::as_str).unwrap_or("") } else { e.get("item").and_then(Value::as_str).unwrap_or("") };
+        let Some(n) = id.strip_prefix(&prefix).and_then(|n| n.parse::<u32>().ok()) else { continue };
+        match kind {
+            "item.create" => {
+                if asks.contains_key(&n) { continue; }  // the first create wins (F-19)
+                let items = b.pointer("/meta/ask/items").and_then(Value::as_array).cloned().unwrap_or_default();
+                asks.insert(n, (items, "open".into(), String::new()));
+            }
+            "status" => if let Some(a) = asks.get_mut(&n) {
+                let author = e.pointer("/author/id").and_then(Value::as_str).unwrap_or("");
+                a.1 = b.get("status").and_then(Value::as_str).unwrap_or("").to_string();
+                a.2 = author.strip_prefix("github:").map(str::to_string).unwrap_or_else(|| author.to_string());
+            },
+            _ => {}
+        }
+    }
+    let next = asks.keys().next_back().map_or(1, |n| n + 1);
+    let new_ask = |n: u32| {
+        let id = format!("{prefix}{n}");
+        let items: Vec<Value> = input.iter().take(HOLD_ITEMS).cloned().collect();
+        let whom = if who.is_empty() { if node.step == "approval" { "a hub owner".to_string() } else { "anyone who can write here".to_string() } } else { who.clone() };
+        let ask = node.config.get("ask").and_then(Value::as_str).unwrap_or("").trim();
+        let title = if ask.is_empty() { format!("{}: {}", if node.step == "approval" { "Approve" } else { "Your step" }, node.title) } else { ask.chars().take(120).collect() };
+        let body = json!({"id": id, "type": "question", "status": "open", "title": title,
+            "body": format!("Flow {board}, step {} ({}), waits for {whom}. Mark this agreed (or done) to let the flow go on with the {} item(s) it holds; challenge it to stop the flow here. Then run the flow from step {} again.",
+                            node.id, node.step, items.len(), node.id),
+            "meta": {"ask": {"board": board, "step": node.id, "kind": node.step, "who": who, "items": items}}});
+        Hold::Ask { id, body }
+    };
+    let Some((&n, (items, status, by))) = asks.iter().next_back() else { return new_ask(next) };
+    let allowed = |login: &str| {
+        let named = !who.is_empty() && login.eq_ignore_ascii_case(&who);
+        match node.step.as_str() {
+            "approval" => is_owner(login) || named,
+            _ => is_owner(login) || named || who.is_empty(),
+        }
+    };
+    let id = format!("{prefix}{n}");
+    match status.as_str() {
+        "closed" => new_ask(next),
+        "agreed" | "done" | "approved" if allowed(by) => Hold::Pass { id, items: items.clone(), by: by.clone() },
+        "challenged" | "rejected" if allowed(by) => Hold::No { why: format!("{by} said no on {id}"), id },
+        _ => Hold::Wait { id, who: if who.is_empty() { "an owner".into() } else { who.clone() } },
+    }
 }

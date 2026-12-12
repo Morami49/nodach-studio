@@ -748,14 +748,48 @@ impl Record {
         };
         let mut outs: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
         let (mut steps, mut failed) = (vec![], false);
+        let mut waiting: Option<String> = None;
         for id in &order {
             let node = flow.nodes[id].clone();
-            if failed {
-                steps.push(serde_json::json!({"id": id, "step": node.step, "skipped": true}));
+            if failed || waiting.is_some() {
+                let why = if failed { "skipped" } else { "waiting" };
+                steps.push(serde_json::json!({"id": id, "step": node.step, why: true}));
                 continue;
             }
+            // the start step of a resumed run takes the items its ask holds; others take their inputs
             let input: Vec<serde_json::Value> = flows::inputs_of(&flow, id).iter()
                 .flat_map(|i| outs.get(i).cloned().unwrap_or_default()).take(flows::MAX_ITEMS).collect();
+            // BQ-connector-flows slice 2 (446c a): a person or approval step asks, waits, or lets the run go on
+            if flows::HOLD_STEPS.contains(&node.step.as_str()) {
+                let decided = {
+                    let h = self.hub.borrow();
+                    let acc = h.as_ref().unwrap().access();
+                    flows::hold(&evs, &|l: &str| acc.is_owner(l), board, &node, &input)
+                };
+                match decided {
+                    flows::Hold::Ask { id: ask, body } => {
+                        if let Err(e) = self.runner_write("item.create", None, body, login, now) {
+                            failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "error": e}));
+                        } else {
+                            steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "waiting": true, "ask": ask}));
+                            waiting = Some(ask);
+                        }
+                    }
+                    flows::Hold::Wait { id: ask, who } => {
+                        steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "waiting": true, "ask": ask, "who": who}));
+                        waiting = Some(ask);
+                    }
+                    flows::Hold::Pass { id: ask, items, by } => {
+                        let _ = self.runner_write("status", Some(&ask), serde_json::json!({"status": "closed", "text": format!("answered by {by}; the flow went on")}), login, now);
+                        steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "count": items.len(), "ask": ask, "by": by}));
+                        outs.insert(id.clone(), items);
+                    }
+                    flows::Hold::No { id: ask, why } => {
+                        failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "ask": ask, "error": why}));
+                    }
+                }
+                continue;
+            }
             let got = match node.step.as_str() {
                 "fetch" => self.step_fetch(&node.config).await,
                 "filter" => flows::filter(input, &node.config),
@@ -777,6 +811,7 @@ impl Record {
         }
         let mut summary = serde_json::json!({"board": board, "start": start, "ok": !failed, "by": login, "steps": steps,
             "usage": us::usage_body(&scope, 1, budget.used)});
+        if let Some(ask) = &waiting { summary["waiting_on"] = serde_json::json!(ask); }
         if refused_limit { summary["refused_limit"] = serde_json::json!(true); summary["error"] = serde_json::json!(us::REFUSAL); }
         if let Some(sl) = slot { summary["slot"] = serde_json::json!(sl); }
         let _ = self.runner_write("flow.run", None, summary.clone(), login, now);
