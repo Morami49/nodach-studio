@@ -103,11 +103,13 @@ pub const SERVICES: [Service; 6] = [
               source: "the free tier's inputs may be used to improve Google's products" },
     // console.groq.com/docs/your-data and /docs/legal/services-agreement, read 12 Dec 2026: Groq may not train on inputs
     // or outputs; inference isn't kept by default but may be logged up to 30 days for reliability and abuse checks unless
-    // Zero Data Retention is switched on in the console, which the port can't see, so it counts as kept; GCP, US only.
+    // Zero Data Retention is switched on in the console. 435c b (12 Dec 2026): Nowed switched ZDR on for Nodach's Groq
+    // account and chose to trust it, so Groq counts as not keeping. The port can't see that switch: if ZDR is ever
+    // turned off, set keeps back to true here. GCP, US only.
     // Free plan: about 1,000 requests a day on openai/gpt-oss-20b (docs/rate-limits).
-    Service { id: "groq", label: "Groq (free plan)", learns: false, keeps: true, uk_eu: false, own: false, built: true,
+    Service { id: "groq", label: "Groq (free plan)", learns: false, keeps: false, uk_eu: false, own: false, built: true,
               secret: "GROQ", account: "", default_model: "openai/gpt-oss-20b", monthly_cap: 3_000, cap_ceiling: 20_000,
-              source: "Groq's terms (12 Dec 2026): no training on inputs or outputs; may log them up to 30 days for reliability and abuse checks unless Zero Data Retention is on, so counted as kept; US only" },
+              source: "Groq's terms (12 Dec 2026): no training on inputs or outputs; Zero Data Retention is on for Nodach's account (435c b), so nothing is kept; US only" },
     Service { id: "openrouter", label: "OpenRouter", learns: true, keeps: true, uk_eu: false, own: false, built: false,
               secret: "OPENROUTER", account: "", default_model: "", monthly_cap: 0, cap_ceiling: 0,
               source: "named only; depends on the model provider behind it, so assumed the stricter way" },
@@ -641,11 +643,11 @@ mod tests {
     fn ai_free_routes_service_facts_follow_the_terms_read_12_dec() {
         let (groq, workers) = (service("groq").unwrap(), service("workers-ai").unwrap());
         assert!(groq.built && workers.built);
-        // Groq: no training, but may log up to 30 days unless ZDR is on (unseen by the port), so counted as kept; US only
-        assert!(!groq.learns && groq.keeps && !groq.uk_eu, "{}", groq.source);
+        // Groq: no training; ZDR switched on and trusted (435c b), so not kept; US only
+        assert!(!groq.learns && !groq.keeps && !groq.uk_eu, "{}", groq.source);
         // Workers AI: no training, zero data retention for standard inference; no UK/EU promise
         assert!(!workers.learns && !workers.keeps && !workers.uk_eu, "{}", workers.source);
-        assert!(allowed(DataClass::NodachWork, groq).is_ok() && allowed(DataClass::Business, groq).unwrap_err().contains("neither learn from nor keep"));
+        for c in [DataClass::NodachWork, DataClass::Business, DataClass::Personal] { assert!(allowed(c, groq).is_ok(), "{c:?}"); }
         for c in [DataClass::Public, DataClass::NodachWork, DataClass::Business, DataClass::Personal] { assert!(allowed(c, workers).is_ok(), "{c:?}"); }
         assert!(allowed(DataClass::Special, workers).is_err() && allowed(DataClass::Special, groq).is_err(), "special stays with our own server");
         assert!(groq.monthly_cap > 0 && workers.monthly_cap > 0, "free services are capped by default");
@@ -661,7 +663,7 @@ mod tests {
         let ids = |c| r.route(TaskKind::Routine, c, None).unwrap().iter().map(|(s, _)| s.id).collect::<Vec<_>>();
         assert_eq!(ids(DataClass::Public), ["workers-ai", "groq", "gemini", "claude"], "free routes first");
         assert_eq!(ids(DataClass::NodachWork), ["workers-ai", "groq", "claude"], "Gemini learns, so it's skipped");
-        assert_eq!(ids(DataClass::Personal), ["workers-ai"], "only the service that neither learns nor keeps");
+        assert_eq!(ids(DataClass::Personal), ["workers-ai", "groq"], "only services that neither learn nor keep");
         assert!(r.route(TaskKind::Routine, DataClass::Special, None).is_err());
         assert_eq!(r.route(TaskKind::Judgment, DataClass::NodachWork, None).unwrap()[0].0.id, "claude", "judgment work is unchanged");
     }
@@ -711,7 +713,11 @@ mod tests {
         let r = Routing::fold(&["Morami49".into()], evs.iter()).at(DEC_2026);
         assert_eq!((r.month.as_str(), r.used_now("workers-ai"), r.cap(service("workers-ai").unwrap())), ("2026-12", 3, 3));
         assert_eq!(r.route(TaskKind::Routine, DataClass::Public, None).unwrap()[0].0.id, "groq", "Workers AI at its cap is skipped");
-        let e = r.route(TaskKind::Routine, DataClass::Personal, None).unwrap_err();
+        assert_eq!(r.route(TaskKind::Routine, DataClass::Personal, None).unwrap()[0].0.id, "groq", "personal data moves on to Groq");
+        // with Groq denied too, the refusal names the spent cap
+        let mut only_workers = r.clone();
+        only_workers.on.remove("groq");
+        let e = only_workers.route(TaskKind::Routine, DataClass::Personal, None).unwrap_err();
         assert!(e.contains("used its 3 free calls this month"), "{e}");
         // a new month starts from nothing
         assert_eq!(r.clone().at(JAN_2027).used_now("workers-ai"), 0);
@@ -740,6 +746,6 @@ mod tests {
         let mut m = Mock::new(vec![]);
         m.secrets = vec![];
         let e = block(run(&m, &mut r, ask("routine", "personal", "x").unwrap())).answer.unwrap_err();
-        assert!(e.contains("NODE_SECRET_WORKERS_AI"), "{e}");
+        assert!(e.contains("the hub has no secret NODE_SECRET_"), "{e}");
     }
 }
