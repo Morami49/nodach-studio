@@ -67,7 +67,9 @@ when nodach.com is down.
 - **HIGH RISK PRs wait for Nowed's click.** That means money, legal, privacy, sign-in, access and governance changes.
   Label them `hold`, start the body with **HIGH RISK**, and never merge them yourself. `scripts/risk_class.py`
   decides low vs high from the changed files. When in doubt, treat a change as high risk.
-- **Stripe runs in test mode only, on staging.** Production gets no Stripe secrets.
+- **Stripe runs in test mode only, on staging and production** (441a b, 12 Dec 2026: pretend money processes are
+  designed and rehearsed in production too). No live Stripe key goes anywhere; the hub refuses any key that isn't
+  `sk_test_`/`rk_test_`, and CI skips one. Going live is its own HIGH RISK decision, after the Insydr terms are reviewed.
 - **Every change goes on a branch with a PR.** Never push to `main`. Stacked PRs say what they sit on.
 
 ## Where a session runs
