@@ -161,10 +161,14 @@ jobs:
           NODE_SECRET_GROQ: ${{ secrets.NODE_SECRET_GROQ }}
           NODE_SECRET_WORKERS_AI: ${{ secrets.NODE_SECRET_WORKERS_AI }}
           NODE_SECRET_WORKERS_AI_ACCOUNT: ${{ secrets.NODE_SECRET_WORKERS_AI_ACCOUNT }}
+          # 441a b: Stripe TEST MODE on production too, for rehearsing money processes. Only a test key is ever put;
+          # a live key is skipped here and refused by the hub. It does nothing until Money v1 (#77) is merged.
+          NODE_SECRET_STRIPE_TEST: ${{ secrets.NODE_SECRET_STRIPE_TEST }}
         run: |
           for n in NODE_SECRET_REED NODE_SECRET_GEMINI NODE_SECRET_ADZUNA_ID NODE_SECRET_ADZUNA_KEY NODE_SECRET_GROQ NODE_SECRET_WORKERS_AI NODE_SECRET_WORKERS_AI_ACCOUNT; do
             v="${!n}"; [ -n "$v" ] && printf '%s' "$v" | npx -y wrangler@4.158.0 secret put --env="" "$n" || true
           done
+          case "$NODE_SECRET_STRIPE_TEST" in sk_test_*|rk_test_*) printf '%s' "$NODE_SECRET_STRIPE_TEST" | npx -y wrangler@4.158.0 secret put --env="" NODE_SECRET_STRIPE_TEST || true;; "") ;; *) echo "::warning::NODE_SECRET_STRIPE_TEST isn't a test key: not deployed";; esac
       - if: steps.go.outputs.run == 'yes'
         name: Check health and import Studio Web's export
         env: {URL: "${{ steps.deploy.outputs.url }}", HUB_WRITE_TOKEN: "${{ secrets.HUB_WRITE_TOKEN }}"}
