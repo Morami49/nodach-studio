@@ -155,8 +155,14 @@ jobs:
           NODE_SECRET_GEMINI: ${{ secrets.NODE_SECRET_GEMINI }}
           NODE_SECRET_ADZUNA_ID: ${{ secrets.NODE_SECRET_ADZUNA_ID }}
           NODE_SECRET_ADZUNA_KEY: ${{ secrets.NODE_SECRET_ADZUNA_KEY }}
+          # BQ-ai-free-routes (440b b): Groq and Workers AI free tiers on production too. The routes stay off until
+          # SET-ai-routing switches them on; each hub caps its own calls (3,000 a month each), so staging and production
+          # sharing one free account stay inside its free allowance. No paid keys (426a a); no Anthropic key here.
+          NODE_SECRET_GROQ: ${{ secrets.NODE_SECRET_GROQ }}
+          NODE_SECRET_WORKERS_AI: ${{ secrets.NODE_SECRET_WORKERS_AI }}
+          NODE_SECRET_WORKERS_AI_ACCOUNT: ${{ secrets.NODE_SECRET_WORKERS_AI_ACCOUNT }}
         run: |
-          for n in NODE_SECRET_REED NODE_SECRET_GEMINI NODE_SECRET_ADZUNA_ID NODE_SECRET_ADZUNA_KEY; do
+          for n in NODE_SECRET_REED NODE_SECRET_GEMINI NODE_SECRET_ADZUNA_ID NODE_SECRET_ADZUNA_KEY NODE_SECRET_GROQ NODE_SECRET_WORKERS_AI NODE_SECRET_WORKERS_AI_ACCOUNT; do
             v="${!n}"; [ -n "$v" ] && printf '%s' "$v" | npx -y wrangler@4.158.0 secret put --env="" "$n" || true
           done
       - if: steps.go.outputs.run == 'yes'
