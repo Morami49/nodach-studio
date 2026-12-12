@@ -607,7 +607,8 @@ impl Record {
             }
         }
         if !vars.is_empty() { class = class.max(mp::DataClass::Personal); }
-        let routing = self.hub.borrow().as_ref().unwrap().model_routing();
+        // BQ-ai-free-routes: caps are judged in this month, and each answered call counts at once
+        let mut routing = self.hub.borrow().as_ref().unwrap().model_routing().at(now);
         let brief = cfg.get("brief").and_then(|v| v.as_str()).map(str::to_string);
         let mut out = vec![];
         for (i, mut it) in items.into_iter().enumerate() {
@@ -617,7 +618,7 @@ impl Record {
                 a.brief = brief.clone();
                 a.prefer_model = Some(model.to_string());
                 if let Some(id) = it.get("id").and_then(|v| v.as_str()) { a.items.push(id.to_string()); }
-                let o = mp::run(self, &routing, a).await;
+                let o = mp::run(self, &mut routing, a).await;
                 self.port_writes(o.writes, login, now);
                 let ans = o.answer?;
                 budget.used += 1;

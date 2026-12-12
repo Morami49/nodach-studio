@@ -11,8 +11,12 @@
 //!             offered); special categories to our own server or no AI. A teamspace's node SET-ai-privacy-<TS> can
 //!             only tighten this (treat a class as a stricter one, or deny services). A call the rule forbids is
 //!             refused, with the reason.
-//!   adapters  Claude and Gemini are built. Groq, OpenRouter, Cloudflare Workers AI and our own server are named, so
+//!   adapters  Claude, Gemini, Groq and Cloudflare Workers AI are built (Groq and Workers AI by BQ-ai-free-routes, free
+//!             tiers only, both off until SET-ai-routing switches them on). OpenRouter and our own server are named, so
 //!             routing and the privacy rule already know them, but they can't be switched on until they are built.
+//!   caps      a free service has a monthly call cap (`Service::monthly_cap`; SET-ai-routing `caps` may change it, never
+//!             above `cap_ceiling`). The port counts this month's answered calls from LOG-ai-port and skips a service
+//!             at its cap, so a free tier is never run past what it gives for nothing.
 //!   ledger    every answered call writes measured usage to its Brief's ledger (BQ-resource-ledger) as a usage entry,
 //!             and every call, answered or refused, writes one line to LOG-ai-port saying which service saw which
 //!             items: numbers and ids only, never the prompt or the answer.
@@ -62,7 +66,8 @@ impl TaskKind {
     pub fn name(self) -> &'static str { match self { Self::Judgment => "judgment", Self::Routine => "routine" } }
 }
 
-/// What we know about a service, as its terms said on 10 Dec 2026. Anything not confirmed is assumed the stricter way.
+/// What we know about a service, from its terms (Claude and Gemini 10 Dec 2026; Groq and Workers AI 12 Dec 2026, read by
+/// BQ-ai-free-routes). Anything not confirmed is assumed the stricter way.
 #[derive(Clone, Copy, Debug)]
 pub struct Service {
     pub id: &'static str,
@@ -79,28 +84,41 @@ pub struct Service {
     pub built: bool,
     /// The hub secret holding its key (NODE_SECRET_<name>).
     pub secret: &'static str,
+    /// A second hub secret the adapter needs (Workers AI's account id), or "".
+    pub account: &'static str,
     pub default_model: &'static str,
+    /// Answered calls allowed per calendar month (UTC); 0 means no cap.
+    pub monthly_cap: u32,
+    /// The most SET-ai-routing may raise the cap to: what the free tier gives, with room to spare.
+    pub cap_ceiling: u32,
     pub source: &'static str,
 }
 
 pub const SERVICES: [Service; 6] = [
     Service { id: "claude", label: "Claude (Anthropic API)", learns: false, keeps: true, uk_eu: false, own: false, built: true,
-              secret: "ANTHROPIC", default_model: "claude-sonnet-5-5",
+              secret: "ANTHROPIC", account: "", default_model: "claude-sonnet-5-5", monthly_cap: 0, cap_ceiling: 0,
               source: "API inputs aren't used for training; kept up to 30 days unless a zero-retention agreement is signed" },
     Service { id: "gemini", label: "Gemini (Google AI, free tier)", learns: true, keeps: true, uk_eu: false, own: false, built: true,
-              secret: "GEMINI", default_model: "gemini-flash-latest",
+              secret: "GEMINI", account: "", default_model: "gemini-flash-latest", monthly_cap: 0, cap_ceiling: 0,
               source: "the free tier's inputs may be used to improve Google's products" },
-    Service { id: "groq", label: "Groq", learns: false, keeps: true, uk_eu: false, own: false, built: false,
-              secret: "GROQ", default_model: "",
-              source: "named only; retention not yet checked, so assumed kept" },
+    // console.groq.com/docs/your-data and /docs/legal/services-agreement, read 12 Dec 2026: Groq may not train on inputs
+    // or outputs; inference isn't kept by default but may be logged up to 30 days for reliability and abuse checks unless
+    // Zero Data Retention is switched on in the console, which the port can't see, so it counts as kept; GCP, US only.
+    // Free plan: about 1,000 requests a day on openai/gpt-oss-20b (docs/rate-limits).
+    Service { id: "groq", label: "Groq (free plan)", learns: false, keeps: true, uk_eu: false, own: false, built: true,
+              secret: "GROQ", account: "", default_model: "openai/gpt-oss-20b", monthly_cap: 3_000, cap_ceiling: 20_000,
+              source: "Groq's terms (12 Dec 2026): no training on inputs or outputs; may log them up to 30 days for reliability and abuse checks unless Zero Data Retention is on, so counted as kept; US only" },
     Service { id: "openrouter", label: "OpenRouter", learns: true, keeps: true, uk_eu: false, own: false, built: false,
-              secret: "OPENROUTER", default_model: "",
+              secret: "OPENROUTER", account: "", default_model: "", monthly_cap: 0, cap_ceiling: 0,
               source: "named only; depends on the model provider behind it, so assumed the stricter way" },
-    Service { id: "workers-ai", label: "Cloudflare Workers AI", learns: false, keeps: true, uk_eu: false, own: false, built: false,
-              secret: "WORKERS_AI", default_model: "",
-              source: "named only; retention not yet checked, so assumed kept" },
+    // developers.cloudflare.com/workers-ai/platform/privacy (updated 16 Oct 2026), read 12 Dec 2026: no training on
+    // Customer Content; zero data retention for standard inference (only operational metadata kept); no UK or EU
+    // promise. Free allocation: 10,000 Neurons a day (platform/pricing); an 8B model call costs a few Neurons.
+    Service { id: "workers-ai", label: "Cloudflare Workers AI (free allocation)", learns: false, keeps: false, uk_eu: false, own: false, built: true,
+              secret: "WORKERS_AI", account: "WORKERS_AI_ACCOUNT", default_model: "@cf/meta/llama-3.1-8b-instruct-fp8", monthly_cap: 3_000, cap_ceiling: 15_000,
+              source: "Cloudflare's Workers AI terms (12 Dec 2026): no training on inputs; zero data retention for standard inference; no UK or EU promise" },
     Service { id: "own", label: "Our own server", learns: false, keeps: false, uk_eu: true, own: true, built: false,
-              secret: "OWN_AI", default_model: "",
+              secret: "OWN_AI", account: "", default_model: "", monthly_cap: 0, cap_ceiling: 0,
               source: "not built yet (BQ-runner-port)" },
 ];
 
@@ -130,6 +148,12 @@ pub struct Routing {
     pub version: u32,
     pub teams: BTreeMap<String, Tighten>,
     pub findings: Vec<String>,
+    /// Monthly caps SET-ai-routing set (else each service's own `monthly_cap`).
+    pub caps: BTreeMap<String, u32>,
+    /// Answered calls per (service, `YYYY-MM`), counted from LOG-ai-port.
+    pub used: BTreeMap<(String, String), u32>,
+    /// The month caps are judged in: set by `at(now)`, else the latest month on the log.
+    pub month: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -137,8 +161,10 @@ pub struct Tighten { pub treat_as: BTreeMap<DataClass, DataClass>, pub deny: BTr
 
 impl Default for Routing {
     fn default() -> Self {
-        Routing { judgment: vec!["claude".into()], routine: vec!["gemini".into(), "claude".into()],
-                  on: ["gemini".to_string()].into(), models: BTreeMap::new(), version: 0, teams: BTreeMap::new(), findings: vec![] }
+        // BQ-ai-free-routes (3): routine work tries the free services that don't learn first, then Gemini, then Claude
+        Routing { judgment: vec!["claude".into()], routine: ["workers-ai", "groq", "gemini", "claude"].map(String::from).to_vec(),
+                  on: ["gemini".to_string()].into(), models: BTreeMap::new(), version: 0, teams: BTreeMap::new(), findings: vec![],
+                  caps: BTreeMap::new(), used: BTreeMap::new(), month: String::new() }
     }
 }
 
@@ -162,8 +188,18 @@ impl Routing {
         let mut r = Routing::default();
         for ev in docs {
             let kind = s(ev, "kind");
-            if !matches!(kind, "item.create" | "item.edit") { continue; }
             if ev.get("branch").and_then(Value::as_str).is_some_and(|b| b != "main") { continue; }
+            // caps: every answered call on the log counts against its service's month (a forged line only tightens)
+            if kind == "comment" && s(ev, "item") == LOG_ID {
+                let c = ev.pointer("/body/ai_call").cloned().unwrap_or(Value::Null);
+                let month = crate::usage::month_of(s(ev, "ts")).to_string();
+                if s(&c, "outcome") == "answered" && !month.is_empty() {
+                    if month > r.month { r.month = month.clone(); }
+                    *r.used.entry((s(&c, "service").to_string(), month)).or_default() += 1;
+                }
+                continue;
+            }
+            if !matches!(kind, "item.create" | "item.edit") { continue; }
             let b = ev.get("body").cloned().unwrap_or(Value::Null);
             let id = if kind == "item.create" { s(&b, "id") } else { s(ev, "item") }.to_string();
             let owner = login(ev).is_some_and(|l| owners.is_empty() || owners.contains(&l));
@@ -179,6 +215,18 @@ impl Routing {
         }
         r
     }
+
+    /// Judge caps in the month of `now_ms` (UTC).
+    pub fn at(mut self, now_ms: i64) -> Self { self.month = crate::usage::month_ms(now_ms); self }
+
+    /// This service's monthly cap (0: none).
+    pub fn cap(&self, sv: &Service) -> u32 { self.caps.get(sv.id).copied().unwrap_or(sv.monthly_cap) }
+
+    /// Answered calls this service has made in the month caps are judged in.
+    pub fn used_now(&self, id: &str) -> u32 { self.used.get(&(id.to_string(), self.month.clone())).copied().unwrap_or(0) }
+
+    /// Count an answered call (the port does, so a flow step's next items see it at once).
+    pub fn count(&mut self, id: &str) { *self.used.entry((id.to_string(), self.month.clone())).or_default() += 1; }
 
     fn apply(&mut self, m: &Value) -> Result<(), String> {
         let mut n = self.clone();
@@ -204,6 +252,15 @@ impl Routing {
                 n.models.insert(k.clone(), name.to_string());
             }
         }
+        if let Some(cs) = m.get("caps") {
+            for (k, v) in cs.as_object().ok_or("caps: {service: calls a month}")? {
+                let sv = service(k).ok_or_else(|| format!("caps: {k:?} isn't a service the port knows"))?;
+                let c = v.as_u64().ok_or_else(|| format!("caps.{k} must be a whole number of calls a month"))?;
+                if sv.cap_ceiling == 0 { return Err(format!("caps: {} has no free-tier cap to set", sv.label)); }
+                if c > sv.cap_ceiling as u64 { return Err(format!("caps.{k}: at most {} calls a month, what its free tier gives", sv.cap_ceiling)); }
+                n.caps.insert(k.clone(), c as u32);
+            }
+        }
         n.version += 1;
         *self = n;
         Ok(())
@@ -220,6 +277,8 @@ impl Routing {
             if !sv.built { why.push(format!("{} isn't built yet", sv.label)); continue; }
             if !self.on.contains(id) { why.push(format!("{} is switched off in {ROUTING_ID}", sv.label)); continue; }
             if t.is_some_and(|t| t.deny.contains(id)) { why.push(format!("{} is denied by {TEAM_PREFIX}{}", sv.label, teamspace.unwrap_or(""))); continue; }
+            let cap = self.cap(sv);
+            if cap > 0 && self.used_now(id) >= cap { why.push(format!("{} has used its {cap} free calls this month (cap in {ROUTING_ID})", sv.label)); continue; }
             if let Err(e) = allowed(class, sv) { why.push(e); continue; }
             let model = self.models.get(id).cloned().unwrap_or_else(|| sv.default_model.to_string());
             out.push((sv, model));
@@ -245,7 +304,10 @@ fn tighten(m: &Value) -> Result<Tighten, String> {
     Ok(t)
 }
 
-fn model_ok(m: &str) -> bool { !m.is_empty() && m.len() <= 60 && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:".contains(&b)) }
+// Groq and Workers AI name models like openai/gpt-oss-20b and @cf/meta/llama-3.1-8b-instruct-fp8; they go in the body.
+fn model_ok(m: &str) -> bool {
+    !m.is_empty() && m.len() <= 80 && !m.contains("..") && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:/@_".contains(&b))
+}
 fn id_ok(i: &str) -> bool { !i.is_empty() && i.len() <= 80 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
 
 /// One call to the port.
@@ -288,9 +350,14 @@ pub trait Transport {
     async fn pause(&self, ms: u64);
 }
 
-/// The HTTP request an adapter sends: url, headers, body.
-pub fn request(sv: &Service, model: &str, key: &str, prompt: &str) -> (String, Vec<(&'static str, String)>, String) {
+/// The HTTP request an adapter sends: url, headers, body. `account` is Workers AI's account id ("" otherwise).
+pub fn request(sv: &Service, model: &str, key: &str, account: &str, prompt: &str) -> (String, Vec<(&'static str, String)>, String) {
+    let chat = || json!({"model": model, "max_tokens": MAX_OUT_TOKENS, "messages": [{"role": "user", "content": prompt}]}).to_string();
+    let bearer = || vec![("content-type", "application/json".into()), ("authorization", format!("Bearer {key}"))];
     match sv.id {
+        // both speak the OpenAI chat-completions shape; the model goes in the body, never the URL
+        "groq" => ("https://api.groq.com/openai/v1/chat/completions".into(), bearer(), chat()),
+        "workers-ai" => (format!("https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions"), bearer(), chat()),
         "claude" => ("https://api.anthropic.com/v1/messages".into(),
                      vec![("content-type", "application/json".into()), ("x-api-key", key.into()), ("anthropic-version", "2023-06-01".into())],
                      json!({"model": model, "max_tokens": MAX_OUT_TOKENS, "messages": [{"role": "user", "content": prompt}]}).to_string()),
@@ -303,7 +370,8 @@ pub fn request(sv: &Service, model: &str, key: &str, prompt: &str) -> (String, V
 /// Read an adapter's answer: (text, tokens in, tokens out), or (status, message) for a failed call.
 pub fn parse(sv: &Service, status: u16, v: &Value) -> Result<(String, u64, u64), (u16, String)> {
     if !(200..300).contains(&status) {
-        let msg = v.pointer("/error/message").and_then(Value::as_str).unwrap_or("").chars().take(160).collect();
+        let msg = ["/error/message", "/errors/0/message"].iter().find_map(|p| v.pointer(p).and_then(Value::as_str))
+            .unwrap_or("").chars().take(160).collect();
         return Err((status, msg));
     }
     let n = |p: &str| v.pointer(p).and_then(Value::as_u64).unwrap_or(0);
@@ -313,6 +381,8 @@ pub fn parse(sv: &Service, status: u16, v: &Value) -> Result<(String, u64, u64),
                 .filter_map(|c| c.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("");
             (text.trim().to_string(), n("/usage/input_tokens"), n("/usage/output_tokens"))
         }
+        "groq" | "workers-ai" => (v.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+                                  n("/usage/prompt_tokens"), n("/usage/completion_tokens")),
         _ => (v.pointer("/candidates/0/content/parts/0/text").and_then(Value::as_str).unwrap_or("").trim().to_string(),
               n("/usageMetadata/promptTokenCount"), n("/usageMetadata/candidatesTokenCount")),
     })
@@ -335,7 +405,8 @@ fn log_line(a: &Ask, service: Option<&str>, model: Option<&str>, tokens: (u64, u
 }
 
 /// Run one call: route it by task and data class, call the first service that answers, and say what to write.
-pub async fn run<T: Transport>(t: &T, routing: &Routing, a: Ask) -> Outcome {
+/// An answered call counts against its service's monthly cap in `routing` straight away.
+pub async fn run<T: Transport>(t: &T, routing: &mut Routing, a: Ask) -> Outcome {
     let mut writes = vec![];
     let mut a = a;
     a.items.retain(|i| id_ok(i));
@@ -351,14 +422,18 @@ pub async fn run<T: Transport>(t: &T, routing: &Routing, a: Ask) -> Outcome {
     let mut last = String::new();
     for (sv, model) in routes {
         let Some(key) = t.secret(sv.secret) else { last = format!("the hub has no secret NODE_SECRET_{} for {}", sv.secret, sv.label); continue };
+        let account = if sv.account.is_empty() { String::new() } else {
+            match t.secret(sv.account).filter(|a| id_ok(a)) { Some(a) => a, None => { last = format!("the hub has no secret NODE_SECRET_{} for {}", sv.account, sv.label); continue } }
+        };
         let first = a.prefer_model.clone().filter(|m| model_ok(m) && m.starts_with(sv.id)).unwrap_or(model);
         for m in models_for(sv, &first) {
             for attempt in 0..2 {
                 if attempt > 0 { t.pause(1_500).await; }
-                let (url, headers, body) = request(sv, &m, &key, &a.prompt);
+                let (url, headers, body) = request(sv, &m, &key, &account, &a.prompt);
                 let got = match t.post(&url, &headers, body).await { Ok((st, v)) => parse(sv, st, &v), Err(e) => Err((0, e)) };
                 match got {
                     Ok((text, tin, tout)) => {
+                        routing.count(sv.id);
                         writes.push(("comment".into(), Some(LOG_ID.into()), log_line(&a, Some(sv.id), Some(&m), (tin, tout), "answered")));
                         if let Some(b) = &a.brief {
                             writes.push(("comment".into(), Some(b.clone()), json!({"usage": {"tokens": tin + tout, "model": m, "source": "measured"}})));
@@ -388,9 +463,10 @@ pub fn log_item() -> Value {
 pub fn table(r: &Routing) -> Value {
     let svc: Vec<Value> = SERVICES.iter().map(|sv| json!({"id": sv.id, "label": sv.label, "built": sv.built, "on": r.on.contains(sv.id),
         "learns": sv.learns, "keeps": sv.keeps, "uk_eu": sv.uk_eu, "own": sv.own, "source": sv.source,
+        "monthly_cap": r.cap(sv), "used_this_month": r.used_now(sv.id),
         "takes": DataClass::ALL.iter().filter(|c| allowed(**c, sv).is_ok()).map(|c| c.name()).collect::<Vec<_>>()})).collect();
     json!({"routing_node": ROUTING_ID, "version": r.version, "judgment": r.judgment, "routine": r.routine, "models": r.models,
-           "services": svc, "findings": r.findings, "log": LOG_ID})
+           "services": svc, "findings": r.findings, "log": LOG_ID, "month": r.month})
 }
 
 #[cfg(test)]
@@ -408,10 +484,10 @@ mod tests {
 
     struct Mock { answers: RefCell<Vec<(u16, Value)>>, sent: RefCell<Vec<String>>, secrets: Vec<&'static str> }
     impl Mock {
-        fn new(answers: Vec<(u16, Value)>) -> Self { Mock { answers: RefCell::new(answers), sent: RefCell::new(vec![]), secrets: vec!["ANTHROPIC", "GEMINI"] } }
+        fn new(answers: Vec<(u16, Value)>) -> Self { Mock { answers: RefCell::new(answers), sent: RefCell::new(vec![]), secrets: vec!["ANTHROPIC", "GEMINI", "GROQ", "WORKERS_AI", "WORKERS_AI_ACCOUNT"] } }
     }
     impl Transport for Mock {
-        fn secret(&self, name: &str) -> Option<String> { self.secrets.contains(&name).then(|| "k".into()) }
+        fn secret(&self, name: &str) -> Option<String> { self.secrets.contains(&name).then(|| if name.ends_with("ACCOUNT") { "acct123".into() } else { "k".into() }) }
         async fn post(&self, url: &str, _h: &[(&str, String)], _b: String) -> Result<(u16, Value), String> {
             self.sent.borrow_mut().push(url.to_string());
             Ok(self.answers.borrow_mut().remove(0))
@@ -473,14 +549,14 @@ mod tests {
         let evs = [ev("mallory", "item.create", None, json!({"id": ROUTING_ID, "type": "setting", "meta": {"routing": {"switches": {"claude": true}}}}))];
         let r = Routing::fold(&["Morami49".into()], evs.iter());
         assert!(!r.on.contains("claude") && r.findings[0].contains("only a hub owner"));
-        let evs = [ev("Morami49", "item.create", None, json!({"id": ROUTING_ID, "type": "setting", "meta": {"routing": {"switches": {"claude": true, "groq": true}}}}))];
+        let evs = [ev("Morami49", "item.create", None, json!({"id": ROUTING_ID, "type": "setting", "meta": {"routing": {"switches": {"claude": true, "openrouter": true}}}}))];
         let r = Routing::fold(&["Morami49".into()], evs.iter());
         assert!(!r.on.contains("claude"), "a refused version changes nothing");
-        assert!(r.findings[0].contains("Groq can't be switched on"), "{:?}", r.findings);
-        let evs = [ev("Morami49", "item.create", None, json!({"id": ROUTING_ID, "type": "setting", "meta": {"routing": {"routine": ["groq", "gemini"], "models": {"claude": "claude-haiku-5-5"}}}}))];
+        assert!(r.findings[0].contains("OpenRouter can't be switched on"), "{:?}", r.findings);
+        let evs = [ev("Morami49", "item.create", None, json!({"id": ROUTING_ID, "type": "setting", "meta": {"routing": {"routine": ["openrouter", "groq", "gemini"], "models": {"claude": "claude-haiku-5-5"}}}}))];
         let r = Routing::fold(&["Morami49".into()], evs.iter());
         assert_eq!((r.version, r.models["claude"].as_str()), (1, "claude-haiku-5-5"));
-        assert_eq!(r.route(TaskKind::Routine, DataClass::Public, None).unwrap()[0].0.id, "gemini", "named-only Groq is skipped");
+        assert_eq!(r.route(TaskKind::Routine, DataClass::Public, None).unwrap()[0].0.id, "gemini", "named-only OpenRouter and switched-off Groq are skipped");
     }
 
     #[test]
@@ -503,7 +579,7 @@ mod tests {
         let mut a = ask("judgment", "nodach_work", "Review BQ-x: secret words").unwrap();
         a.items = vec!["BQ-x".into(), "bad id with spaces".into()];
         a.brief = Some("BRIEF-261210-model-port".into());
-        let o = block(run(&m, &r, a));
+        let o = block(run(&m, &mut r.clone(), a));
         let ans = o.answer.unwrap();
         assert_eq!((ans.text.as_str(), ans.service.as_str(), ans.tokens_in, ans.tokens_out), ("yes", "claude", 120, 8));
         assert_eq!(m.sent.borrow()[0], "https://api.anthropic.com/v1/messages");
@@ -521,7 +597,7 @@ mod tests {
     fn ai_model_port_refused_call_reaches_no_service() {
         let r = routing_on(true);
         let m = Mock::new(vec![]);
-        let o = block(run(&m, &r, ask("routine", "personal", "home address").unwrap()));
+        let o = block(run(&m, &mut r.clone(), ask("routine", "personal", "home address").unwrap()));
         assert!(o.answer.unwrap_err().contains("refused"));
         assert!(m.sent.borrow().is_empty(), "nothing was sent");
         assert_eq!(o.writes.len(), 1);
@@ -533,14 +609,137 @@ mod tests {
     fn ai_model_port_busy_gemini_falls_back_to_lighter_model_then_next_service() {
         let r = routing_on(true);
         let m = Mock::new(vec![(429, json!({"error": {"message": "busy"}})), (503, json!({})), gemini_ok()]);
-        let o = block(run(&m, &r, ask("routine", "public", "x").unwrap()));
+        let o = block(run(&m, &mut r.clone(), ask("routine", "public", "x").unwrap()));
         let a = o.answer.unwrap();
         assert_eq!((a.model.as_str(), a.tokens_in + a.tokens_out), ("gemini-flash-lite-latest", 42));
         // a hard error moves on to the next allowed service
         let m = Mock::new(vec![(400, json!({"error": {"message": "bad"}})), (400, json!({})), claude_ok()]);
-        let o = block(run(&m, &r, ask("routine", "public", "x").unwrap()));
+        let o = block(run(&m, &mut r.clone(), ask("routine", "public", "x").unwrap()));
         assert_eq!(o.answer.unwrap().service, "claude");
         // no usage entry without a Brief; the log line still lands
         assert_eq!(o.writes.len(), 1);
+    }
+
+    // ------------------------------------------------------------ BQ-ai-free-routes
+    fn chat_ok(n: u64) -> (u16, Value) {
+        (200, json!({"choices": [{"message": {"role": "assistant", "content": " sorted "}}], "usage": {"prompt_tokens": n, "completion_tokens": 3}}))
+    }
+    fn free_on(extra: Value) -> Routing {
+        let mut m = json!({"switches": {"gemini": true, "groq": true, "workers-ai": true, "claude": true}});
+        if let (Some(o), Some(x)) = (m.as_object_mut(), extra.as_object()) { for (k, v) in x { o.insert(k.clone(), v.clone()); } }
+        Routing::fold(&["Morami49".into()], [ev("Morami49", "item.create", None, json!({"id": ROUTING_ID, "type": "setting", "meta": {"routing": m}}))].iter())
+    }
+    fn answered_line(service: &str, ts: &str) -> Value {
+        let mut e = ev("Morami49", "comment", Some(LOG_ID), json!({"ai_call": {"service": service, "outcome": "answered"}}));
+        e["ts"] = json!(ts);
+        e
+    }
+    const DEC_2026: i64 = 1_796_200_000_000; // 2026-12-02
+    const JAN_2027: i64 = 1_799_000_000_000; // 2027-01-03
+
+    #[test]
+    fn ai_free_routes_service_facts_follow_the_terms_read_12_dec() {
+        let (groq, workers) = (service("groq").unwrap(), service("workers-ai").unwrap());
+        assert!(groq.built && workers.built);
+        // Groq: no training, but may log up to 30 days unless ZDR is on (unseen by the port), so counted as kept; US only
+        assert!(!groq.learns && groq.keeps && !groq.uk_eu, "{}", groq.source);
+        // Workers AI: no training, zero data retention for standard inference; no UK/EU promise
+        assert!(!workers.learns && !workers.keeps && !workers.uk_eu, "{}", workers.source);
+        assert!(allowed(DataClass::NodachWork, groq).is_ok() && allowed(DataClass::Business, groq).unwrap_err().contains("neither learn from nor keep"));
+        for c in [DataClass::Public, DataClass::NodachWork, DataClass::Business, DataClass::Personal] { assert!(allowed(c, workers).is_ok(), "{c:?}"); }
+        assert!(allowed(DataClass::Special, workers).is_err() && allowed(DataClass::Special, groq).is_err(), "special stays with our own server");
+        assert!(groq.monthly_cap > 0 && workers.monthly_cap > 0, "free services are capped by default");
+    }
+
+    #[test]
+    fn ai_free_routes_are_off_until_switched_on_then_routine_goes_to_them_before_gemini() {
+        // defaults: nothing changes for anyone until the owner switches them on
+        let d = Routing::default();
+        assert!(!d.on.contains("groq") && !d.on.contains("workers-ai"));
+        assert_eq!(d.route(TaskKind::Routine, DataClass::Public, None).unwrap().iter().map(|(s, _)| s.id).collect::<Vec<_>>(), ["gemini"]);
+        let r = free_on(json!({}));
+        let ids = |c| r.route(TaskKind::Routine, c, None).unwrap().iter().map(|(s, _)| s.id).collect::<Vec<_>>();
+        assert_eq!(ids(DataClass::Public), ["workers-ai", "groq", "gemini", "claude"], "free routes first");
+        assert_eq!(ids(DataClass::NodachWork), ["workers-ai", "groq", "claude"], "Gemini learns, so it's skipped");
+        assert_eq!(ids(DataClass::Personal), ["workers-ai"], "only the service that neither learns nor keeps");
+        assert!(r.route(TaskKind::Routine, DataClass::Special, None).is_err());
+        assert_eq!(r.route(TaskKind::Judgment, DataClass::NodachWork, None).unwrap()[0].0.id, "claude", "judgment work is unchanged");
+    }
+
+    #[test]
+    fn ai_free_routes_adapters_send_openai_chat_and_read_tokens() {
+        let (groq, workers) = (service("groq").unwrap(), service("workers-ai").unwrap());
+        let (url, h, body) = request(groq, "openai/gpt-oss-20b", "gsk", "", "hi");
+        assert_eq!(url, "https://api.groq.com/openai/v1/chat/completions");
+        assert!(h.contains(&("authorization", "Bearer gsk".to_string())));
+        let b: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((b["model"].as_str(), b["messages"][0]["content"].as_str()), (Some("openai/gpt-oss-20b"), Some("hi")));
+        let (url, _, body) = request(workers, "@cf/meta/llama-3.1-8b-instruct-fp8", "cf", "acct123", "hi");
+        assert_eq!(url, "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1/chat/completions");
+        assert!(body.contains("@cf/meta/llama-3.1-8b-instruct-fp8"), "the model goes in the body, never the URL");
+        assert_eq!(parse(groq, 200, &chat_ok(50).1).unwrap(), ("sorted".to_string(), 50, 3));
+        assert_eq!(parse(workers, 429, &json!({"errors": [{"message": "daily free allocation used"}]})).unwrap_err(), (429, "daily free allocation used".to_string()));
+        // model names with paths are allowed; climbing out of one isn't
+        assert!(model_ok("@cf/meta/llama-3.1-8b-instruct-fp8") && model_ok("openai/gpt-oss-20b") && !model_ok("../../x") && !model_ok("a b"));
+    }
+
+    #[test]
+    fn ai_free_routes_answered_call_logs_and_lands_usage_like_slice_1() {
+        let mut r = free_on(json!({}));
+        let m = Mock::new(vec![chat_ok(60)]);
+        let mut a = ask("routine", "personal", "Sort PS-1: Flat 2, 1 High St").unwrap();
+        a.items = vec!["PS-1".into()];
+        a.brief = Some("BRIEF-261211-free-routes".into());
+        let o = block(run(&m, &mut r, a));
+        let ans = o.answer.unwrap();
+        assert_eq!((ans.service.as_str(), ans.model.as_str()), ("workers-ai", "@cf/meta/llama-3.1-8b-instruct-fp8"));
+        assert_eq!(m.sent.borrow()[0], "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1/chat/completions");
+        assert_eq!(o.writes[0].2["ai_call"]["service"], "workers-ai");
+        assert!(!o.writes[0].2.to_string().contains("High St"), "never the prompt");
+        assert_eq!(o.writes[1].2, json!({"usage": {"tokens": 63, "model": "@cf/meta/llama-3.1-8b-instruct-fp8", "source": "measured"}}));
+        assert_eq!(r.used_now("workers-ai"), 1, "the call counts against the cap at once");
+    }
+
+    #[test]
+    fn ai_free_routes_monthly_cap_is_enforced_from_the_log() {
+        // three answered Workers AI calls this month, one last month; caps: Workers AI 3, Groq 1
+        let mut evs = vec![ev("Morami49", "item.create", None, json!({"id": ROUTING_ID, "type": "setting",
+            "meta": {"routing": {"switches": {"gemini": true, "groq": true, "workers-ai": true}, "caps": {"workers-ai": 3, "groq": 1}}}}))];
+        for ts in ["2026-11-30T23:00:00.000Z", "2026-12-01T09:00:00.000Z", "2026-12-05T09:00:00.000Z", "2026-12-11T09:00:00.000Z"] {
+            evs.push(answered_line("workers-ai", ts));
+        }
+        let r = Routing::fold(&["Morami49".into()], evs.iter()).at(DEC_2026);
+        assert_eq!((r.month.as_str(), r.used_now("workers-ai"), r.cap(service("workers-ai").unwrap())), ("2026-12", 3, 3));
+        assert_eq!(r.route(TaskKind::Routine, DataClass::Public, None).unwrap()[0].0.id, "groq", "Workers AI at its cap is skipped");
+        let e = r.route(TaskKind::Routine, DataClass::Personal, None).unwrap_err();
+        assert!(e.contains("used its 3 free calls this month"), "{e}");
+        // a new month starts from nothing
+        assert_eq!(r.clone().at(JAN_2027).used_now("workers-ai"), 0);
+        // within one run: Groq's cap of 1 is spent by the first call, so the next goes on to Gemini
+        let mut r = r;
+        let m = Mock::new(vec![chat_ok(10), gemini_ok()]);
+        assert_eq!(block(run(&m, &mut r, ask("routine", "public", "x").unwrap())).answer.unwrap().service, "groq");
+        assert_eq!(block(run(&m, &mut r, ask("routine", "public", "y").unwrap())).answer.unwrap().service, "gemini");
+    }
+
+    #[test]
+    fn ai_free_routes_caps_cant_pass_the_free_tier_and_missing_keys_are_skipped() {
+        let r = free_on(json!({"caps": {"groq": 999_999}}));
+        assert!(r.findings[0].contains("at most 20000"), "{:?}", r.findings);
+        assert!(!r.on.contains("groq"), "a refused version changes nothing");
+        let r = free_on(json!({"caps": {"claude": 10}}));
+        assert!(r.findings[0].contains("no free-tier cap"), "{:?}", r.findings);
+        // no account id: Workers AI is skipped with the reason and the call goes on to Groq
+        let mut r = free_on(json!({}));
+        let mut m = Mock::new(vec![chat_ok(5)]);
+        m.secrets = vec!["WORKERS_AI", "GROQ"];
+        let o = block(run(&m, &mut r, ask("routine", "public", "x").unwrap()));
+        assert_eq!(o.answer.unwrap().service, "groq");
+        assert_eq!(m.sent.borrow().len(), 1, "nothing was sent to Workers AI");
+        // no keys at all: personal data has nowhere left to go, and says why
+        let mut m = Mock::new(vec![]);
+        m.secrets = vec![];
+        let e = block(run(&m, &mut r, ask("routine", "personal", "x").unwrap())).answer.unwrap_err();
+        assert!(e.contains("NODE_SECRET_WORKERS_AI"), "{e}");
     }
 }
