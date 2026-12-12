@@ -2990,6 +2990,45 @@ async def s_ai_free_routes_log(b):
 SCENARIOS += [s_ai_free_routes_log]
 
 
+# ---------------------------------------------------------------- BQ-connector-flows slice 2: person and approval steps
+async def s_connector_flows_person_step(b):
+    """BQ-connector-flows slice 2 (446c a): a flow can hold a step a person does. '+ Step' offers person and approval;
+    the step form asks who does it and what to ask them; after a run reaches it, the step shows 'waiting for Morami49
+    on ASK-…', and the ask item is an ordinary question node, marked agreed to let the flow go on."""
+    st = Store([]); p = await open_canvas_page(b, st, {})
+    await p.get_by_role("button", name="+ Step").click()
+    await p.locator(".nd-menu button", has_text="person").click()
+    for _ in range(40):
+        if any(e["kind"] == "flow.node" and e["body"].get("step") == "person" for e in st.events): break
+        await p.wait_for_timeout(150)
+    sid = next(e["body"]["id"] for e in st.events if e["kind"] == "flow.node" and e["body"].get("step") == "person")
+    ask = f"ASK-main-{sid}-1"
+    await p.evaluate(f"""write('flow.node', null, {{board: BOARD, id: '{sid}', step: 'person', title: 'Put the keys in GitHub',
+        config: {{who: 'Morami49', ask: 'Are the three keys in GitHub?'}}}})""")
+    await p.evaluate(f"""write('item.create', null, {{id: '{ask}', type: 'question', status: 'open', title: 'Are the three keys in GitHub?',
+        body: 'Flow main, step {sid} (person), waits for Morami49.', meta: {{ask: {{board: 'main', step: '{sid}', kind: 'person', who: 'Morami49', items: []}}}}}})""")
+    await p.evaluate(f"""write('flow.run', null, {{board: BOARD, start: '{sid}', ok: true, by: 'Morami49', waiting_on: '{ask}',
+        steps: [{{id: '{sid}', step: 'person', ok: true, waiting: true, ask: '{ask}', who: 'Morami49'}}]}})""")
+    await p.wait_for_timeout(300)
+    await p.evaluate(f"selectStep('{sid}')"); await p.wait_for_selector("#stWho", timeout=10000)
+    form = await p.inner_text("#inspector")
+    await shot(p, "s_connector_flows-1-person-step")
+    ok = ("STEP · PERSON" in form and "Who does it" in form and "Are the three keys in GitHub?" in await p.input_value("#stAsk")
+          and "waiting for Morami49 on " + ask in form and "Last run is waiting on " + ask in form and not p.errors)
+    # 450c a: the one step model shows on the step, and a person step can say where it happens and carry on by itself
+    await p.select_option("#stWhere", "GitHub"); await p.check("#stCarry")
+    await p.get_by_role("button", name="Save step").click(); await p.wait_for_timeout(300)
+    saved = [e for e in st.events if e["kind"] == "flow.node" and e["body"].get("id") == sid][-1]["body"].get("config", {})
+    await p.evaluate(f"selectStep('{sid}')"); await p.wait_for_timeout(300)
+    model = await p.inner_text("[data-step-model]")
+    await shot(p, "s_connector_flows-2-step-model")
+    ok = ok and "Who acts: person · where: GitHub · step type: action" in model and saved.get("where") == "GitHub" and saved.get("carry_on") == "auto"
+    return ok, f"form={form[:300]!r} model={model!r} saved={saved} errors={p.errors[:1]}"
+
+
+SCENARIOS += [s_connector_flows_person_step]
+
+
 async def s_resource_ledger_budget_default(b):
     """400b a: the + Brief form starts with the budget '2 h, 2M tokens'. Nowed changes it to 'one session' (no number):
     the first click warns that the ledger could never stop it and writes nothing; a second click keeps it. A Brief
