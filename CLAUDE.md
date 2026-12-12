@@ -73,6 +73,10 @@ when nodach.com is down.
 - **Every change goes on a branch with a PR.** Never push to `main`. Stacked PRs say what they sit on.
 
 ## Where a session runs
+- **Production first (D-production-first, 444a a).** Anything that's off by default, reversible or pretend (switches,
+  settings, rehearsals, Stripe test mode) is tried directly on production. Staging is only where an unmerged PR's code
+  runs before Nowed's click. Never offer "try it on staging first" as a step for Nowed; once rehearsal mode exists
+  (BQ-rehearsal-mode), "try it first" means a rehearsal on production. High-risk changes still wait for his click.
 - **Cloud sessions** (claude.ai/code) get a fresh clone and have no WSL or Windows paths. They can build, test and
   push. A job that needs Nowed's PC (Desktop apps, local folders, Windows tools) goes to a local Claude Code session.
   Say so in the reply rather than trying it.
