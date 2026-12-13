@@ -3107,7 +3107,7 @@ S.monTs = null;
 const MON_CHECKED = new Set();
 const pctTxt = bps => (bps / 100).toLocaleString("en-GB", {minimumFractionDigits:bps % 100 ? 1 : 0, maximumFractionDigits:2}) + "%";
 const LEDGER_WORDS = {"invoice.create":"Invoice", "invoice.checkout":"Card link", "payment.received":"Payment", "fee.charged":"Fee", "refund":"Refund", "money.charging":"Charging", "money.account":"Stripe account"};
-function ledgerLine(l, i){
+function moneyLedgerLine(l, i){
   const b = l.body || {}, k = l.kind;
   const what = k === "invoice.create" ? `${esc(b.id)} to ${esc(b.client)} · ${gbp(b.total)}${b.co_vendor ? " · co-vendor sale" : ""}`
     : k === "payment.received" ? `${gbp(b.amount)} for ${esc(b.invoice)} · ${esc(String(b.method || "").replace(/_/g, " "))}${b.recorded_by ? ` · recorded by ${esc(b.recorded_by)}` : ""}`
@@ -3182,7 +3182,7 @@ async function renderMoneyLedger(){
       <div id="invLines"></div>
       <div class="row"><button id="invAddLine">Add line</button><span>Total <b id="invTotal" class="mono">£0.00</b> (GBP)</span><button class="primary" id="invCreate">Create invoice</button></div></div>` : ""}
     <div class="card"><h3>Invoices</h3><ul class="log" id="monInvoices">${inv.length ? inv.map((x, i) => invoiceLine(x, i, M)).join("") : `<li><span class="n"></span><span class="mute">No invoices yet.</span></li>`}</ul></div>
-    <div class="card"><h3>Ledger <span class="mute" style="font-size:12px">every line, oldest first</span></h3><ul class="log" id="monLedger">${M.ledger.length ? M.ledger.map(ledgerLine).join("") : `<li><span class="n"></span><span class="mute">Nothing on the ledger yet.</span></li>`}</ul></div>`;
+    <div class="card"><h3>Ledger <span class="mute" style="font-size:12px">every line, oldest first</span></h3><ul class="log" id="monLedger">${M.ledger.length ? M.ledger.map(moneyLedgerLine).join("") : `<li><span class="n"></span><span class="mute">Nothing on the ledger yet.</span></li>`}</ul></div>`;
   const note = m => { $("#monNote").textContent = m; };
   const again = () => renderMoneyLedger();
   // invoice lines
