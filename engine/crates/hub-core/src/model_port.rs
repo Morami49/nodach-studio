@@ -115,9 +115,10 @@ pub const SERVICES: [Service; 6] = [
               source: "named only; depends on the model provider behind it, so assumed the stricter way" },
     // developers.cloudflare.com/workers-ai/platform/privacy (updated 16 Oct 2026), read 12 Dec 2026: no training on
     // Customer Content; zero data retention for standard inference (only operational metadata kept); no UK or EU
-    // promise. Free allocation: 10,000 Neurons a day (platform/pricing); an 8B model call costs a few Neurons.
+    // promise. Free allocation: 10,000 Neurons a day (platform/pricing). Default model: @cf/meta/llama-3.1-8b-instruct-fp8
+    // was deprecated on 20 Nov 2026 (the hub got 410 on 13 Dec), so it's @cf/openai/gpt-oss-20b; SET-ai-routing models can change it.
     Service { id: "workers-ai", label: "Cloudflare Workers AI (free allocation)", learns: false, keeps: false, uk_eu: false, own: false, built: true,
-              secret: "WORKERS_AI", account: "WORKERS_AI_ACCOUNT", default_model: "@cf/meta/llama-3.1-8b-instruct-fp8", monthly_cap: 3_000, cap_ceiling: 15_000,
+              secret: "WORKERS_AI", account: "WORKERS_AI_ACCOUNT", default_model: "@cf/openai/gpt-oss-20b", monthly_cap: 3_000, cap_ceiling: 15_000,
               source: "Cloudflare's Workers AI terms (12 Dec 2026): no training on inputs; zero data retention for standard inference; no UK or EU promise" },
     Service { id: "own", label: "Our own server", learns: false, keeps: false, uk_eu: true, own: true, built: false,
               secret: "OWN_AI", account: "", default_model: "", monthly_cap: 0, cap_ceiling: 0,
@@ -306,7 +307,7 @@ fn tighten(m: &Value) -> Result<Tighten, String> {
     Ok(t)
 }
 
-// Groq and Workers AI name models like openai/gpt-oss-20b and @cf/meta/llama-3.1-8b-instruct-fp8; they go in the body.
+// Groq and Workers AI name models like openai/gpt-oss-20b and @cf/openai/gpt-oss-20b; they go in the body.
 fn model_ok(m: &str) -> bool {
     !m.is_empty() && m.len() <= 80 && !m.contains("..") && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:/@_".contains(&b))
 }
@@ -676,13 +677,13 @@ mod tests {
         assert!(h.contains(&("authorization", "Bearer gsk".to_string())));
         let b: Value = serde_json::from_str(&body).unwrap();
         assert_eq!((b["model"].as_str(), b["messages"][0]["content"].as_str()), (Some("openai/gpt-oss-20b"), Some("hi")));
-        let (url, _, body) = request(workers, "@cf/meta/llama-3.1-8b-instruct-fp8", "cf", "acct123", "hi");
+        let (url, _, body) = request(workers, "@cf/openai/gpt-oss-20b", "cf", "acct123", "hi");
         assert_eq!(url, "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1/chat/completions");
-        assert!(body.contains("@cf/meta/llama-3.1-8b-instruct-fp8"), "the model goes in the body, never the URL");
+        assert!(body.contains("@cf/openai/gpt-oss-20b"), "the model goes in the body, never the URL");
         assert_eq!(parse(groq, 200, &chat_ok(50).1).unwrap(), ("sorted".to_string(), 50, 3));
         assert_eq!(parse(workers, 429, &json!({"errors": [{"message": "daily free allocation used"}]})).unwrap_err(), (429, "daily free allocation used".to_string()));
         // model names with paths are allowed; climbing out of one isn't
-        assert!(model_ok("@cf/meta/llama-3.1-8b-instruct-fp8") && model_ok("openai/gpt-oss-20b") && !model_ok("../../x") && !model_ok("a b"));
+        assert!(model_ok("@cf/openai/gpt-oss-20b") && model_ok("openai/gpt-oss-20b") && !model_ok("../../x") && !model_ok("a b"));
     }
 
     #[test]
@@ -694,11 +695,11 @@ mod tests {
         a.brief = Some("BRIEF-261211-free-routes".into());
         let o = block(run(&m, &mut r, a));
         let ans = o.answer.unwrap();
-        assert_eq!((ans.service.as_str(), ans.model.as_str()), ("workers-ai", "@cf/meta/llama-3.1-8b-instruct-fp8"));
+        assert_eq!((ans.service.as_str(), ans.model.as_str()), ("workers-ai", "@cf/openai/gpt-oss-20b"));
         assert_eq!(m.sent.borrow()[0], "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1/chat/completions");
         assert_eq!(o.writes[0].2["ai_call"]["service"], "workers-ai");
         assert!(!o.writes[0].2.to_string().contains("High St"), "never the prompt");
-        assert_eq!(o.writes[1].2, json!({"usage": {"tokens": 63, "model": "@cf/meta/llama-3.1-8b-instruct-fp8", "source": "measured"}}));
+        assert_eq!(o.writes[1].2, json!({"usage": {"tokens": 63, "model": "@cf/openai/gpt-oss-20b", "source": "measured"}}));
         assert_eq!(r.used_now("workers-ai"), 1, "the call counts against the cap at once");
     }
 
