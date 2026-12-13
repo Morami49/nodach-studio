@@ -27,13 +27,20 @@ pub mod private;
 pub mod profiles;
 pub mod guard;
 pub mod briefs;
+pub mod ledger;
+pub mod model_port;
+pub mod catchup;
 pub mod access;
 pub mod digest;
+pub mod terms;
 pub mod authorship;
 pub mod teamspaces;
 pub mod roles;
 pub mod usage;
 pub mod money;
+pub mod approvals;
+pub mod kinds;
+pub mod code_host;
 
 pub const IMPORT_KIND: &str = "studio.event";
 /// A Studio-shaped write made on a node other than Studio Web (PC, phone, an AI via the hub).
@@ -230,6 +237,12 @@ impl Hub {
         self.access().teams().cloned().unwrap_or_default()
     }
 
+    /// BQ-ai-model-port: the AI port's routing (SET-ai-routing) and each teamspace's tightening, folded from the record.
+    pub fn model_routing(&self) -> model_port::Routing {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        model_port::Routing::fold(&self.owners, docs.iter().filter_map(|d| d.get("event")))
+    }
+
     /// Teamspace roles and shares with support access judged at `now` (ms).
     pub fn teamspaces_at(&self, now: i64) -> teamspaces::State {
         self.access_at(Some(now)).teams().cloned().unwrap_or_default()
@@ -271,7 +284,14 @@ impl Hub {
     /// The resume digest for `login`: active rules, open questions, latest replies (see digest.rs).
     pub fn digest_for(&self, login: &str, now: i64) -> serde_json::Value {
         let (docs, _, _, _) = self.studio_events_for(login, 0, usize::MAX, now);
-        digest::fold(docs.iter().filter_map(|d| d.get("event")))
+        let mut d = digest::fold(docs.iter().filter_map(|d| d.get("event")));
+        // BQ-term-dating rule 6: every reader learns which words changed meaning, and when
+        let changed = terms::Terms::fold(docs.iter().filter_map(|d| d.get("event"))).changed();
+        if !changed.is_empty() {
+            d["words_changed"] = serde_json::json!(changed);
+            d["words_changed_note"] = serde_json::json!("Old records keep their words. Before 'until', 'word' meant 'meant_before' (now at 'old_meaning_now_at'); read_item and read_events add the same note to each old record that uses it.");
+        }
+        d
     }
 
     /// Session claims and Studio branches (multi-chat guard), folded from every Studio-shaped event in order.
@@ -280,10 +300,29 @@ impl Hub {
         guard::State::fold(docs.iter().filter_map(|d| d.get("event")))
     }
 
+    /// Kinds on the record (BQ-kinds-on-record): kind definitions with their versions and the nodes of each kind.
+    pub fn kinds(&self) -> kinds::State {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        kinds::State::fold(docs.iter().filter_map(|d| d.get("event")))
+    }
+
     /// Briefs (BQ-in-flight-briefs), folded over the same Studio events.
     pub fn briefs(&self) -> briefs::State {
         let (docs, _, _, _) = self.studio_events(0, usize::MAX);
         briefs::State::fold(docs.iter().filter_map(|d| d.get("event")))
+    }
+
+    /// The usage ledger (BQ-resource-ledger), folded over the same Studio events.
+    pub fn ledger(&self) -> ledger::State {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        ledger::State::fold(docs.iter().filter_map(|d| d.get("event")))
+    }
+
+    /// Approvals with two-device confirm (BQ-two-device-confirm), folded over the same Studio events. `key` checks
+    /// the hub's signature on each confirm (approvals::confirm_key), so a confirm written any other way never counts.
+    pub fn approvals(&self, key: &[u8; 32]) -> approvals::State {
+        let (docs, _, _, _) = self.studio_events(0, usize::MAX);
+        approvals::State::fold(key, docs.iter().filter_map(|d| d.get("event")))
     }
 
     pub fn has_imported(&self, doc_id: &str) -> bool {

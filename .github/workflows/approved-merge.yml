@@ -1,0 +1,52 @@
+name: approved-merge
+# BQ-two-device-confirm, slice 1 (380c a, D-one-approval). Nowed approves held PRs on the hub (Studio → Approvals),
+# and the approval counts only once a second of his devices confirms within 10 minutes (hub_core::approvals).
+# This job is the mechanics after that, so nothing manual is left on GitHub for a merge:
+#   1. refresh: every open PR labelled "hold" gets an approval item on the hub (APPROVAL-pr-<n>) showing its head,
+#      review page, checks and tests, kept current as the PR moves (a move voids earlier confirms);
+#   2. merge: every approval the hub reports approved and not merged: if the PR's head is still exactly the approved
+#      head and the required tests passed, remove "hold", merge, mark the approval merged on the hub, start the deploy.
+# The deploy guard (scripts/policy.py deploy-guard) reads the hub's approval for the merged PR, not GitHub's merged_by.
+# As the keeper App (389a a): when the secrets KEEPER_APP_ID and KEEPER_APP_PRIVATE_KEY exist (added by hand,
+# RULE-seeds-never-made-by-ci), the job acts as nodach-studio-keeper, the GitHub adapter's identity (D-ports). Removing
+# the label then re-runs the hold check, and the merge's push starts ci on main, so the deploy follows its normal path.
+# Without the secrets it falls back to the built-in token and its two work-arounds (see scripts/approved_merge.py).
+# Logic and tests: scripts/approved_merge.py, scripts/test_approved_merge.py.
+# BQ-code-host-port (413a a): the hub now does both steps itself, through its code-host port (hub/src/code_host.rs,
+# hub_core::code_host), on its own 10-minute alarm and the moment the second device confirms. This job stays as a
+# fallback until the port has proved itself, then it is removed. When the hub already acted it changes nothing: the
+# meta it would write is identical (code_host_port_meta_matches_the_actions_fallback) and merged approvals aren't ready.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+permissions: {contents: write, pull-requests: write, issues: write, checks: write, actions: write}
+concurrency: {group: approved-merge, cancel-in-progress: false}
+jobs:
+  approved-merge:
+    runs-on: ubuntu-latest
+    env:
+      HUB_URL: https://clanstack-hub.ndab-utube.workers.dev
+      HUB_TOKEN: ${{ secrets.HUB_WRITE_TOKEN }}
+      HAS_APP: ${{ secrets.KEEPER_APP_ID != '' && secrets.KEEPER_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Mint the keeper App's token (nodach-studio-keeper)
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KEEPER_APP_ID }}
+          private-key: ${{ secrets.KEEPER_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Skip until the hub token exists
+        id: ready
+        run: |
+          if [ -z "$HUB_TOKEN" ]; then echo "no HUB_WRITE_TOKEN: skipping"; echo "go=no" >> "$GITHUB_OUTPUT"; else echo "go=yes" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.ready.outputs.go == 'yes'
+        name: Keep each held PR's approval on the hub current
+        env: {GH_TOKEN: "${{ steps.app.outputs.token || github.token }}"}
+        run: python3 scripts/approved_merge.py refresh
+      - if: steps.ready.outputs.go == 'yes'
+        name: Merge what the hub says is approved from two devices
+        env: {GH_TOKEN: "${{ steps.app.outputs.token || github.token }}"}
+        run: python3 scripts/approved_merge.py merge ${{ env.HAS_APP == 'true' && '--as-app' || '' }}

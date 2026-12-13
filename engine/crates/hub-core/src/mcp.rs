@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 /// Commit the node was built from (set by the deploy as BUILD_SHA), so a test knows which code answered.
 pub const BUILD: &str = match option_env!("BUILD_SHA") { Some(b) => b, None => "dev" };
-pub const WRITE_KINDS: [&str; 28] = ["answer", "comment", "status", "item.create", "item.edit", "link",
+pub const WRITE_KINDS: [&str; 30] = ["answer", "comment", "status", "item.create", "item.edit", "link", "flow.node", "flow.wire",
     "account.link", "profile.create", "profile.revoke", "profile.assign", "connection.create", "connection.revoke", "access.grant", "access.revoke", "access.invite", "access.uninvite",
     "teamspace.create", "member.invite", "member.join", "member.role", "member.remove", "node.share", "support.access",
     "role.create", "role.edit", "role.assign", "override.set", "agent.allow"];
@@ -55,6 +55,10 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {
              "after": {"type": "integer", "minimum": 0, "description": "cursor from a previous call (0 to start)"},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}},
+         "annotations": {"readOnlyHint": true}},
+        {"name": "read_item", "title": "Read one item",
+         "description": "One item as it stands now (title, body, status, meta, refs) with its history of edits, status changes, answers and comments (newest 60; history_total gives the count). Only what you may read. Use this instead of scanning read_events for one item.",
+         "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "description": "the item id, e.g. BQ-process-fixes"}}},
          "annotations": {"readOnlyHint": true}},
         {"name": "hub_log", "title": "Request log",
          "description": "The hub's private request log, newest first: time, route, tool, outcome, ms waiting on network or storage, who (login) and build. Never contents. Includes this call. Use it to time tests and see failed calls.",
@@ -107,6 +111,7 @@ fn tools() -> Value {
              "minutes": {"type": "integer", "minimum": 1, "maximum": 60, "description": "how long the claim lasts (default 15)"},
              "branch": {"type": "string", "description": "explorer only: the Studio branch to write to"},
              "resume": {"type": "boolean", "description": "true also returns the resume digest (rules, open questions, latest replies); a chat that hasn't called resume yet passes true. Default false keeps the reply short."},
+             "last_reply": {"type": "string", "description": "the last R- reply this chat knows (its own last reply). The result's catch_up lists every reply, answer, decision and status written since by anyone: an edited message forks the chat, and the other fork may have written. Read them before answering"},
              "brief": {"type": "string", "description": "the Brief (BRIEF-...) this session works for, if any. While it is paused or stopped every write is refused except a report on it; each write's result carries its state and any redirect"}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false}},
         {"name": "end_answer", "title": "Finish answering",
@@ -123,9 +128,19 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
         {"name": "in_flight", "title": "Briefs in flight",
-         "description": "Every open Brief you can read (work handed to a person or an agent): goal, done-means, limits, holder, budget, deadline, status (open, running, paused), its latest redirect and report, and the sessions working on it now. Report under a Brief with write_event comment {text, report:{did, why, files, prs}}.",
+         "description": "Every open Brief you can read (work handed to a person or an agent): goal, done-means, limits, holder, budget, deadline, status (open, running, paused), its latest redirect and report, the sessions working on it now, and its ledger (time and model use against its budget; ok, warn at 80%, stop at 100%) plus the week's total. Report under a Brief with write_event comment {text, report:{did, why, files, prs}}; log model use as its own comment {usage:{tokens, model, source: measured|estimated, minutes?}} (amounts only; session time is counted for you).",
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
+        {"name": "ai_routing", "title": "AI port: routing and privacy",
+         "description": "How the AI model port routes a call now (BQ-ai-model-port): which services take judgment and routine work, which are switched on (SET-ai-routing), what each service does with data (learns, keeps) and so which data classes it may take under 397b a, and any refused setting versions. Every call is logged, ids and numbers only, on LOG-ai-port.",
+         "inputSchema": {"type": "object", "properties": {}},
+         "annotations": {"readOnlyHint": true}},
+        {"name": "run_flow", "title": "Run a flow",
+         "description": "Run a flow the way Studio's Run button does (BQ-connector-flows, 442a a): the hub plans the steps reachable from `start` on `board` and runs them in order, with the same monthly limits, AI port routing and logs. Owners only, as in Studio. Draw steps and wires first with write_event kinds flow.node {board, id, step, title, config, x, y} and flow.wire {board, id, from, to}; steps are fetch, filter, calc, ai and post. Returns each step's result and writes a flow.run event.",
+         "inputSchema": {"type": "object", "required": ["start"], "properties": {
+             "board": {"type": "string", "description": "the flow's board (default main)"},
+             "start": {"type": "string", "description": "the id of the step to start from"},
+             "session": {"type": "string", "description": "the session from begin_answer"}}}},
         {"name": "import_studio_events", "title": "Import Studio events",
          "description": "Copy Studio Web events into the hub's shared record, keeping each event's original author (Q99 A); the hub's importer key signs the copy. Doc ids already in the hub are skipped, so repeating is safe. Used by Studio Web's sync (D-129).",
          "inputSchema": {"type": "object", "required": ["docs"], "properties": {
@@ -133,13 +148,24 @@ fn tools() -> Value {
                  "doc_id": {"type": "string"}, "event": {"type": "object"}}}}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true}},
         {"name": "write_event", "title": "Write a Studio event",
-         "description": "Add an event to the shared Clanstack record, e.g. an answer to a question, a comment, a status change or a new item. It appears in Studio Web on its next sync. Never use for private material. Profile kinds (account.link {identity}, profile.create {id,kind,label}, profile.revoke {profile}, profile.assign {profile,items}, connection.create {id,profile,tool,scope,secret_ref}, connection.revoke {connection}) are checked first and refused with the reason if they break a rule.",
+         "description": "Add an event to the shared Clanstack record, e.g. an answer to a question, a comment, a status change or a new item. It appears in Studio Web on its next sync. Never use for private material. Flow kinds (flow.node {board,id,step,title,config,x,y}, flow.wire {board,id,from,to}; item null) draw a flow that run_flow can run. Profile kinds (account.link {identity}, profile.create {id,kind,label}, profile.revoke {profile}, profile.assign {profile,items}, connection.create {id,profile,tool,scope,secret_ref}, connection.revoke {connection}) are checked first and refused with the reason if they break a rule. With a session, the result's since_you_began lists new G-/RULE- rules, D- decisions and answers on your claimed items written since your begin_answer: read and follow them before your next step.",
          "inputSchema": {"type": "object", "required": ["kind", "body"], "properties": {
              "kind": {"type": "string", "enum": WRITE_KINDS},
              "item": {"type": ["string", "null"], "description": "target item id, e.g. Q-duress; null for item.create"},
              "idempotency_key": {"type": "string", "maxLength": 200, "description": "optional; repeating a write with the same key returns the first write instead of adding another (use one per intended change, e.g. R-261109-1/3)"},
-             "session": {"type": "string", "description": "the session id from begin_answer; its role and branch apply. Without one, the write still respects other sessions' claims."},
+             "session": {"type": "string", "description": "the session id from begin_answer; its role and branch apply, and the result carries since_you_began. Without one, the write still respects other sessions' claims."},
              "body": {"type": "object", "description": "event body, e.g. {text} for a comment, {code,text} for an answer, {status} for a status, {id,type,title,body,status,refs} for item.create"}}},
+         "annotations": {"readOnlyHint": false, "destructiveHint": false}},
+        {"name": "what_can_i_do", "title": "What can I do on this node",
+         "description": "For a node of a defined kind (BQ-kinds-on-record): its kind and version, field values, each field's data class, and every declared action with whether you may take it and why not. Ask before acting (D-ontology).",
+         "inputSchema": {"type": "object", "required": ["node"], "properties": {
+             "node": {"type": "string"}, "session": {"type": "string", "description": "the session from begin_answer (its Brief applies)"}}},
+         "annotations": {"readOnlyHint": true}},
+        {"name": "run_action", "title": "Take a declared action",
+         "description": "Take one action a node's kind declares (set a field, change status, link, add a child), if you hold the switch it needs. High-risk actions are a person's click in Studio. input: {value} for a set_field without a fixed value, {target} for link, {id, title, fields} for add_child.",
+         "inputSchema": {"type": "object", "required": ["node", "action", "session"], "properties": {
+             "node": {"type": "string"}, "action": {"type": "string"}, "input": {"type": "object"},
+             "session": {"type": "string", "description": "the session from begin_answer"}}},
          "annotations": {"readOnlyHint": false, "destructiveHint": false}}
     ])
 }
@@ -157,6 +183,10 @@ pub fn import_docs(args: &Value) -> Result<Vec<(String, Value)>, String> {
         if !ok_id { return Err(format!("docs[{i}].doc_id is not a Studio doc id")); }
         if ev.get("ts").and_then(Value::as_str).is_none() || ev.get("kind").and_then(Value::as_str).is_none() {
             return Err(format!("docs[{i}].event needs ts and kind"));
+        }
+        let (kind, item) = (ev.get("kind").and_then(Value::as_str).unwrap_or(""), ev.get("item").and_then(Value::as_str));
+        if let Some(e) = crate::authorship::connector_code_refusal(kind, item, ev.get("body").unwrap_or(&Value::Null)) {
+            return Err(format!("docs[{i}]: {e}"));
         }
         out.push((id.to_string(), ev.clone()));
     }
@@ -193,11 +223,35 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             text_result(json!({"active": g.active(now), "now": iso(now)}), false)
         }
         "begin_answer" => begin_answer(hub, login, key, args, now),
+        "read_item" => {
+            let id = args.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            if id.is_empty() { return text_result(json!({"error": "id is required"}), true); }
+            let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+            match crate::catchup::item_view(docs.iter().filter_map(|d| d.get("event")), id) {
+                Some(mut v) => {
+                    // BQ-term-dating rule 7: what this record's changed words meant on its date
+                    let t = crate::terms::Terms::fold(docs.iter().filter_map(|d| d.get("event")));
+                    let text = [v.get("title"), v.get("body")].iter().filter_map(|x| x.and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
+                    let notes = t.notes(&text, v.get("created").and_then(Value::as_str).unwrap_or(""));
+                    if !notes.is_empty() { v["words_on_its_date"] = json!(notes); }
+                    text_result(v, false)
+                }
+                None => text_result(json!({"error": format!("{id} isn't on the record, or you can't read it")}), true),
+            }
+        }
+        "ai_routing" => text_result(crate::model_port::table(&hub.model_routing()), false),
+        // BQ-connector-flows: a run needs the network, so the hub Worker answers it before this point
+        "run_flow" => text_result(json!({"error": "run_flow runs on the hub Worker; this copy of the hub can't fetch or call AI services"}), true),
         "in_flight" => {
             let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
             let briefs = crate::briefs::State::fold(docs.iter().filter_map(|d| d.get("event")));
-            text_result(briefs.in_flight(&hub.guard(), now, |_| true), false)
+            let mut v = briefs.in_flight(&hub.guard(), now, |_| true);
+            // BQ-resource-ledger: each Brief's use against its budget, and the week's total
+            let ledger = crate::ledger::State::fold(docs.iter().filter_map(|d| d.get("event")));
+            ledger.annotate(&mut v, &briefs.briefs.keys().cloned().collect::<Vec<_>>(), &hub.guard(), now);
+            text_result(v, false)
         }
+        "what_can_i_do" | "run_action" => kinds_tool(hub, login, key, name, args, now),
         "end_answer" => {
             let session = args.get("session").and_then(Value::as_str).unwrap_or("");
             let g = hub.guard();
@@ -218,7 +272,17 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             let after = args.get("after").and_then(Value::as_u64).unwrap_or(0) as usize;
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, 200) as usize;
             // A1 d: a member gets only the spaces they were given and their own writes
-            let (events, next, total, skipped) = hub.studio_events_for(login, after, limit, now);
+            let (mut events, next, total, skipped) = hub.studio_events_for(login, after, limit, now);
+            // BQ-term-dating rule 7: an old event that uses a word whose meaning has since changed says what it meant then
+            let (all, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+            let t = crate::terms::Terms::fold(all.iter().filter_map(|d| d.get("event")));
+            if !t.changes.is_empty() {
+                for d in events.iter_mut() {
+                    let Some(e) = d.get("event") else { continue };
+                    let notes = t.notes(&crate::terms::event_text(e), e.get("ts").and_then(Value::as_str).unwrap_or(""));
+                    if !notes.is_empty() { d["words_on_its_date"] = json!(notes); }
+                }
+            }
             // F-55: say what was skipped, so nobody guesses (a key's first fact is its identity, not a Studio event)
             text_result(json!({"events": events, "next": next, "total": total, "skipped_non_studio": skipped,
                 "note": "Events that are not Studio events (e.g. a key's identity fact) are skipped and counted in skipped_non_studio. Private items are never in this shared record: they are kept apart, encrypted, and only read_private serves them to their owner."}), false)
@@ -230,6 +294,13 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
             }
             let body = match args.get("body") { Some(b) if b.is_object() => b.clone(), _ => return text_result(json!({"error": "body must be an object"}), true) };
             let item = args.get("item").cloned().unwrap_or(Value::Null);
+            if let Some(e) = crate::authorship::connector_code_refusal(kind, item.as_str(), &body) {
+                return text_result(json!({"error": e, "refused": true}), true);
+            }
+            // BQ-resource-ledger: a usage entry holds amounts only
+            if let Err(e) = crate::ledger::check_entry(kind, &body) {
+                return text_result(json!({"error": e, "refused": true}), true);
+            }
             // A1 d: members write only inside the spaces they were given; only owners grant access
             let subject = if kind == "item.create" { body.get("id").and_then(Value::as_str).map(str::to_string) } else { item.as_str().map(str::to_string) };
             if let Err(e) = hub.access().check_write(login, kind, subject.as_deref()) {
@@ -248,7 +319,12 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                     return text_result(json!({"error": e, "refused": true, "teamspace_refused": true}), true);
                 }
             }
-            if kind != "item.create" && !crate::profiles::KINDS.contains(&kind) && !crate::access::KINDS.contains(&kind) && !crate::teamspaces::KINDS.contains(&kind) && !item.is_string() {
+            // BQ-connector-flows: flow steps and wires carry their board and id in the body, with no item
+            let flow_kind = matches!(kind, "flow.node" | "flow.wire");
+            if flow_kind {
+                if let Err(e) = crate::flows::check_event(kind, &body) { return text_result(json!({"error": e, "refused": true}), true); }
+            }
+            if kind != "item.create" && !flow_kind && !crate::profiles::KINDS.contains(&kind) && !crate::access::KINDS.contains(&kind) && !crate::teamspaces::KINDS.contains(&kind) && !item.is_string() {
                 return text_result(json!({"error": "item is required for this kind"}), true);
             }
             if kind == "item.create" && body.get("id").and_then(Value::as_str).is_none() {
@@ -283,6 +359,19 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                 if let Err(reason) = briefs.check_session_write(b, kind, item.as_str()) {
                     return text_result(json!({"error": reason, "refused": true, "brief": briefs.notice(b, "")}), true);
                 }
+                // BQ-resource-ledger: a Brief whose budget is used up stops its session like a pause
+                let ledger = hub.ledger();
+                if let Err(reason) = ledger.check_session_write(b, kind, item.as_str(), &body, &guard, now) {
+                    let mut n = briefs.notice(b, ""); n["ledger"] = ledger.line(b, &guard, now);
+                    return text_result(json!({"error": reason, "refused": true, "brief": n}), true);
+                }
+            }
+            // BQ-kinds-on-record: kind definitions (who may define, the sealed box, data classes) and nodes of defined kinds
+            {
+                let probe = json!({"kind": kind, "item": item, "body": body, "branch": branch, "author": {"id": format!("github:{login}")}});
+                if let Some(e) = hub.kinds().refusal(&hub.access(), &probe, agent_writer(&briefs, my_brief.as_ref().map(|b| b.0.as_str()))) {
+                    return text_result(json!({"error": e, "refused": true, "kinds_refused": true}), true);
+                }
             }
             // F-47: say when the target isn't known here, so a typo or an unsynced item doesn't pass silently
             let warning = match (kind, item.as_str()) {
@@ -300,7 +389,16 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
                 Ok(made) => {
                     let mut r = json!({"written": studio_doc_id(&made.last().map(|e| e.id.clone()).unwrap_or_default())});
                     if let Some(w) = warning { r["warning"] = json!(w); }
-                    if let Some((b, since)) = &my_brief { r["brief"] = hub.briefs().notice(b, since); }
+                    if let Some((b, since)) = &my_brief {
+                        r["brief"] = hub.briefs().notice(b, since);
+                        let line = hub.ledger().line(b, &hub.guard(), now);
+                        if line["state"] == "warn" || line["state"] == "stop" { r["brief"]["ledger"] = line; }
+                    }
+                    // BQ-session-sync C: rules, decisions and answers on claimed items written since this session began
+                    if let Some(c) = session.and_then(|sid| hub.guard().claims.get(sid).cloned()) {
+                        let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+                        r["since_you_began"] = crate::catchup::since_you_began(docs.iter().filter_map(|d| d.get("event")), &c.session, &c.since, &c.items);
+                    }
                     text_result(r, false)
                 }
                 Err(e) => text_result(json!({"error": format!("{e:?}")}), true),
@@ -308,6 +406,51 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
         }
         _ => text_result(json!({"error": format!("unknown tool {name}")}), true),
     }
+}
+
+/// The connector is the agent path (361b a): it may define kinds only for an open Brief whose limits name kinds
+/// (407c a: limits.touch lists "kinds"), so a Brief about something else never lets an agent change kinds.
+fn agent_writer<'a>(briefs: &crate::briefs::State, brief: Option<&'a str>) -> crate::kinds::Writer<'a> {
+    let names_kinds = |b: &crate::briefs::Brief| b.limits.get("touch").and_then(Value::as_array)
+        .is_some_and(|t| t.iter().any(|x| x.as_str().is_some_and(|x| x.trim().eq_ignore_ascii_case("kinds"))));
+    let open = brief.is_some_and(|b| briefs.get(b).is_some_and(names_kinds) && briefs.halted(b).is_none());
+    crate::kinds::Writer::Agent { brief_open: open, brief }
+}
+
+/// BQ-kinds-on-record: what_can_i_do and run_action. run_action writes what the kind declares, each write checked by
+/// the same rules as write_event (teamspaces, kinds), on the node's own branch.
+fn kinds_tool(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now: i64) -> Value {
+    let node = args.get("node").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let session = args.get("session").and_then(Value::as_str);
+    let guard = hub.guard();
+    let briefs = hub.briefs();
+    let brief = session.and_then(|sid| guard.claims.get(sid)).and_then(|c| c.brief.clone());
+    let writer = agent_writer(&briefs, brief.as_deref());
+    let (kinds, acc) = (hub.kinds(), hub.access());
+    if !acc.visible(login, &json!({"kind": "status", "item": node, "body": {}})) {
+        return text_result(json!({"error": format!("{node} isn't a node of a defined kind you can read")}), true);
+    }
+    if name == "what_can_i_do" {
+        return match kinds.what_can_i_do(&acc, login, &node, writer) { Ok(v) => text_result(v, false), Err(e) => text_result(json!({"error": e}), true) };
+    }
+    let Some(sid) = session else { return text_result(json!({"error": "run_action needs the session from begin_answer"}), true) };
+    if let Some(b) = &brief { if let Err(e) = briefs.check_session_write(b, "status", Some(&node)) { return text_result(json!({"error": e, "refused": true}), true); } }
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    let input = args.get("input").cloned().unwrap_or(json!({}));
+    let writes = match kinds.plan_action(&acc, login, &node, action, &input, writer) { Ok(w) => w, Err(e) => return text_result(json!({"error": e, "refused": true}), true) };
+    let branch = kinds.node(&node).map(|n| n.branch.clone()).unwrap_or_else(|| "main".into());
+    let mut written = Vec::new();
+    for (i, (k, item, body)) in writes.into_iter().enumerate() {
+        let probe = json!({"kind": k, "item": item, "body": body, "branch": branch, "author": {"id": format!("github:{login}")}});
+        if let Some(Err(e)) = acc.teams_decide(&probe) { return text_result(json!({"error": e, "refused": true, "written": written}), true); }
+        if let Some(e) = kinds.refusal(&acc, &probe, writer) { return text_result(json!({"error": e, "refused": true, "written": written}), true); }
+        let idem = format!("{sid}/{node}/{action}/{}/{i}", iso(now));
+        match write_studio(hub, login, key, &k, item, body, &branch, Some(&idem), now) {
+            Ok(doc) => written.push(doc),
+            Err(e) => return text_result(json!({"error": e, "written": written}), true),
+        }
+    }
+    text_result(json!({"done": action, "node": node, "written": written}), false)
 }
 
 /// Link (or, with `unlink`, unlink) an email sign-in to the caller's own account (F-two-accounts-one-person).
@@ -372,6 +515,12 @@ fn begin_answer(hub: &mut Hub, login: &str, key: &KeyPair, args: &Value, now: i6
             return text_result(json!({"error": format!("{b} is {} (by {} at {}): don't start. Ask whoever runs agents to resume it.", h.status, h.status_by, h.status_ts),
                 "refused": true, "brief": hub.briefs().notice(b, "")}), true);
         }
+        // BQ-resource-ledger: nor on one whose budget is used up
+        let line = hub.ledger().line(b, &hub.guard(), now);
+        if line["state"] == "stop" {
+            return text_result(json!({"error": format!("{b}'s budget is used up: don't start. Ask its owner to extend it (meta.allowance)."),
+                "refused": true, "brief": {"id": b, "ledger": line}}), true);
+        }
     }
     let fp = guard::fingerprint(message);
     let g = hub.guard();
@@ -385,19 +534,34 @@ fn begin_answer(hub: &mut Hub, login: &str, key: &KeyPair, args: &Value, now: i6
             return text_result(json!({"error": e}), true);
         }
     }
-    let mut body = json!({"session": session, "role": role, "items": mine, "fingerprint": fp, "branch": branch, "until_ms": now + minutes * 60_000});
+    // BQ-reply-number-reserve: the next free reply id is held by this session (its claim records it), so the next
+    // begin_answer skips it and nobody else may create it while this session runs
+    let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
+    let evs: Vec<&Value> = docs.iter().filter_map(|d| d.get("event")).collect();
+    let day = iso(now);
+    let next_reply = crate::catchup::next_free_reply(evs.iter().copied(), &format!("{}{}{}", &day[2..4], &day[5..7], &day[8..10]), g.reply_holds());
+    let mut body = json!({"session": session, "role": role, "items": mine, "fingerprint": fp, "branch": branch, "until_ms": now + minutes * 60_000, "reply_hold": next_reply});
     if let Some(b) = &brief { body["brief"] = json!(b); }
     if let Err(e) = write_studio(hub, login, key, "session.claim", Value::Null, body, "main", Some(&format!("{session}/claim")), now) {
         return text_result(json!({"error": e}), true);
     }
     // BQ-hub-short-mode (137b a): the digest is ~7k tokens, so it comes back only when asked for.
     let mut r = json!({"session": session, "role": role, "branch": branch, "claimed": mine, "until": iso(now + minutes * 60_000), "locked_by_others": locked});
+    // BQ-process-fixes 2 and 6: the next free reply number, and what other sessions (or forks) wrote since this chat's last reply
+    {
+        r["next_reply"] = json!(next_reply);
+        r["next_reply_held"] = json!("held for this session until end_answer or the claim runs out; use it for your reply");
+        if let Some(last) = args.get("last_reply").and_then(Value::as_str).filter(|x| !x.is_empty()) {
+            r["catch_up"] = crate::catchup::since(evs.iter().copied(), last);
+        }
+    }
     if let Some(b) = &brief {
         let mut n = hub.briefs().notice(b, "");
         if let Some(x) = hub.briefs().get(b) {
             n["goal"] = json!(x.goal); n["done_means"] = json!(x.done_means); n["limits"] = x.limits.clone();
             n["budget"] = json!(x.budget); n["deadline"] = json!(x.deadline);
             if let Some(r) = &x.redirect { n["redirect"] = json!({"text": r.text, "by": r.by, "at": r.ts}); }
+            n["ledger"] = hub.ledger().line(b, &hub.guard(), now);
         }
         r["brief"] = n;
     }

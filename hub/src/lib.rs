@@ -60,6 +60,12 @@
 //!                            NODE_SECRET_STRIPE_TEST_WEBHOOK before anything is read; live-mode events are refused. A paid
 //!                            checkout writes payment.received + fee.charged (Nodach's fee) + fee.charged (Stripe's cost,
 //!                            from the balance transaction); charge.refunded writes refund. Retries record nothing new.
+//! BQ-two-device-confirm (hub_core::approvals): approvals count only once two of the approver's devices confirm.
+//! GET  /studio/api/approvals          → {approvals, device (this browser, if registered), approver, now}
+//! POST /studio/api/approvals/device   {label} registers this browser as a device (signed HttpOnly cookie); {forget:true}
+//! POST /studio/api/approvals/confirm  {item}: one confirm from this device; refusals 403 {refused:true} with the reason
+//! GET  /approvals/ready (Bearer token) → approved pull requests not merged yet (the approved-merge job)
+//! GET  /approvals/check?pr=N&sha=S    → {approved, id?, at?} (public: the deploy guard; never device names)
 //! GET  /studio/api/private  ?path=data/users/<you>/... → {events:[{doc_id,event}]}: your private items (I1, Q53 A)
 //! POST /studio/api/private  {path, doc_id, event}: one private event, sealed with your own key (hub_core::private)
 //! POST /studio/api/private/batch  {items:[{path, key, event}]}: up to 200 private events, checked whole (M1 d)
@@ -74,6 +80,8 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use std::cell::RefCell;
 use worker::*;
+
+mod code_host;
 
 /// The Studio page, its host shim and its genesis seed, built into the Worker (one file each in studio/).
 const STUDIO_HTML: &str = include_str!("../../studio/index.html");
@@ -590,8 +598,11 @@ impl Record {
 
     /// BQ-1 step 3: `budget` is the run's AI-call allowance (None: no limit, e.g. the hub owner's Developer profile) and
     /// how many calls this step has made. One answered item is one AI call; at the limit the step stops with the refusal.
-    async fn step_ai(&self, cfg: &serde_json::Value, items: Vec<serde_json::Value>, login: &str, budget: &mut AiBudget) -> std::result::Result<Vec<serde_json::Value>, String> {
-        let key = self.node_secret(cfg.get("secret").and_then(|v| v.as_str()).unwrap_or("GEMINI"))?;
+    /// BQ-ai-model-port: every call goes through the AI port, routed by `task` (default routine) and `data_class`
+    /// (default public; personal when the prompt carries vault values), and logged on LOG-ai-port; with `brief` set,
+    /// its measured usage lands on that Brief's ledger.
+    async fn step_ai(&self, cfg: &serde_json::Value, items: Vec<serde_json::Value>, login: &str, budget: &mut AiBudget, now: i64) -> std::result::Result<Vec<serde_json::Value>, String> {
+        use hub_core::model_port as mp;
         let model = cfg.get("model").and_then(|v| v.as_str()).unwrap_or("gemini-flash-latest");
         if !model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.') {
             return Err("model names are letters, digits, '-' and '.'".into());
@@ -599,6 +610,8 @@ impl Record {
         let prompt = cfg.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
         let set = cfg.get("set").and_then(|v| v.as_str()).unwrap_or("ai").to_string();
         let max = cfg.get("max_items").and_then(|v| v.as_u64()).unwrap_or(10).min(20) as usize;
+        let task = cfg.get("task").and_then(|v| v.as_str()).unwrap_or("routine");
+        let mut class = mp::DataClass::parse(cfg.get("data_class").and_then(|v| v.as_str()).unwrap_or("public"))?;
         // Private values for the prompt only (flows::with_vars), e.g. the owner's home area kept out of the record.
         let mut vars = serde_json::Map::new();
         if let Some(o) = cfg.get("vars").and_then(|v| v.as_object()) {
@@ -609,54 +622,40 @@ impl Record {
                 vars.insert(k.clone(), serde_json::json!(val));
             }
         }
-        // Busy models (429, 500, 502-504, 520-524, 529, network errors: flows::ai_retryable) are retried after a pause, then the lighter model is tried (F-75): Gemini's
-        // free tier answers "high demand" often enough that one refusal shouldn't stop a whole flow.
-        let mut models = vec![model.to_string()];
-        if model != "gemini-flash-lite-latest" { models.push("gemini-flash-lite-latest".into()); }
+        if !vars.is_empty() { class = class.max(mp::DataClass::Personal); }
+        // BQ-ai-free-routes: caps are judged in this month, and each answered call counts at once
+        let mut routing = self.hub.borrow().as_ref().unwrap().model_routing().at(now);
+        let brief = cfg.get("brief").and_then(|v| v.as_str()).map(str::to_string);
         let mut out = vec![];
-        let mut used: Option<String> = None;
         for (i, mut it) in items.into_iter().enumerate() {
             if i < max {
                 if budget.left.is_some_and(|l| budget.used >= l) { return Err(hub_core::usage::REFUSAL.to_string()); }
-                let body = serde_json::json!({"contents": [{"parts": [{"text": flows::render(prompt, &flows::with_vars(&it, &vars))}]}]}).to_string();
-                let mut last = String::new();
-                let mut text = None;
-                'models: for m in models.iter().skip_while(|m| used.as_ref().is_some_and(|u| u != *m)) {
-                    for attempt in 0..2 {
-                        if attempt > 0 { worker::Delay::from(std::time::Duration::from_millis(1500)).await; }
-                        match self.ai_call(m, &key, &body).await {
-                            Ok(t) => { text = Some(t); used = Some(m.clone()); break 'models; }
-                            Err((status, msg)) => {
-                                last = format!("the AI ({m}) answered {status}: {msg}");
-                                if !flows::ai_retryable(status) { return Err(last); }
-                            }
-                        }
-                    }
-                }
-                let text = text.ok_or(format!("{last} (tried again and with the lighter model; try later)"))?;
+                let mut a = mp::ask(task, class.name(), &flows::render(prompt, &flows::with_vars(&it, &vars)))?;
+                a.brief = brief.clone();
+                a.prefer_model = Some(model.to_string());
+                if let Some(id) = it.get("id").and_then(|v| v.as_str()) { a.items.push(id.to_string()); }
+                let o = mp::run(self, &mut routing, a).await;
+                self.port_writes(o.writes, login, now);
+                let ans = o.answer?;
                 budget.used += 1;
-                if let Some(m) = it.as_object_mut() { m.insert(set.clone(), serde_json::json!(text)); }
+                if let Some(m) = it.as_object_mut() { m.insert(set.clone(), serde_json::json!(ans.text)); }
             }
             out.push(it);
         }
         Ok(out)
     }
 
-    async fn ai_call(&self, model: &str, key: &str, body: &str) -> std::result::Result<String, (u16, String)> {
-        let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
-        let e = |x: worker::Error| (0u16, x.to_string());
-        let h = Headers::new();
-        h.set("content-type", "application/json").map_err(e)?;
-        h.set("x-goog-api-key", key).map_err(e)?;
-        let mut init = RequestInit::new();
-        init.with_method(Method::Post).with_headers(h).with_body(Some(worker::wasm_bindgen::JsValue::from_str(body)));
-        let mut r = Fetch::Request(Request::new_with_init(&url, &init).map_err(e)?).send().await.map_err(e)?;
-        let status = r.status_code();
-        let v: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
-        if !(200..300).contains(&status) {
-            return Err((status, v.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("").to_string()));
+    /// The AI port's log lines and usage entries, written as the flow runner (the log node is made once, first).
+    fn port_writes(&self, writes: Vec<(String, Option<String>, serde_json::Value)>, login: &str, now: i64) {
+        use hub_core::model_port as mp;
+        for (kind, item, body) in writes {
+            if item.as_deref() == Some(mp::LOG_ID) && !self.hub.borrow().as_ref().unwrap().knows_item(mp::LOG_ID) {
+                let _ = self.runner_write("item.create", None, mp::log_item(), login, now);
+            }
+            if let Err(e) = self.runner_write(&kind, item.as_deref(), body, login, now) {
+                self.log(now, "/ai-port", "write", &format!("failed: {}", e.chars().take(100).collect::<String>()), item.as_deref().unwrap_or(""));
+            }
         }
-        Ok(v.pointer("/candidates/0/content/parts/0/text").and_then(|t| t.as_str()).unwrap_or("").trim().to_string())
     }
 
     async fn step_post(&self, cfg: &serde_json::Value, items: Vec<serde_json::Value>, login: &str, now: i64) -> std::result::Result<Vec<serde_json::Value>, String> {
@@ -698,12 +697,13 @@ impl Record {
         docs.into_iter().filter_map(|d| d.get("event").cloned()).collect()
     }
 
-    /// The hub's hourly wake-up (S3): Durable Object alarms need no cron, route or account. Set if missing.
+    /// The hub's wake-up (S3): Durable Object alarms need no cron, route or account. Set if missing. Every 10 minutes
+    /// since BQ-code-host-port (a minute past each 10-minute mark); the hourly work still runs once an hour.
     async fn ensure_alarm(&self) -> Result<()> {
         let st = self.state.storage();
         if st.get_alarm().await?.is_none() {
             let now = Date::now().as_millis() as i64;
-            st.set_alarm(3_600_000 - now.rem_euclid(3_600_000) + 60_000).await?;   // a minute past the next hour
+            st.set_alarm(code_host::next_tick(now)).await?;
         }
         Ok(())
     }
@@ -844,19 +844,53 @@ impl Record {
         };
         let mut outs: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
         let (mut steps, mut failed) = (vec![], false);
+        let mut waiting: Option<String> = None;
         for id in &order {
             let node = flow.nodes[id].clone();
-            if failed {
-                steps.push(serde_json::json!({"id": id, "step": node.step, "skipped": true}));
+            if failed || waiting.is_some() {
+                let why = if failed { "skipped" } else { "waiting" };
+                steps.push(serde_json::json!({"id": id, "step": node.step, why: true}));
                 continue;
             }
+            // the start step of a resumed run takes the items its ask holds; others take their inputs
             let input: Vec<serde_json::Value> = flows::inputs_of(&flow, id).iter()
                 .flat_map(|i| outs.get(i).cloned().unwrap_or_default()).take(flows::MAX_ITEMS).collect();
+            // BQ-connector-flows slice 2 (446c a): a person or approval step asks, waits, or lets the run go on
+            if flows::HOLD_STEPS.contains(&node.step.as_str()) {
+                let decided = {
+                    let h = self.hub.borrow();
+                    let acc = h.as_ref().unwrap().access();
+                    flows::hold(&evs, &|l: &str| acc.is_owner(l), board, &node, &input)
+                };
+                match decided {
+                    flows::Hold::Ask { id: ask, body } => {
+                        if let Err(e) = self.runner_write("item.create", None, body, login, now) {
+                            failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "error": e}));
+                        } else {
+                            steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "waiting": true, "ask": ask}));
+                            waiting = Some(ask);
+                        }
+                    }
+                    flows::Hold::Wait { id: ask, who } => {
+                        steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "waiting": true, "ask": ask, "who": who}));
+                        waiting = Some(ask);
+                    }
+                    flows::Hold::Pass { id: ask, items, by } => {
+                        let _ = self.runner_write("status", Some(&ask), serde_json::json!({"status": "closed", "text": format!("answered by {by}; the flow went on")}), login, now);
+                        steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "count": items.len(), "ask": ask, "by": by}));
+                        outs.insert(id.clone(), items);
+                    }
+                    flows::Hold::No { id: ask, why } => {
+                        failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "ask": ask, "error": why}));
+                    }
+                }
+                continue;
+            }
             let got = match node.step.as_str() {
                 "fetch" => self.step_fetch(&node.config).await,
                 "filter" => flows::filter(input, &node.config),
                 "calc" => flows::calc(input, &node.config),
-                "ai" => self.step_ai(&node.config, input, login, &mut budget).await,
+                "ai" => self.step_ai(&node.config, input, login, &mut budget, now).await,
                 "post" => self.step_post(&node.config, input, login, now).await,
                 other => Err(format!("unknown step {other}")),
             };
@@ -871,8 +905,13 @@ impl Record {
                 }
             }
         }
+        // the one step model (447a a) on every step of the run record
+        for st in steps.iter_mut() {
+            if let Some(n) = st.get("id").and_then(|v| v.as_str()).and_then(|id| flow.nodes.get(id)) { st["model"] = flows::step_model(n); }
+        }
         let mut summary = serde_json::json!({"board": board, "start": start, "ok": !failed, "by": login, "steps": steps,
             "usage": us::usage_body(&scope, 1, budget.used)});
+        if let Some(ask) = &waiting { summary["waiting_on"] = serde_json::json!(ask); }
         if refused_limit { summary["refused_limit"] = serde_json::json!(true); summary["error"] = serde_json::json!(us::REFUSAL); }
         if let Some(sl) = slot { summary["slot"] = serde_json::json!(sl); }
         let _ = self.runner_write("flow.run", None, summary.clone(), login, now);
@@ -907,6 +946,25 @@ impl Record {
 
     fn connector_key(&self) -> Result<KeyPair> {
         Ok(KeyPair::from_seed(self.seed_bytes(self.active_seed("CONNECTOR_SEED"))?))
+    }
+
+    /// BQ-two-device-confirm: the keys confirms and device cookies are signed with, from the active session seed.
+    fn approval_keys(&self) -> Option<([u8; 32], [u8; 32])> {
+        self.secret_opt(self.active_seed("CONNECTOR_SEED")).map(|s| (hub_core::approvals::confirm_key(&s), hub_core::approvals::device_key(&s)))
+    }
+
+    /// This browser's registered device for `login`: (device id, label), from its signed cookie.
+    fn device_of(&self, req: &Request, login: &str) -> Option<(String, String)> {
+        let (_, dk) = self.approval_keys()?;
+        let header = req.headers().get("cookie").ok().flatten()?;
+        let c = session::cookie_value(&header, hub_core::approvals::DEVICE_COOKIE)?;
+        hub_core::approvals::verify_device(&dk, &c, login)
+    }
+
+    /// The approvals as the record holds them now (confirms checked against the hub's key).
+    fn approvals_state(&self) -> Option<hub_core::approvals::State> {
+        let (ck, _) = self.approval_keys()?;
+        Some(self.hub.borrow().as_ref().unwrap().approvals(&ck))
     }
 
     /// The key new sessions and sign-in links are minted with.
@@ -1398,6 +1456,89 @@ impl Record {
                             }
                         }
                     }
+                    (Method::Get, "/studio/api/approvals", Some(l)) => {
+                        // BQ-two-device-confirm: every approval with its review link, checks, tests and confirms, plus
+                        // whether this browser is one of your registered devices
+                        match self.approvals_state() {
+                            None => json_status(&serde_json::json!({"error": "the hub has no signing seed yet"}), 503)?,
+                            Some(st) => {
+                                let device = self.device_of(req, &l).map(|(id, label)| serde_json::json!({"id": id, "label": label}));
+                                let approver = self.hub.borrow().as_ref().unwrap().access().is_owner(&l);
+                                json_status(&serde_json::json!({"approvals": st.list(), "device": device, "approver": approver, "now": mcp::iso(now), "now_ms": now}), 200)?
+                            }
+                        }
+                    }
+                    (Method::Post, "/studio/api/approvals/device", Some(l)) => {
+                        // register this browser as one of your devices: {label}; the hub picks the id and signs the cookie
+                        if req.headers().get(session::CSRF_HEADER).ok().flatten().as_deref() != Some("1") {
+                            json_status(&serde_json::json!({"error": "missing x-nodach-studio header"}), 403)?
+                        } else {
+                            let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
+                            let label = body.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                            let forget = body.get("forget").and_then(|v| v.as_bool()).unwrap_or(false);
+                            match (forget, self.approval_keys()) {
+                                (true, _) => {
+                                    self.log(now, "/studio/api/approvals/device", "forget device", "ok", &l);
+                                    with_cookies(json_status(&serde_json::json!({"device": null}), 200)?, &[hub_core::approvals::device_set_cookie(None)])?
+                                }
+                                (false, None) => json_status(&serde_json::json!({"error": "the hub has no signing seed yet"}), 503)?,
+                                (false, Some((_, dk))) => match hub_core::approvals::mint_device(&dk, &l, &random_hex(16)?, label) {
+                                    None => json_status(&serde_json::json!({"error": "name this device (letters, digits, spaces; up to 24), e.g. Phone"}), 400)?,
+                                    Some(v) => {
+                                        let (id, label) = hub_core::approvals::verify_device(&dk, &v, &l).unwrap_or_default();
+                                        self.log(now, "/studio/api/approvals/device", "register device", "ok", &l);
+                                        with_cookies(json_status(&serde_json::json!({"device": {"id": id, "label": label}}), 200)?,
+                                            &[hub_core::approvals::device_set_cookie(Some(&v))])?
+                                    }
+                                },
+                            }
+                        }
+                    }
+                    (Method::Post, "/studio/api/approvals/confirm", Some(l)) => {
+                        // one confirm from this device: {item}. The hub decides (hub_core::approvals) and writes the
+                        // signed confirm itself; the page never sends a device id
+                        if req.headers().get(session::CSRF_HEADER).ok().flatten().as_deref() != Some("1") {
+                            json_status(&serde_json::json!({"error": "missing x-nodach-studio header"}), 403)?
+                        } else {
+                            let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
+                            let item = body.get("item").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            match (self.approvals_state(), self.approval_keys()) {
+                                (Some(st), Some((ck, _))) => {
+                                    let device = self.device_of(req, &l);
+                                    let approver = self.hub.borrow().as_ref().unwrap().access().is_owner(&l);
+                                    match st.decide(&item, &l, device.as_ref().map(|d| d.0.as_str()), approver, now) {
+                                        Err(e) => {
+                                            self.log(now, "/studio/api/approvals/confirm", "confirm", "refused", &l);
+                                            json_status(&serde_json::json!({"error": e, "refused": true}), 403)?
+                                        }
+                                        Ok(step) => {
+                                            let (dev, label) = device.unwrap_or_default();
+                                            let sha = st.get(&item).map(|a| a.sha().to_string()).unwrap_or_default();
+                                            let c = hub_core::approvals::Confirm { login: l.clone(), device: dev, label, sha, at: now };
+                                            let (n, note) = match &step { hub_core::approvals::Step::Second => (2, String::new()),
+                                                hub_core::approvals::Step::First { restarted } => (1, restarted.as_ref().map(|r| format!(" {r}")).unwrap_or_default()) };
+                                            let ev = serde_json::json!({"ts": mcp::iso(now), "kind": "comment", "item": item, "branch": "main",
+                                                "body": c.body(&ck, &item, n, &note), "author": {"id": format!("github:{l}")}, "via": "approvals"});
+                                            let key = self.connector_key()?;
+                                            let made = self.hub.borrow_mut().as_mut().unwrap().write(&key, "approvals", ev, now)
+                                                .map_err(|e| Error::RustError(format!("{e:?}")))?;
+                                            self.persist(&made)?;
+                                            self.log(now, "/studio/api/approvals/confirm", "confirm", if n == 2 { "approved" } else { "first" }, &l);
+                                            // BQ-code-host-port: the second confirm merges now, through the port, not on GitHub's timer
+                                            let merge = if n == 2 {
+                                                let (m, soon) = self.code_host_pass(now, false).await;
+                                                if soon { self.code_host_soon().await; }
+                                                m
+                                            } else { serde_json::Value::Null };
+                                            let a = self.approvals_state().and_then(|s| s.get(&item).cloned());
+                                            json_status(&serde_json::json!({"step": n, "note": note.trim(), "approval": a, "merge": merge}), 200)?
+                                        }
+                                    }
+                                }
+                                _ => json_status(&serde_json::json!({"error": "the hub has no signing seed yet"}), 503)?,
+                            }
+                        }
+                    }
                     (Method::Get, "/studio/api/events", Some(l)) => {
                         let q = |k: &str| url.query_pairs().find(|(a, _)| a == k).and_then(|(_, v)| v.parse::<usize>().ok());
                         let (events, next, total, _) = self.hub.borrow().as_ref().unwrap().studio_events_for(&l, q("after").unwrap_or(0), q("limit").unwrap_or(500).clamp(1, 2000), now);
@@ -1436,8 +1577,13 @@ impl Record {
                             let team_refused = hub_core::authorship::teamspace_refusal(&self.hub.borrow().as_ref().unwrap().access(), &ev);
                             // B-profile-windows: the event's author.profile must agree with the window and be the author's
                             let wrong_profile = hub_core::authorship::write_profile_refusal(&self.hub.borrow().as_ref().unwrap().profiles(), &l, profile_hdr.as_deref(), &ev);
+                            // BQ-kinds-on-record: kind definitions and nodes of defined kinds (a person's write from Studio)
+                            let kinds_refused = { let h = self.hub.borrow(); let h = h.as_ref().unwrap(); h.kinds().refusal(&h.access(), &ev, hub_core::kinds::Writer::Person) };
                             if !valid_doc_id(&doc_id) || !ok_ev {
                                 json_status(&serde_json::json!({"error": "need {doc_id, event:{kind, ts, ...}}"}), 400)?
+                            } else if let Some(e) = kinds_refused {
+                                self.log(now, "/studio/api/events", &kind, "refused: kinds", &l);
+                                json_status(&serde_json::json!({"error": e, "refused": true, "kinds_refused": true}), 403)?
                             } else if let Some(e) = wrong_profile {
                                 self.log(now, "/studio/api/events", &kind, "profile mismatch", &l);
                                 json_status(&serde_json::json!({"error": e, "refused": true, "profile_mismatch": true}), 403)?
@@ -1601,6 +1747,22 @@ impl Record {
                         self.log(now, "/mcp", &tool, "ok", &login);
                         let v = self.read_log(limit)?;
                         Some(serde_json::json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": v.to_string()}], "structuredContent": v, "isError": false}}))
+                    } else if tool == "run_flow" && m.get("id").is_some() {
+                        // BQ-connector-flows (442a a): an agent runs a flow the way Studio's Run button does, owners only
+                        let args = m.pointer("/params/arguments").cloned().unwrap_or_default();
+                        let board = args.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
+                        let start = args.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let owner = self.hub.borrow().as_ref().unwrap().access().is_owner(&login);
+                        let v = if !owner {
+                            mcp::tool_result(serde_json::json!({"error": "running flows is for owners for now", "refused": true}), true)
+                        } else if start.is_empty() {
+                            mcp::tool_result(serde_json::json!({"error": "start: the id of the step to run from"}), true)
+                        } else {
+                            let res = self.run_flow(&board, &start, &login, now, None, None).await?;
+                            let failed = !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                            mcp::tool_result(res, failed)
+                        };
+                        Some(serde_json::json!({"jsonrpc": "2.0", "id": m["id"], "result": v}))
                     } else if tool == "read_private" && m.get("id").is_some() {
                         // I1 + Q53 A: the connector is a grantee of its signed-in owner's Private tier (Sealed stays unreadable)
                         let on = self.env.var("CONNECTOR_PRIVATE_READ").map(|v| v.to_string()).unwrap_or_default() == "on";
@@ -1735,6 +1897,8 @@ impl Record {
                                 mcp::tool_result(serde_json::json!({"error": e, "refused": true, "profile_mismatch": true}), true)
                             } else if let Some(e) = team_refused(&docs) {
                                 mcp::tool_result(serde_json::json!({"error": e, "refused": true, "teamspace_refused": true}), true)
+                            } else if let Some(e) = { let h = self.hub.borrow(); let h = h.as_ref().unwrap(); hub_core::kinds::batch_refusal(&h.kinds(), &h.access(), &docs) } {
+                                mcp::tool_result(serde_json::json!({"error": e, "refused": true, "kinds_refused": true}), true)
                             } else if let Some(e) = refused(&docs) {
                                 mcp::tool_result(serde_json::json!({"error": e, "refused": true}), true)
                             } else {
@@ -1778,17 +1942,48 @@ impl Record {
     }
 }
 
+/// BQ-ai-model-port: the hub is where the AI port runs: secrets from NODE_SECRET_<name>, one HTTPS POST, a pause.
+impl hub_core::model_port::Transport for Record {
+    fn secret(&self, name: &str) -> Option<String> { flows::secret_var(name).and_then(|v| self.secret_opt(&v)) }
+    async fn post(&self, url: &str, headers: &[(&str, String)], body: String) -> std::result::Result<(u16, serde_json::Value), String> {
+        let e = |x: worker::Error| x.to_string();
+        let h = Headers::new();
+        for (k, v) in headers { h.set(k, v).map_err(e)?; }
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post).with_headers(h).with_body(Some(worker::wasm_bindgen::JsValue::from_str(&body)));
+        let mut r = Fetch::Request(Request::new_with_init(url, &init).map_err(e)?).send().await.map_err(e)?;
+        let status = r.status_code();
+        Ok((status, r.json().await.unwrap_or(serde_json::Value::Null)))
+    }
+    async fn pause(&self, ms: u64) { worker::Delay::from(std::time::Duration::from_millis(ms)).await; }
+}
+
 impl DurableObject for Record {
     fn new(state: State, env: Env) -> Self {
         Self { state, env, hub: RefCell::new(None), oauth: RefCell::new(None) }
     }
 
-    /// Hourly: run every scheduled start step that is due this UK hour and hasn't run in this slot yet.
+    /// Every 10 minutes: the code-host pass (BQ-code-host-port). Hourly: run every scheduled start step that is due
+    /// this UK hour and hasn't run in this slot yet.
     async fn alarm(&self) -> Result<Response> {
         self.load()?;
         let now = Date::now().as_millis() as i64;
         // next wake-up first, so a failed run can never stop the schedule
-        self.state.storage().set_alarm(3_600_000 - now.rem_euclid(3_600_000) + 60_000).await?;
+        self.state.storage().set_alarm(code_host::next_tick(now)).await?;
+        let (_, soon) = self.code_host_pass(now, true).await;
+        if soon { self.code_host_soon().await; }
+        let hour = now.div_euclid(3_600_000);
+        if self.state.storage().get::<i64>("hourly_hour").await.ok().flatten() == Some(hour) {
+            return Response::ok("code host only");
+        }
+        self.state.storage().put("hourly_hour", hour).await?;
+        // BQ-connector-flows (450c a): answered asks on carry-on steps go on by themselves, from the step that asked
+        let answered = { let evs = self.all_events(); let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access(); flows::answered_asks(&evs, &|l: &str| acc.is_owner(l)) };
+        for (board, step) in &answered {
+            let res = self.run_flow(board, step, "schedule", now, None, None).await?;
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            self.log(now, "/alarm", "carry-on", if ok { "ok" } else { "failed" }, step);
+        }
         let due = flows::due(&self.all_events(), now);
         for (board, start, slot) in &due {
             let res = self.run_flow(board, start, "schedule", now, Some(slot), None).await?;
@@ -1825,6 +2020,22 @@ impl DurableObject for Record {
         }
         let q = |k: &str| url.query_pairs().find(|(a, _)| a == k).and_then(|(_, v)| v.parse::<usize>().ok());
         match (req.method(), req.path().as_str()) {
+            // BQ-two-device-confirm: the deploy guard's question, public like the repository: is PR n at head sha
+            // approved on the hub from two devices? Only yes/no, the approval id and when; never device names.
+            (Method::Get, "/approvals/check") => {
+                let pr = url.query_pairs().find(|(a, _)| a == "pr").and_then(|(_, v)| v.parse::<u64>().ok()).unwrap_or(0);
+                let sha = url.query_pairs().find(|(a, _)| a == "sha").map(|(_, v)| v.to_string()).unwrap_or_default();
+                match self.approvals_state() {
+                    Some(st) => Response::from_json(&st.check_pr(pr, &sha)),
+                    None => Response::from_json(&serde_json::json!({"approved": false, "note": "no signing seed"})),
+                }
+            }
+            // what the approved-merge job acts on: approved pull requests not merged yet (token, like /pull)
+            (Method::Get, "/approvals/ready") if !self.can_read(&req) => Response::error("unauthorised", 401),
+            (Method::Get, "/approvals/ready") => {
+                let ready = self.approvals_state().map(|st| st.ready()).unwrap_or_default();
+                Response::from_json(&serde_json::json!({"ready": ready}))
+            }
             (Method::Get, "/status" | "/pull" | "/studio-export" | "/reliability") if !self.can_read(&req) => Response::error("unauthorised", 401),
             // P1 a (INC-261118-seed): what the watch job compares with its baseline. Counts and flags only, never content.
             (Method::Get, "/reliability") => Response::from_json(&self.reliability()?),
