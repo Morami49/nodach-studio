@@ -904,8 +904,14 @@ window.NodachK1 = (() => {
   });
 
   /* Pick each module's slot and keep its box running; called after every change to the record. */
+  let waitLoad = false;
   function sync(){
     if (!A) return;
+    // BQ-load-comb: boxes start once the page has loaded (the canvas library parsed), so a module's hello isn't timed
+    // against the page's own start-up; the record now arrives sooner, often while that is still going on
+    if (document.readyState !== "complete"){
+      if (!waitLoad){ waitLoad = true; addEventListener("load", () => { waitLoad = false; sync(); }, {once:true}); }
+      return; }
     const mods = off() ? new Map() : modules();
     for (const id of [...run.keys()]) if (!mods.has(id)) stop(id);
     for (const m of mods.values()){
