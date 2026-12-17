@@ -2,7 +2,7 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+<!-- BQ-load-comb: cytoscape (373 KB) no longer loads in the head; loadCy() fetches it only when the old map renderer runs -->
 <link rel="stylesheet" href="/studio/vendor/xyflow.css">
 <style>
 /* Layout: a drafting table. Top rail (branch, time, views) · banners · work surface · inspector on the right (sheet on phones). */
@@ -1359,6 +1359,15 @@ function renderBanners(){
 
 /* ---------------------------------------------------------------- map */
 let cy = null;
+// BQ-load-comb: the old renderer's library loads on first use, not in the page head (the Galaxy replaced it, W0)
+let cyP = null;
+function loadCy(){
+  if (window.cytoscape) return Promise.resolve(true);
+  return cyP = cyP || new Promise(res => { const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/cytoscape@3.30.2/dist/cytoscape.min.js";
+    sc.onload = () => { S.cyState = "ok"; res(true); }; sc.onerror = () => { S.cyState = "failed"; res(false); };
+    document.head.append(sc); });
+}
 const typeKey = t => t in TYPES ? t : "idea";
 function typeColor(t){ return css("--t-"+typeKey(t)); }
 function buildFilters(){
@@ -1380,7 +1389,14 @@ function renderMap(relayout){
   if (S.world) return renderWorld(relayout);
   if (window.NodachCanvas && !S.classicMap) return renderCanvas(relayout);
   $("#canvas").hidden = true; $("#cy").hidden = false;
-  if (!window.cytoscape){ $("#cy").innerHTML = '<p class="empty" style="padding:60px 16px">The map couldn\'t load. Use the List view; everything is there.</p>'; return; }
+  if (!window.cytoscape){
+    if (S.cyState !== "failed"){ $("#cy").innerHTML = '<p class="empty" style="padding:60px 16px">Loading the map…</p>';
+      // the canvas module announces itself (nodach-canvas-ready) or has failed by the window's load event: only if it
+      // didn't come, or the classic map is asked for, is cytoscape fetched; otherwise this was the moment before it arrived
+      const ready = window.NodachCanvas || document.readyState === "complete" ? Promise.resolve()
+        : new Promise(r => { addEventListener("nodach-canvas-ready", r, {once:true}); addEventListener("load", r, {once:true}); });
+      ready.then(() => window.NodachCanvas && !S.classicMap ? true : loadCy()).then(() => { if (S.view === "map") renderMap(true); }); return; }
+    $("#cy").innerHTML = '<p class="empty" style="padding:60px 16px">The map couldn\'t load. Use the List view; everything is there.</p>'; return; }
   const cols = ["lead","decision","question","finding","story","term","asset","idea"];
   const shown = [...F.items.values()].filter(i => S.filters.has(typeKey(i.type)));
   const ids = new Set(shown.map(i=>i.id)), els = [], perCol = {};
@@ -3304,12 +3320,18 @@ function teamsWorld(sys){
   navSection("teams", "spaces"); $("#subnav [data-sv=spaces]")?.setAttribute("aria-current", "true");
   renderMap(true);
 }
+let tsDirP = null;
 async function loadTsDir(force){
   // 114b a: the hub tells its owner which other teamspaces exist (id and name only) and any support access he has open
   if (!S.owner || !tsHere()) { S.tsDir = null; return; }
   if (!force && S.tsDir && Date.now() - S.tsDir.at < 15000) return;
-  try { const r = await fetch("/studio/api/teamspaces", {credentials:"same-origin", cache:"no-store"});
-        if (r.ok){ const v = await r.json(); S.tsDir = {at:Date.now(), others:Array.isArray(v.others) ? v.others : []}; } } catch {}
+  // BQ-load-comb: one call at a time; callers while it's out share it (6 calls at load became 1)
+  if (!force && tsDirP) return tsDirP;
+  const p = tsDirP = (async () => {
+    try { const r = await fetch("/studio/api/teamspaces", {credentials:"same-origin", cache:"no-store"});
+          if (r.ok){ const v = await r.json(); S.tsDir = {at:Date.now(), others:Array.isArray(v.others) ? v.others : []}; } } catch {}
+  })();
+  try { await p; } finally { if (tsDirP === p) tsDirP = null; }
 }
 async function requestSupport(ts, reason){
   if (!await write("support.access", ts, {teamspace:ts, reason})) return null;
@@ -4151,9 +4173,12 @@ async function signOut(){
       else if (!s.metadata.fromCache){ clearTimeout(timer); $("#conn").textContent = "waiting for genesis"; } },
     () => { clearTimeout(timer); $("#conn").textContent = "store unavailable"; });
   // Newest 1,000 changes, so the latest always show; older ones stay stored (checkpoints will fold them in).
-  db.collection("events").orderBy("ts","desc").limit(1000).onSnapshot(q => {
+  // BQ-load-comb: served by the hub, the host already holds the whole record after one pull, so the page takes all of
+  // it in one subscription; fetching 'older' pages again cost one more full round trip to the hub each.
+  const whole = !!window.__nodach?.standalone;
+  (whole ? db.collection("events").orderBy("ts","desc") : db.collection("events").orderBy("ts","desc").limit(1000)).onSnapshot(q => {
       S.shared = q.docs.map(d => ({_id:d.id, ...d.data()}));
-      S.windowFull = q.size >= 1000; if (S.windowFull) loadOlder(); mergeEvents(); refresh(); loadNames(); },
+      S.windowFull = !whole && q.size >= 1000; if (S.windowFull) loadOlder(); mergeEvents(); refresh(); loadNames(); },
     () => { $("#conn").textContent = "changes unavailable"; });
   if (privPath()) db.collection(privPath()).orderBy("ts","desc").limit(1000).onSnapshot(q => {
       S.priv = q.docs.map(d => ({_id:d.id, _private:true, ...d.data()})); mergeEvents(); refresh(); }, () => {});

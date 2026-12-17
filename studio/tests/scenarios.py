@@ -1276,7 +1276,7 @@ async def s48_live_member_lines(b):
 SHIM = HERE.parent / "standalone.js"
 
 
-async def open_hub_page(browser, docs, poll_ms=60000, fast_ms=600, me=None, width=1440, height=900):
+async def open_hub_page(browser, docs, poll_ms=60000, fast_ms=600, me=None, width=1440, height=900, vendor=False):
     """Studio as the hub serves it (D-171): the real host shim (standalone.js) over a stand-in hub API, so polling,
     sign-in and sign-out are the real code paths. docs: [{doc_id, event}]; append to H["docs"] to "write on the hub"."""
     import urllib.parse
@@ -1297,6 +1297,9 @@ async def open_hub_page(browser, docs, poll_ms=60000, fast_ms=600, me=None, widt
             return await route.fulfill(body=f"<!doctype html><title>{path}</title><p id=where>{path}</p>", content_type="text/html")
         if path == "/health":
             return await route.fulfill(body="ok test", content_type="text/plain")
+        if vendor and path.startswith("/studio/vendor/"):   # BQ-load-comb: the canvas library, as the hub serves it
+            f = PAGE.parent / "vendor" / path.rsplit("/", 1)[1]
+            if f.exists(): return await route.fulfill(body=f.read_bytes(), content_type="text/javascript" if f.suffix == ".js" else "text/css")
         if path == "/studio/api/me":
             return await js(me)
         if path == "/studio/api/genesis":
@@ -3937,6 +3940,44 @@ async def s_in_flight_briefs_done_stays_visible(b):
 
 SCENARIOS += [s_in_flight_briefs_done_stays_visible]
 
+
+async def s_load_comb_one_visit_few_requests(b):
+    """BQ-load-comb: Nowed opens Studio on a record of 4,200 events. The page fetches it in pages of 2000 (3 round trips,
+    not 9), takes the whole record in one subscription (no second pass for 'older' pages), asks for the teamspaces list
+    at most once, and doesn't load the old map library at all. Every event is folded: the version line counts them all.
+    (17 Dec: 13 event pages and 6 teamspaces calls took 17 s on production before the page showed the record.)"""
+    docs = [hub_doc(f"lc{i:05d}", "item.create" if i % 5 == 0 else "comment", None if i % 5 == 0 else f"LC-{i // 5 * 5}",
+                    {"id": f"LC-{i}", "type": "idea", "title": f"Node {i}", "body": "x", "refs": [], "status": "open"} if i % 5 == 0 else {"text": f"c{i}"},
+                    ts=f"2026-12-17T{(i // 3600) % 24:02d}:{(i // 60) % 60:02d}:{i % 60:02d}.000Z") for i in range(4200)]
+    p = await open_hub_page(b, docs, vendor=True)
+    for _ in range(40):
+        if "4200 changes" in await p.inner_text("#ver"): break
+        await p.wait_for_timeout(200)
+    ver = await p.inner_text("#ver")
+    gets = p.hub["gets"]
+    ts_calls = p.hub["visits"].count("/studio/api/teamspaces")
+    cy = await p.evaluate("!!window.cytoscape || !!document.querySelector('script[src*=cytoscape]')")
+    await shot(p, "s_load_comb-1-whole-record")
+    ok = "4200 changes" in ver and gets <= 4 and ts_calls <= 1 and not cy and not p.errors
+    return ok, f"version line '{ver}', event GETs {gets} (3 pages + one poll at most), teamspaces calls {ts_calls}, cytoscape loaded {cy}, errors {p.errors[:1]}"
+
+
+async def s_load_comb_old_map_loads_its_library_on_demand(b):
+    """BQ-load-comb: the old map renderer (cytoscape) no longer loads in the page head. When something does ask for it
+    (the classic map, or a page where the canvas can't load), the library is fetched then and the map draws."""
+    p = await open_hub_page(b, vendor=True, docs=[hub_doc("om1", "item.create", None, {"id": "D-om", "type": "decision", "title": "Old map node", "body": "x", "refs": [], "status": "open"})])
+    before = await p.evaluate("!!window.cytoscape")
+    await p.evaluate("S.classicMap = true; S.world = null; localStorage.setItem('studio.test.wholeGraph', '1'); show('map'); renderMap(true)")
+    for _ in range(40):
+        if await p.evaluate("!!window.cytoscape && !!document.querySelector('#cy canvas')"): break
+        await p.wait_for_timeout(250)
+    after = await p.evaluate("!!window.cytoscape && !!document.querySelector('#cy canvas')")
+    ok = not before and after and not p.errors
+    return ok, f"loaded before asked {before}, drawn after asked {after}, errors {p.errors[:1]}"
+
+
+SCENARIOS += [s_load_comb_one_visit_few_requests, s_load_comb_old_map_loads_its_library_on_demand]
+
 def scenario_id(name: str) -> str:
     """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item
     (G-test-names: s_k1_map_code_node → s_k1_map_code_node), so parallel sessions never race for the next number."""
@@ -4009,5 +4050,6 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
 
 
