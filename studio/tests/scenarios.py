@@ -3976,7 +3976,30 @@ async def s_load_comb_old_map_loads_its_library_on_demand(b):
     return ok, f"loaded before asked {before}, drawn after asked {after}, errors {p.errors[:1]}"
 
 
-SCENARIOS += [s_load_comb_one_visit_few_requests, s_load_comb_old_map_loads_its_library_on_demand]
+async def s_load_comb_k1_busy_page_keeps_working_version(b):
+    """BQ-load-comb: the record now arrives while the page may still be starting up. A code node's box is made, then the
+    page is busy for 4 s (a slow phone parsing the canvas library). The working version must still run: its hello is
+    timed from when the host sends it, not from when the frame was made, so the device doesn't mark it bad and fall back
+    (what F-k1-kinds-e002bbe7 recorded on a real device)."""
+    H = team_hub(); H["authors"] = True
+    v = k1_code("nodach.ready(() => nodach.draw('<b id=\"v\">works</b>'));")
+    k1_add(H, "item.create", None, {"id": "CODE-busy", "type": "code", "title": "Busy", "status": "open", "refs": [], "meta": {"code": v}})
+    k1_add(H, "status", "CODE-busy", {"status": "approved", "sha256": v["sha256"]})
+    o = await open_teams_hub(b, H, "Morami49", True)
+    # the first sealed box to be made blocks the page for 4 s, longer than the 3 s hello
+    await o.ctx.add_init_script("""(() => { const ce = Document.prototype.createElement; let done = false;
+      Document.prototype.createElement = function(t){ const el = ce.apply(this, arguments);
+        if (!done && String(t).toLowerCase() === "iframe"){ done = true; setTimeout(() => { const t0 = Date.now(); while (Date.now() - t0 < 4000){} }, 0); }
+        return el; }; })();""")
+    await o.reload(); await o.wait_for_timeout(7000)
+    st = await o.evaluate("NodachK1.state()")
+    shown = await k1_text(o, "#v")
+    bad = st["slots"]["CODE-busy"]["bad"]
+    ok = shown == "works" and not bad and st["running"] and st["running"][0]["sha"] == v["sha256"] and not o.errors
+    return ok, f"shown '{shown}', marked bad {bad}, running {[(x['id'], x['state']) for x in st['running']]}, errors {o.errors[:1]}"
+
+
+SCENARIOS += [s_load_comb_one_visit_few_requests, s_load_comb_old_map_loads_its_library_on_demand, s_load_comb_k1_busy_page_keeps_working_version]
 
 def scenario_id(name: str) -> str:
     """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item

@@ -715,7 +715,7 @@ body.side main.nopanel{grid-template-columns:minmax(0,1fr)}
    declared action; the adapter shapes each and the person confirms it. reads ["kinds"] covers kinds and their nodes. */
 window.NodachK1 = (() => {
   const API = 1, KEY = "nodach.k1.", TIMING = window.__k1Timing || {};
-  const HELLO_MS = TIMING.hello || 3000, HEALTH_MS = TIMING.health || 30000;
+  const HELLO_MS = TIMING.hello || 3000, HEALTH_MS = TIMING.health || 30000, LOAD_MS = TIMING.load || Math.max(4 * HELLO_MS, 12000);
   const PROPOSE_KINDS = ["comment", "answer", "item.create"], PROPOSE_TYPES = ["idea", "question", "finding", "lead", "story"];
   let A = null, dock = null;
   const run = new Map();     // module id → {sha, slot, frame, card, started, hello, health, state, why}
@@ -842,7 +842,10 @@ window.NodachK1 = (() => {
     f.setAttribute("sandbox", "allow-scripts"); f.setAttribute("referrerpolicy", "no-referrer"); f.title = `Code node ${r.id}, sealed`;
     f.className = "k1-box k1-" + surface; f.srcdoc = boxDoc(r.slot.source);
     const b = {r, surface, frame:f, slot:null, acked:false};
-    b.hello = setTimeout(() => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }, HELLO_MS);
+    // BQ-load-comb: the hello is timed from when the host sends it (the box has loaded), not from when the frame was
+    // made, so a page still busy starting up can't make a working version look broken (F-k1-kinds-e002bbe7). A box
+    // that never loads at all still fails, after LOAD_MS.
+    b.hello = setTimeout(() => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't load within ${Math.round(LOAD_MS / 1000)} s`); }, LOAD_MS);
     boxes.set(f, b); return b;
   }
   function killBox(b){ clearTimeout(b.hello); b.frame.remove(); boxes.delete(b.frame); }
@@ -873,6 +876,8 @@ window.NodachK1 = (() => {
     const b = [...boxes.values()].find(x => x.frame.contentWindow === e.source); if (!b) return;
     const r = b.r; if (run.get(r.id) !== r) return;
     const win = () => b.frame.contentWindow, reply = (rid, value) => win()?.postMessage({rid, value}, "*"); let kw = null;
+    if (d.t === "loaded" && !b.acked && !b.helloSent){ b.helloSent = true; clearTimeout(b.hello);
+      b.hello = setTimeout(() => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }, HELLO_MS); }
     if (d.t === "loaded") win()?.postMessage({t:"hello", ctx:{api:API, viewer:A.me(), module:r.id, sha256:r.sha, surface:b.surface, reads:r.reads}}, "*");
     else if (d.t === "ack"){ if (b.acked) return; b.acked = true; clearTimeout(b.hello);
       if (b.surface !== "panel" || r.state !== "starting") return;
@@ -904,14 +909,8 @@ window.NodachK1 = (() => {
   });
 
   /* Pick each module's slot and keep its box running; called after every change to the record. */
-  let waitLoad = false;
   function sync(){
     if (!A) return;
-    // BQ-load-comb: boxes start once the page has loaded (the canvas library parsed), so a module's hello isn't timed
-    // against the page's own start-up; the record now arrives sooner, often while that is still going on
-    if (document.readyState !== "complete"){
-      if (!waitLoad){ waitLoad = true; addEventListener("load", () => { waitLoad = false; sync(); }, {once:true}); }
-      return; }
     const mods = off() ? new Map() : modules();
     for (const id of [...run.keys()]) if (!mods.has(id)) stop(id);
     for (const m of mods.values()){
