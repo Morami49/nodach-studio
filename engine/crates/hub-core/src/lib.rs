@@ -88,6 +88,9 @@ pub struct Hub {
     items: HashSet<String>,
     /// A1 d: owner logins (from the hub's settings); empty means everyone signed in is an owner, as before.
     owners: Vec<String>,
+    /// BQ-load-comb: the access rules folded once per change, not once per request. Keyed by how many events the
+    /// record holds and who the owners are; the record only grows, so a new event or new owners mean a fresh fold.
+    access_cache: std::cell::RefCell<Option<(usize, Vec<String>, access::State)>>,
 }
 
 impl Hub {
@@ -222,12 +225,25 @@ impl Hub {
 
     /// The same rules with reads judged at `now` (ms): 114b a support access is open only inside its 24 hours.
     pub fn access_at(&self, now: Option<i64>) -> access::State {
+        let key = self.store.order.len();
+        if let Some((n, owners, st)) = self.access_cache.borrow().as_ref() {
+            if *n == key && *owners == self.owners {
+                let st = st.clone();
+                return match now { Some(t) => st.with_now(t), None => st };
+            }
+        }
+        let st = self.fold_access();
+        *self.access_cache.borrow_mut() = Some((key, self.owners.clone(), st.clone()));
+        match now { Some(t) => st.with_now(t), None => st }
+    }
+
+    /// The fold behind access_at, over every Studio event (no clock applied).
+    fn fold_access(&self) -> access::State {
         let (docs, _, _, _) = self.studio_events(0, usize::MAX);
         let evs: Vec<Value> = docs.iter().filter_map(|d| d.get("event").cloned()).collect();
         // BQ-1 step 2: teamspace roles and node shares, folded over the same events with the accounts from `profiles`
         let pairs: Vec<(&str, &Value)> = docs.iter().filter_map(|d| Some((d.get("doc_id")?.as_str()?, d.get("event")?))).collect();
-        let mut teams = teamspaces::State::fold(self.profiles(), &self.owners, pairs);
-        if let Some(n) = now { teams = teams.with_now(n); }
+        let teams = teamspaces::State::fold(self.profiles(), &self.owners, pairs);
         access::State::fold(&self.owners, &evs).with_teams(teams)
     }
 
