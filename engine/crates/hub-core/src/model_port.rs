@@ -401,10 +401,19 @@ fn models_for(sv: &Service, model: &str) -> Vec<String> {
 /// Busy or briefly unreachable: wait and try again, then the next model or service.
 pub fn retryable(status: u16) -> bool { matches!(status, 0 | 408 | 429 | 500 | 502..=504 | 520..=524 | 529) }
 
-fn log_line(a: &Ask, service: Option<&str>, model: Option<&str>, tokens: (u64, u64), outcome: &str) -> Value {
-    json!({"ai_call": {"task_kind": a.task.name(), "data_class": a.class.name(), "service": service, "model": model,
+fn log_line(a: &Ask, service: Option<&str>, model: Option<&str>, tokens: (u64, u64), outcome: &str, tried: &[Value]) -> Value {
+    let mut v = json!({"ai_call": {"task_kind": a.task.name(), "data_class": a.class.name(), "service": service, "model": model,
                        "items": a.items, "brief": a.brief, "teamspace": a.teamspace,
-                       "tokens_in": tokens.0, "tokens_out": tokens.1, "outcome": outcome}})
+                       "tokens_in": tokens.0, "tokens_out": tokens.1, "outcome": outcome}});
+    // F-wh-261213-provider-drift (478b c): every route the port tried and why it moved on, so a route that stops
+    // answering shows on the log instead of failing silently. Status codes and the provider's short reason only.
+    if !tried.is_empty() { v["ai_call"]["tried"] = json!(tried); }
+    v
+}
+
+/// One failed attempt for the log: which service and model, the status (0: unreachable) and why, kept short.
+fn tried_entry(sv: &Service, model: &str, status: u16, why: &str) -> Value {
+    json!({"service": sv.id, "model": model, "status": status, "why": why.chars().take(120).collect::<String>()})
 }
 
 /// Run one call: route it by task and data class, call the first service that answers, and say what to write.
@@ -418,15 +427,27 @@ pub async fn run<T: Transport>(t: &T, routing: &mut Routing, a: Ask) -> Outcome 
     let routes = match routing.route(a.task, a.class, a.teamspace.as_deref()) {
         Ok(r) => r,
         Err(why) => {
-            writes.push(("comment".into(), Some(LOG_ID.into()), log_line(&a, None, None, (0, 0), "refused")));
+            writes.push(("comment".into(), Some(LOG_ID.into()), log_line(&a, None, None, (0, 0), "refused", &[])));
             return Outcome { answer: Err(why), writes };
         }
     };
     let mut last = String::new();
+    let mut tried: Vec<Value> = vec![];
     for (sv, model) in routes {
-        let Some(key) = t.secret(sv.secret) else { last = format!("the hub has no secret NODE_SECRET_{} for {}", sv.secret, sv.label); continue };
+        let Some(key) = t.secret(sv.secret) else {
+            last = format!("the hub has no secret NODE_SECRET_{} for {}", sv.secret, sv.label);
+            tried.push(tried_entry(sv, &model, 0, &format!("no secret NODE_SECRET_{}", sv.secret)));
+            continue
+        };
         let account = if sv.account.is_empty() { String::new() } else {
-            match t.secret(sv.account).filter(|a| id_ok(a)) { Some(a) => a, None => { last = format!("the hub has no secret NODE_SECRET_{} for {}", sv.account, sv.label); continue } }
+            match t.secret(sv.account).filter(|a| id_ok(a)) {
+                Some(a) => a,
+                None => {
+                    last = format!("the hub has no secret NODE_SECRET_{} for {}", sv.account, sv.label);
+                    tried.push(tried_entry(sv, &model, 0, &format!("no secret NODE_SECRET_{}", sv.account)));
+                    continue
+                }
+            }
         };
         let first = a.prefer_model.clone().filter(|m| model_ok(m) && m.starts_with(sv.id)).unwrap_or(model);
         for m in models_for(sv, &first) {
@@ -437,7 +458,7 @@ pub async fn run<T: Transport>(t: &T, routing: &mut Routing, a: Ask) -> Outcome 
                 match got {
                     Ok((text, tin, tout)) => {
                         routing.count(sv.id);
-                        writes.push(("comment".into(), Some(LOG_ID.into()), log_line(&a, Some(sv.id), Some(&m), (tin, tout), "answered")));
+                        writes.push(("comment".into(), Some(LOG_ID.into()), log_line(&a, Some(sv.id), Some(&m), (tin, tout), "answered", &tried)));
                         if let Some(b) = &a.brief {
                             writes.push(("comment".into(), Some(b.clone()), json!({"usage": {"tokens": tin + tout, "model": m, "source": "measured"}})));
                         }
@@ -445,13 +466,16 @@ pub async fn run<T: Transport>(t: &T, routing: &mut Routing, a: Ask) -> Outcome 
                     }
                     Err((status, msg)) => {
                         last = format!("{} ({m}) answered {status}: {msg}", sv.label);
+                        // one entry per service and model: a retry replaces the first attempt's entry
+                        tried.retain(|t| !(t["service"] == sv.id && t["model"] == m.as_str()));
+                        tried.push(tried_entry(sv, &m, status, &msg));
                         if !retryable(status) { break; }
                     }
                 }
             }
         }
     }
-    writes.push(("comment".into(), Some(LOG_ID.into()), log_line(&a, None, None, (0, 0), "failed")));
+    writes.push(("comment".into(), Some(LOG_ID.into()), log_line(&a, None, None, (0, 0), "failed", &tried)));
     Outcome { answer: Err(format!("{last} (tried again, and every allowed service; try later)")), writes }
 }
 
@@ -748,5 +772,39 @@ mod tests {
         m.secrets = vec![];
         let e = block(run(&m, &mut r, ask("routine", "personal", "x").unwrap())).answer.unwrap_err();
         assert!(e.contains("the hub has no secret NODE_SECRET_"), "{e}");
+    }
+
+    // ------------------------------------------------------------ F-wh-261213-provider-drift (478b c)
+    #[test]
+    fn ai_model_port_logs_tried_routes() {
+        // 13 Dec: Workers AI answered 410 (deprecated model), the call went on to Groq, and nothing on the log said so
+        let mut r = free_on(json!({}));
+        let gone = (410, json!({"errors": [{"message": "AiError: Model has been deprecated: @cf/meta/llama-3.1-8b-instruct-fp8"}]}));
+        let m = Mock::new(vec![gone, chat_ok(93)]);
+        let o = block(run(&m, &mut r, ask("routine", "public", "secret prompt words").unwrap()));
+        assert_eq!(o.answer.unwrap().service, "groq");
+        let line = &o.writes[0].2["ai_call"];
+        assert_eq!((line["service"].as_str(), line["outcome"].as_str()), (Some("groq"), Some("answered")));
+        let t = line["tried"].as_array().unwrap();
+        assert_eq!(t.len(), 1, "a 410 isn't retried, so one entry");
+        assert_eq!((t[0]["service"].as_str(), t[0]["status"].as_u64()), (Some("workers-ai"), Some(410)));
+        assert!(t[0]["why"].as_str().unwrap().contains("deprecated"));
+        assert!(!o.writes[0].2.to_string().contains("secret prompt words"), "never the prompt");
+        // a missing key shows too, and a clean first answer adds no 'tried' at all
+        let mut m = Mock::new(vec![chat_ok(5)]);
+        m.secrets = vec!["GROQ", "WORKERS_AI"];
+        let o = block(run(&m, &mut free_on(json!({})), ask("routine", "public", "x").unwrap()));
+        assert_eq!(o.writes[0].2["ai_call"]["tried"][0]["why"], "no secret NODE_SECRET_WORKERS_AI_ACCOUNT");
+        let m = Mock::new(vec![chat_ok(5)]);
+        let o = block(run(&m, &mut free_on(json!({})), ask("routine", "public", "x").unwrap()));
+        assert!(o.writes[0].2["ai_call"].get("tried").is_none());
+        // a busy service retried once leaves one entry with its last status, and a failed call lists everything
+        let mut m = Mock::new(vec![(429, json!({"error": {"message": "busy"}})), (503, json!({})), (400, json!({"error": {"message": "bad"}}))]);
+        m.secrets = vec!["WORKERS_AI", "WORKERS_AI_ACCOUNT", "GROQ"];
+        let mut only = free_on(json!({"switches": {"workers-ai": true, "groq": true, "gemini": false, "claude": false}}));
+        let o = block(run(&m, &mut only, ask("routine", "public", "x").unwrap()));
+        let t = o.writes[0].2["ai_call"]["tried"].as_array().unwrap().clone();
+        assert_eq!(o.writes[0].2["ai_call"]["outcome"], "failed");
+        assert_eq!(t.iter().map(|x| (x["service"].as_str().unwrap(), x["status"].as_u64().unwrap())).collect::<Vec<_>>(), [("workers-ai", 503), ("groq", 400)]);
     }
 }
