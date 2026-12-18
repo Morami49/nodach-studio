@@ -2963,7 +2963,8 @@ async def s_ai_free_routes_log(b):
     calls = [{"task_kind": "routine", "data_class": "personal", "service": "workers-ai", "model": "@cf/openai/gpt-oss-20b", "items": ["PS-1"],
               "brief": "BRIEF-261211-free-routes", "teamspace": None, "tokens_in": 60, "tokens_out": 3, "outcome": "answered"},
              {"task_kind": "routine", "data_class": "nodach_work", "service": "groq", "model": "openai/gpt-oss-20b", "items": ["BQ-x"],
-              "brief": None, "teamspace": None, "tokens_in": 210, "tokens_out": 14, "outcome": "answered"},
+              "brief": None, "teamspace": None, "tokens_in": 210, "tokens_out": 14, "outcome": "answered",
+              "tried": [{"service": "workers-ai", "model": "@cf/meta/llama-3.1-8b-instruct-fp8", "status": 410, "why": "Model has been deprecated"}]},
              {"task_kind": "routine", "data_class": "personal", "service": None, "model": None, "items": ["PS-2"], "brief": None,
               "teamspace": None, "tokens_in": 0, "tokens_out": 0, "outcome": "refused"}]
     await o.evaluate(f"""write('item.create', null, {{id: 'SET-ai-routing', type: 'setting', title: 'AI port routing',
@@ -2983,6 +2984,7 @@ async def s_ai_free_routes_log(b):
     await shot(o, "s_ai_free_routes-2-routing")
     ok = ("workers-ai (@cf/openai/gpt-oss-20b) saw PS-1 · 63 tokens" in hist and "personal data · workers-ai" in hist
           and "nodach work data · groq (openai/gpt-oss-20b) saw BQ-x" in hist and "refused: no service may take it, so nothing was sent (PS-2)" in hist
+          and "tried first: workers-ai 410: Model has been deprecated" in hist
           and "Workers AI, then Groq, then Gemini" in setting and not o.errors)
     return ok, f"hist={hist[-500:]!r} setting={setting[:200]!r} errors={o.errors[:1]}"
 
