@@ -1604,6 +1604,11 @@ function flowBoardNodes(pl, ctl, edges){
       `${st.n} · ${st.step.toUpperCase()} · ${m.acts} @ ${m.where}`, `${w.icon} ${st.title}`,
       {filled:w.state === "done", dim:w.state === "none", body:() => stepBody(pl.flow, st)});
   }
+  // BQ-job-replay: each replay of this board sits under its steps; open, it shows the report read from the record
+  const below = (Math.floor(Math.max(0, ...steps.map(st => st.rank)) / PER) + 1) * bandH;
+  replaysFor(pl.flow).forEach((rp, i) => { const m = replayModel(rp);
+    ctl("rp:" + rp.id, i * 300, below, "story", `REPLAY · ${m.t0 != null ? fmtDur(m.t1 - m.t0) : "no times"} · from the record`, rp.title,
+      {wide:true, body:() => replayReport(rp, true)}); });
   for (const wr of flowBoards().find(b => b.board === pl.flow)?.wires || [])
     edges.push({id:"fw:" + wr.id, source:"fs:" + wr.from, target:"fs:" + wr.to, markerEnd:{type:"arrowclosed"}, style:{stroke:"var(--accent)", strokeWidth:1.5}});
 }
@@ -1616,7 +1621,78 @@ function stepBody(board, st){
     ${c.ask ? `<p style="margin:0 0 6px">Asks: “${esc(c.ask)}”</p>` : ""}
     <p data-step-run style="margin:0 0 6px">Last run: ${esc(w.icon)} ${esc(w.text)}</p>
     ${ask ? (readable ? `<div class="row"><button class="primary" data-act="openask" data-ask="${esc(ask)}">Open the ask ${esc(ask)}</button></div>`
-                      : `<p class="mute">Its ask, ${esc(ask)}, isn't readable here.</p>`) : ""}`;
+                      : `<p class="mute">Its ask, ${esc(ask)}, isn't readable here.</p>`) : ""}
+    ${replaysFor(board).map(rp => { const r = replayModel(rp).rows.find(x => x.step === st.id); return r ? `<p data-step-replay style="margin:0 0 6px">In ${esc(rp.id)}: ${esc(replaySpan(r))}${r.waitBefore != null ? ` · waited ${esc(fmtDur(r.waitBefore))} before it` : ""}</p>` : ""; }).join("")}`;
+}
+/* BQ-job-replay slice 1 (482b a): a replay of a real job, read from the record only. A REPLAY- item names, for each
+   step of a flow board, the record events that show when the step started and ended: meta.replay = {board, steps:
+   [{step, node, start:{item, ts}, end:{item, ts}}]}. Studio looks each event up on the record and shows a time only
+   when that event is there, so nothing typed by hand becomes a time. Who acted, where and the hand-off come from the
+   step's node (meta.step) and the board's step model. A wait is the gap between one step's end and the next one's
+   start. A would-have-helped finding is tied to the step whose node it refs. Nothing here writes. */
+const replaysFor = board => [...F.items.values()].filter(i => i.meta?.replay?.board === board && Array.isArray(i.meta.replay.steps))
+  .sort((a, b) => (a.meta.replay.run || 0) - (b.meta.replay.run || 0) || a.id.localeCompare(b.id));
+let replayIdx = {evs:null, n:-1, m:new Map()};
+function replayEvent(ref){
+  if (!ref?.item || !ref?.ts) return null;
+  if (replayIdx.evs !== F.evs || replayIdx.n !== F.evs.length){ const m = new Map();
+    for (const e of F.evs){ const id = e.kind === "item.create" ? e.body?.id : e.item; if (id) m.set(id + "@" + e.ts, e); }
+    replayIdx = {evs:F.evs, n:F.evs.length, m}; }
+  const e = replayIdx.m.get(ref.item + "@" + ref.ts);
+  return e ? {item:ref.item, ts:e.ts, t:Date.parse(e.ts), kind:e.kind, by:e.author?.label || ""} : null;
+}
+function fmtDur(ms){ const m = Math.round(ms / 60000);
+  return m < 1 ? "under a minute" : m < 60 ? `${m} min` : m < 48 * 60 ? `${(m / 60).toFixed(1).replace(/\.0$/, "")} h` : `${(m / 1440).toFixed(1).replace(/\.0$/, "")} days`; }
+const fmtWhen = ts => { const d = new Date(ts); return `${d.getUTCDate()} ${"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[d.getUTCMonth()]} ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`; };
+const replaySpan = r => !r.start && !r.end ? "no time on the record" : r.point ? `${fmtWhen(r.end.ts)} (one event on the record)`
+  : `${r.start ? fmtWhen(r.start.ts) : "start not on the record"} → ${r.end ? fmtWhen(r.end.ts) : "end not on the record"}${r.took != null ? ` (${fmtDur(r.took)})` : ""}`;
+function replayModel(it){
+  const rp = it.meta.replay, fb = flowBoards().find(b => b.board === rp.board), order = fb ? fb.steps.map(s => s.id) : [];
+  const notes = [...F.items.values()].filter(f => f.type === "finding" && f.meta?.kind === "would-have-helped" && (f.refs || []).includes(it.id));
+  const rows = rp.steps.map(s => {
+    const st = fb?.steps.find(x => x.id === s.step), node = s.node ? F.items.get(s.node) : null, ns = node?.meta?.step || {};
+    const start = replayEvent(s.start), end = replayEvent(s.end || s.start), point = !!start && !!end && start.t === end.t;
+    const acts = st?.model.acts || (/agent|claude/i.test(ns.actor || "") ? "agent" : "person");
+    return {step:s.step, n:st?.n || String(ns.n || "").padStart(2, "0"), title:st?.title || node?.title || s.step, node:s.node || null, acts,
+      who:ns.actor || (st ? st.model.acts + (st.config.who ? " (" + st.config.who + ")" : "") : "not on the record"),
+      where:st?.model.where || "", inside:ns.where === "inside" ? "inside Nodach" : ns.where === "outside" ? "outside Nodach" : "", tool:ns.tool || "",
+      handoff:ns.handoff || (st ? STEP_HANDOFF[st.step] || "" : ""), start, end, point, took:start && end && !point ? end.t - start.t : null,
+      missing:[s.start && !start ? s.start : null, s.end && !end ? s.end : null].filter(Boolean),
+      notes:[...F.items.values()].filter(f => f.type === "finding" && f.meta?.kind === "would-have-helped" && s.node && (f.refs || []).includes(s.node)).map(f => f.id)};
+  }).sort((a, b) => (order.indexOf(a.step) + 1 || 1e3) - (order.indexOf(b.step) + 1 || 1e3));
+  const stretches = [];
+  rows.forEach((r, k) => { const p = rows[k - 1];
+    if (p && p.end && (r.start || r.end)){ r.waitBefore = Math.max(0, (r.start || r.end).t - p.end.t);
+      stretches.push({ms:r.waitBefore, text:`between ${p.n} and ${r.n}: waiting on ${r.who}`, step:r.step, from:p.end, to:r.start || r.end}); }
+    if (r.took) stretches.push({ms:r.took, text:`inside ${r.n}: ${r.title.replace(/^\d+\s+/, "")}`, step:r.step, from:r.start, to:r.end}); });
+  const longest = stretches.filter(x => x.ms >= 60000).sort((a, b) => b.ms - a.ms).slice(0, 3);
+  const handoffs = rows.slice(1).map((r, k) => rows[k].acts !== r.acts ? {from:rows[k], to:r} : null).filter(Boolean);
+  const timed = rows.flatMap(r => [r.start, r.end]).filter(Boolean), t0 = timed.length ? Math.min(...timed.map(e => e.t)) : null, t1 = timed.length ? Math.max(...timed.map(e => e.t)) : null;
+  const places = {}; for (const r of rows) if (r.where) places[r.where] = (places[r.where] || 0) + 1;
+  const tied = new Set(rows.flatMap(r => r.notes)), loose = notes.map(f => f.id).filter(id => !tied.has(id));
+  const refs = rp.steps.flatMap(s => [s.start, s.end].filter(Boolean)).length, missing = rows.reduce((a, r) => a + r.missing.length, 0);
+  return {rp, rows, longest, handoffs, t0, t1, places, loose, refs, found:refs - missing};
+}
+// opener: in a map node a link is a control action (data-act); in the side panel it is a plain go-to (data-go)
+function replayReport(it, inMap){
+  const m = replayModel(it), go = (id, label) => id && F.items.has(id) ? `<button class="link mono" ${inMap ? `data-act="openask" data-ask="${esc(id)}"` : `data-go="${esc(id)}"`}>${esc(label || id)}</button>` : esc(label || id || "");
+  const ev = e => e ? go(e.item, fmtWhen(e.ts)) : "";
+  const row = r => `<li data-replay-step="${esc(r.step)}" style="margin:0 0 6px">
+      <b>${esc(r.n)}</b> ${esc(r.title.replace(/^\d+\s+/, ""))}<br>
+      <span class="mute">who:</span> ${esc(r.who)} · <span class="mute">where:</span> ${esc([r.where, r.inside].filter(Boolean).join(", ") || "not on the record")}${r.tool ? ` (${esc(r.tool)})` : ""}<br>
+      <span class="mute">when:</span> ${r.point ? ev(r.end) + " (one event)" : `${r.start ? ev(r.start) : "start not on the record"} → ${r.end ? ev(r.end) : "end not on the record"}`}${r.took != null ? ` · took ${esc(fmtDur(r.took))}` : ""}${r.waitBefore != null ? ` · <span data-replay-wait>waited ${esc(fmtDur(r.waitBefore))} before it</span>` : ""}
+      ${r.handoff ? `<br><span class="mute">hands on:</span> ${esc(r.handoff)}` : ""}
+      ${r.notes.length ? `<br><span class="mute">would have helped:</span> ${r.notes.map(id => go(id)).join(", ")}` : ""}
+      ${r.missing.length ? `<br><span style="color:var(--bad)">not found on the record: ${r.missing.map(x => esc(x.item + " @ " + x.ts)).join(", ")}</span>` : ""}</li>`;
+  const places = Object.entries(m.places).map(([w, n]) => `${w} ${n}`).join(", ");
+  return `<div data-replay="${esc(it.id)}" style="font-size:13px">
+    <p style="margin:0 0 6px"><b>${m.t0 != null ? `${esc(fmtWhen(m.t0))} → ${esc(fmtWhen(m.t1))}: ${esc(fmtDur(m.t1 - m.t0))}` : "No times found on the record"}</b> · ${m.rows.length} steps · ${m.handoffs.length} hand-offs between a person and an agent${places ? ` · where: ${esc(places)}` : ""}</p>
+    <p class="mute" data-replay-source style="margin:0 0 8px">Read from the record only: ${m.found} of ${m.refs} times found. Each time opens the item it came from.</p>
+    ${m.longest.length ? `<div class="eyebrow">Longest waits</div><ol data-replay-longest style="margin:4px 0 8px;padding-left:18px">${m.longest.map(x => `<li><b>${esc(fmtDur(x.ms))}</b> ${esc(x.text)}</li>`).join("")}</ol>` : ""}
+    ${m.handoffs.length ? `<div class="eyebrow">Hand-offs</div><ul data-replay-handoffs style="margin:4px 0 8px;padding-left:18px">${m.handoffs.map(h => `<li>${esc(h.from.n)} → ${esc(h.to.n)}: ${esc(h.from.acts)} to ${esc(h.to.acts)}${h.from.handoff ? `, with ${esc(h.from.handoff)}` : ""}</li>`).join("")}</ul>` : ""}
+    <div class="eyebrow">Step by step</div><ol style="margin:4px 0 8px;padding-left:0;list-style:none">${m.rows.map(row).join("")}</ol>
+    ${m.loose.length ? `<p class="mute" style="margin:0">Would have helped, not tied to a step: ${m.loose.map(id => go(id)).join(", ")}</p>` : ""}
+    ${inMap ? `<div class="row" style="margin-top:6px">${go(it.id, "Open " + it.id)}</div>` : ""}</div>`;
 }
 const isStep = id => typeof id === "string" && id.startsWith("S-");
 const newStepId = () => "S-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
@@ -1885,6 +1961,7 @@ function renderInspector(){
     <div id="sendWarn" role="alertdialog" aria-label="Before sending to a chat app" hidden></div>
     <div class="body" id="inspBody" data-nodach-part="item.body">${bodyLines(it.body)}</div>
     ${addendaSection(it)}
+    ${it.meta?.replay?.board && Array.isArray(it.meta.replay.steps) ? `<div class="stack" style="margin-top:10px"><div class="eyebrow">Replay, from the record · board ${esc(it.meta.replay.board)}</div>${replayReport(it, false)}</div>` : ""}
     ${wordsThenHtml(it)}
     ${it.sketch?`<img src="${it.sketch}" alt="Sketch attached to ${esc(it.id)}" style="border:1px solid var(--line);border-radius:8px">`:""}
     ${showSection(it)}
@@ -3572,7 +3649,7 @@ function worldOpen(id){
   S.worldOpen = id; S.worldOpenKey++;
   const w = S.world; if (w && w.planet === "members") w.node = id && id.startsWith("prof:") ? id : null;
   if (w && w.planet === "roles") w.node = id && id.startsWith("role:") ? id : null;
-  if (w && w.planet?.startsWith("flow:")) w.node = id && id.startsWith("fs:") ? id : null;   // BQ-canvas-boards: a step's address
+  if (w && w.planet?.startsWith("flow:")) w.node = id && /^(fs|rp):/.test(id) ? id : null;   // BQ-canvas-boards: a step's address (BQ-job-replay: or a replay's)
   renderMap(false);
   if (id) setTimeout(() => document.querySelector(`[data-ctl="${CSS.escape(id)}"] .nd-ctl-body`)
     ?.querySelector("input:not([disabled]),select:not([disabled]),button:not([disabled])")?.focus({preventScroll:true}), 150);
@@ -4014,7 +4091,7 @@ function worldPlanets(s){
 const worldNodes = s => s.items.length + s.shared.length;
 const planetCount = p => `${p.count} ${p.profiles ? "profile" : p.roles ? "role" : p.boards ? "flow" : p.steps ? "step" : "node"}${p.count === 1 ? "" : "s"}`;
 const ringOf = s => worldPlanets(s).filter(p => !p.hidden);   // a flow board is reached from Flows, not from the star
-const openable = id => /^(sys|ctl|prof|role|dl|sw|fs):/.test(id || "");
+const openable = id => /^(sys|ctl|prof|role|dl|sw|fs|rp):/.test(id || "");
 function enterWorld(){ S.world = {sys:null, planet:null, node:null}; S.sel = null; S.worldFly = false; if (S.view !== "map") show("map"); renderMap(true); }
 function worldGo(sys, planet){ S.world = {sys, planet:planet || null, node:null}; S.worldOpen = null; S.sel = null; S.worldFly = true; renderMap(true); }
 /* W0: every place has an address, #/<system>/<planet>/<node> (#/ alone is the Galaxy), so Back, reload and pasted links
@@ -4064,7 +4141,7 @@ function worldBar(s, pl){
   if (s) crumbs.push(`<button data-wgo="${esc(s.id)}" ${!pl ? 'aria-current="location"' : ""}>${esc(s.label)}</button>`);
   if (pl?.flow) crumbs.push(`<button data-wgo="${esc(s.id)}" data-wpl="flows">Flows</button>`);
   if (pl) crumbs.push(`<button data-wgo="${esc(s.id)}" data-wpl="${esc(pl.key)}" ${!w.node ? 'aria-current="location"' : ""}>${esc(pl.label)}</button>`);
-  if (w.node) crumbs.push(`<span class="chip" aria-current="location"><span class="mono">${esc(w.node.replace(/^(prof|role|fs):/, ""))}</span></span>`);
+  if (w.node) crumbs.push(`<span class="chip" aria-current="location"><span class="mono">${esc(w.node.replace(/^(prof|role|fs|rp):/, ""))}</span></span>`);
   const sys = worldModel();
   const where = !s ? `${sys.length} system${sys.length === 1 ? "" : "s"}` : !pl ? `${ringOf(s).length} planets · ${worldNodes(s)} nodes${s.kind === "teamspace" ? " · you: " + esc(s.role) : ""}` : `${pl.count} here`;
   bar.innerHTML = `<span class="chip" id="worldCrumbs">${crumbs.join(" › ")}</span><span class="chip mute" id="worldWhere">${where}</span>`;
@@ -4131,7 +4208,7 @@ function renderWorld(relayout){
   // W1b: a control node; open (S.worldOpen), it grows into its controls
   const ctl = (id, x, y, type, label, title, o) => { const open = S.worldOpen === id;
     nodes.push({id, type:"control", position:{x, y}, zIndex:open ? 20 : 1, selected:open,
-      data:{type, label, title, filled:!!o.filled, action:!!o.action, dim:!!o.dim, open, html:open ? o.body() : ""}}); };
+      data:{type, label, title, filled:!!o.filled, action:!!o.action, dim:!!o.dim, wide:!!o.wide && open, open, html:open ? o.body() : ""}}); };
   let hint;
   if (!s){
     hint = sys.length ? "Click a system to fly in · a planet to land on it" : "Nothing to show yet: no nodes you can read";
@@ -4232,6 +4309,7 @@ function renderWorld(relayout){
     : pl.switches ? pl.switches.map(i => ({id:"sw:" + i.id, label:i.title, note:SW_WORD[swState(i)]}))
     : pl.boards ? pl.boards.map(fb => ({id:"fb:" + fb.board, label:"Flow · " + fb.board, note:fb.note}))
     : pl.steps ? pl.steps.map(st => ({id:"fs:" + st.id, label:st.title || st.id, note:stepRunWords(st.run).text}))
+        .concat(replaysFor(pl.flow).map(rp => ({id:"rp:" + rp.id, label:rp.title, note:"replay read from the record"})))
     : pl.items.map(i => ({id:i.id, label:i.title || i.id, note:i.id}));
   if (!S.sel && S.view === "map") renderInspector();
   const none = () => {}, fly = S.worldFly; S.worldFly = false;
