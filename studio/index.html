@@ -794,6 +794,7 @@ window.NodachK1 = (() => {
     const say = m => postMessage(m), why = x => String((x && x.message) || x);
     addEventListener("message", async e => { const m = e.data || {};
       if (m.t === "hello"){ if (!ready) return; try { await ready(m.ctx); say({t:"ack"}); } catch (err) { say({t:"error", msg:why(err)}); } }
+      else if (m.t === "ping") say({t:"pong"});
       else if (m.t === "act"){ const f = acts[m.name]; if (f) try { await f(m.value, m.fields || {}); } catch (err) { say({t:"error", msg:why(err)}); } }
       else if (m.rid && wait[m.rid]){ const f = wait[m.rid]; delete wait[m.rid]; f(m.value); } });
     addEventListener("unhandledrejection", e => say({t:"error", msg:why(e.reason)}));
@@ -817,8 +818,8 @@ window.NodachK1 = (() => {
     let w; try { w = new Worker(URL.createObjectURL(new Blob([PRE, SRC], {type:"text/javascript"}))); } catch (e) { post({t:"error", msg:"the box couldn't start: " + e}); return; }
     w.onerror = e => { e.preventDefault(); post({t:"error", msg:String(e.message || "error")}); };
     w.onmessage = e => { const m = e.data || {}; if (m.t === "draw") root.replaceChildren(clean(new DOMParser().parseFromString(m.html, "text/html").body));
-      else if (["ack", "error", "read", "propose"].includes(m.t)) post(m); };
-    addEventListener("message", e => { if (e.source !== parent) return; const m = e.data || {}; if (m.t === "hello" || m.rid) w.postMessage(m); });
+      else if (["ack", "error", "read", "propose", "pong"].includes(m.t)) post(m); };
+    addEventListener("message", e => { if (e.source !== parent) return; const m = e.data || {}; if (m.t === "hello" || m.t === "ping" || m.rid) w.postMessage(m); });
     root.addEventListener("click", e => { if (e.target.closest("a")) e.preventDefault(); const t = e.target.closest("[data-act]"); if (!t) return; e.preventDefault();
       const fields = {}; for (const x of root.querySelectorAll("input[id],textarea[id],select[id]")) fields[x.id] = x.type === "checkbox" ? x.checked : x.value;
       w.postMessage({t:"act", name:t.dataset.act, value:t.dataset.value ?? null, fields}); });
@@ -846,22 +847,22 @@ window.NodachK1 = (() => {
     // BQ-load-comb: the hello is timed from when the host sends it (the box has loaded), not from when the frame was
     // made, so a page still busy starting up can't make a working version look broken (F-k1-kinds-e002bbe7). A box
     // that never loads at all still fails, after LOAD_MS.
-    b.hello = fair(LOAD_MS, () => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't load within ${Math.round(LOAD_MS / 1000)} s`); });
+    b.hello = setTimeout(() => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't load within ${Math.round(LOAD_MS / 1000)} s`); }, LOAD_MS);
     boxes.set(f, b); return b;
   }
-  // BQ-load-comb: a module's deadline counts only time the page could listen. A box shares the page's thread, so
-  // while the page is busy (starting up, loading a library) neither can hear the other; a 50 ms heartbeat counts at
-  // most 100 ms for any gap, so a long stall doesn't use up the module's window (F-k1-count-e054380e in CI: the page
-  // was busy from 0.5 s to 2.1 s and a working version was marked bad). Wall time is capped at 4x, so a page that
-  // never settles still gives up on a module that never answers.
-  function fair(ms, expire){
-    const h = {id:0}, t0 = performance.now(); let heard = 0, last = t0;
-    const tick = () => { const now = performance.now(); heard += Math.min(now - last, 100); last = now;
-      if (heard >= ms || now - t0 >= 4 * ms){ expire(); return; }
-      h.id = setTimeout(tick, Math.min(50, ms - heard)); };
-    h.id = setTimeout(tick, Math.min(50, ms)); return h;
+  // BQ-load-comb: a deadline doesn't blame a module for time the page couldn't listen. The box shares the page's thread,
+  // so while the page is busy (starting up, loading a library) its answer can sit queued behind that work
+  // (F-k1-count-e054380e in CI: busy from 0.5 s to 2.1 s, and a working version was marked bad). When the deadline
+  // passes, the host pings the box; the ping goes the way the hello went (shell, then the module's worker) and the pong
+  // comes back the way an answer would, behind anything the module already said. So once the pong is in, a missing
+  // answer is really missing. A box that can't even pong fails after LOAD_MS.
+  function fair(b, ms, expire){
+    const h = {id:0};
+    h.id = setTimeout(() => { if (b.acked) return; b.onPong = expire; b.frame.contentWindow?.postMessage({t:"ping"}, "*");
+      h.id = setTimeout(expire, LOAD_MS); }, ms);
+    return h;
   }
-  const unfair = h => { if (h) clearTimeout(h.id); };
+  const unfair = h => { if (h && typeof h === "object") clearTimeout(h.id); else clearTimeout(h); };
   function killBox(b){ unfair(b.hello); b.frame.remove(); boxes.delete(b.frame); }
   function start(m, slot){
     stop(m.id);
@@ -891,8 +892,9 @@ window.NodachK1 = (() => {
     const r = b.r; if (run.get(r.id) !== r) return;
     const win = () => b.frame.contentWindow, reply = (rid, value) => win()?.postMessage({rid, value}, "*"); let kw = null;
     if (d.t === "loaded" && !b.acked && !b.helloSent){ b.helloSent = true; unfair(b.hello);
-      b.hello = fair(HELLO_MS, () => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }); }
+      b.hello = fair(b, HELLO_MS, () => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }); }
     if (d.t === "loaded") win()?.postMessage({t:"hello", ctx:{api:API, viewer:A.me(), module:r.id, sha256:r.sha, surface:b.surface, reads:r.reads}}, "*");
+    else if (d.t === "pong"){ const f = b.onPong; b.onPong = null; if (f && !b.acked){ unfair(b.hello); f(); } }
     else if (d.t === "ack"){ if (b.acked) return; b.acked = true; unfair(b.hello);
       if (b.surface !== "panel" || r.state !== "starting") return;
       r.state = "trial";
