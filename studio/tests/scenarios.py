@@ -1276,7 +1276,7 @@ async def s48_live_member_lines(b):
 SHIM = HERE.parent / "standalone.js"
 
 
-async def open_hub_page(browser, docs, poll_ms=60000, fast_ms=600, me=None, width=1440, height=900):
+async def open_hub_page(browser, docs, poll_ms=60000, fast_ms=600, me=None, width=1440, height=900, vendor=False):
     """Studio as the hub serves it (D-171): the real host shim (standalone.js) over a stand-in hub API, so polling,
     sign-in and sign-out are the real code paths. docs: [{doc_id, event}]; append to H["docs"] to "write on the hub"."""
     import urllib.parse
@@ -1297,6 +1297,9 @@ async def open_hub_page(browser, docs, poll_ms=60000, fast_ms=600, me=None, widt
             return await route.fulfill(body=f"<!doctype html><title>{path}</title><p id=where>{path}</p>", content_type="text/html")
         if path == "/health":
             return await route.fulfill(body="ok test", content_type="text/plain")
+        if vendor and path.startswith("/studio/vendor/"):   # BQ-load-comb: the canvas library, as the hub serves it
+            f = PAGE.parent / "vendor" / path.rsplit("/", 1)[1]
+            if f.exists(): return await route.fulfill(body=f.read_bytes(), content_type="text/javascript" if f.suffix == ".js" else "text/css")
         if path == "/studio/api/me":
             return await js(me)
         if path == "/studio/api/genesis":
@@ -3344,10 +3347,43 @@ async def s109_k1_broken_version_falls_back(b):
           and all("CODE-count" in f["refs"] for f in finds) and any("didn't answer" in f["body"] for f in finds)
           and paused == [0, 0] and not [e for e in o.errors if "v2 broke" not in e])
     return ok, (f"v1={v1!r}, after v2 running={after2['running']}, shown={v_after2!r}, fell={fell[:120]!r}, after v3 running={after3['running']}, "
-                f"after reload={after_reload['running']} shown={v_reload!r}, findings={[f['id'] for f in finds]}, paused={paused}, errors={o.errors[:2]}")
+                f"after reload={after_reload['running']} shown={v_reload!r}, findings={[(f['id'], f['body'][:140]) for f in finds]}, paused={paused}, errors={o.errors[:2]}")
 
 
 SCENARIOS += [s108_k1_code_node_under_switch, s109_k1_broken_version_falls_back]
+
+
+async def s_load_comb_k1_stall_after_hello(b):
+    """BQ-load-comb: as in CI (F-k1-count-e054380e), the page stalls for 1.8 s right after it sends a box its hello,
+    longer than the 1.5 s window, so the box (on the same thread) can't answer until the stall ends. The host counts
+    only time it could listen, so the working version keeps running; a version that never answers still fails."""
+    H = team_hub(); H["authors"] = True
+    good = k1_code("nodach.ready(() => nodach.draw('<b id=\"v\">v1 works</b>'));")
+    k1_add(H, "item.create", None, {"id": "CODE-count", "type": "code", "title": "Counter", "status": "open", "refs": [], "meta": {"code": good}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": good["sha256"]})
+    o = await open_teams_hub(b, H, "Morami49", True)
+    # after K1's own listener has sent the hello (bubble phase, registered later), block the page's thread
+    await o.ctx.add_init_script("""window.__k1Timing = {hello: 1500, health: 2500};
+      addEventListener("load", () => addEventListener("message", e => { if (e.data && e.data.t === "loaded") { const t = performance.now() + 1800; while (performance.now() < t) {} } }));""")
+    await o.reload(); await o.wait_for_timeout(5000)
+    st = await o.evaluate("NodachK1.state()")
+    shown = await k1_text(o, "#v")
+    bad = st["slots"]["CODE-count"].get("bad") or []
+    mute = k1_code("nodach.draw('never calls nodach.ready');")
+    k1_add(H, "item.edit", "CODE-count", {"meta": {"code": mute}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": mute["sha256"]})
+    await o.reload(); await o.wait_for_timeout(7000)
+    st2 = await o.evaluate("NodachK1.state()")
+    finds = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("type") == "finding"]
+    mute_bad = mute["sha256"] in (st2["slots"]["CODE-count"].get("bad") or [])
+    ok = (shown == "v1 works" and not bad and not [f for f in finds if good["sha256"][:8] in f["id"]]
+          and mute_bad and any("didn't answer" in f["body"] for f in finds))
+    return ok, (f"stalled page: shown={shown!r}, bad={[x[:8] for x in bad]}, running={[(r['sha'][:8], r['state']) for r in st['running']]}; "
+                f"silent version bad={mute_bad}, findings={[(f['id'], f['body'][90:150]) for f in finds]}, errors={o.errors[:1]}")
+
+
+SCENARIOS += [s_load_comb_k1_stall_after_hello]
+
 
 
 # ---------------------------------------------------------------- BQ-k1-map: code nodes draw on their own node; approvals read plainly
@@ -3947,6 +3983,67 @@ async def s_in_flight_briefs_done_stays_visible(b):
 SCENARIOS += [s_in_flight_briefs_done_stays_visible]
 
 
+async def s_load_comb_one_visit_few_requests(b):
+    """BQ-load-comb: Nowed opens Studio on a record of 4,200 events. The page fetches it in pages of 2000 (3 round trips,
+    not 9), takes the whole record in one subscription (no second pass for 'older' pages), asks for the teamspaces list
+    at most once, and doesn't load the old map library at all. Every event is folded: the version line counts them all.
+    (17 Dec: 13 event pages and 6 teamspaces calls took 17 s on production before the page showed the record.)"""
+    docs = [hub_doc(f"lc{i:05d}", "item.create" if i % 5 == 0 else "comment", None if i % 5 == 0 else f"LC-{i // 5 * 5}",
+                    {"id": f"LC-{i}", "type": "idea", "title": f"Node {i}", "body": "x", "refs": [], "status": "open"} if i % 5 == 0 else {"text": f"c{i}"},
+                    ts=f"2026-12-17T{(i // 3600) % 24:02d}:{(i // 60) % 60:02d}:{i % 60:02d}.000Z") for i in range(4200)]
+    p = await open_hub_page(b, docs, vendor=True)
+    for _ in range(40):
+        if "4200 changes" in await p.inner_text("#ver"): break
+        await p.wait_for_timeout(200)
+    ver = await p.inner_text("#ver")
+    gets = p.hub["gets"]
+    ts_calls = p.hub["visits"].count("/studio/api/teamspaces")
+    cy = await p.evaluate("!!window.cytoscape || !!document.querySelector('script[src*=cytoscape]')")
+    await shot(p, "s_load_comb-1-whole-record")
+    ok = "4200 changes" in ver and gets <= 4 and ts_calls <= 1 and not cy and not p.errors
+    return ok, f"version line '{ver}', event GETs {gets} (3 pages + one poll at most), teamspaces calls {ts_calls}, cytoscape loaded {cy}, errors {p.errors[:1]}"
+
+
+async def s_load_comb_old_map_loads_its_library_on_demand(b):
+    """BQ-load-comb: the old map renderer (cytoscape) no longer loads in the page head. When something does ask for it
+    (the classic map, or a page where the canvas can't load), the library is fetched then and the map draws."""
+    p = await open_hub_page(b, vendor=True, docs=[hub_doc("om1", "item.create", None, {"id": "D-om", "type": "decision", "title": "Old map node", "body": "x", "refs": [], "status": "open"})])
+    before = await p.evaluate("!!window.cytoscape")
+    await p.evaluate("S.classicMap = true; S.world = null; localStorage.setItem('studio.test.wholeGraph', '1'); show('map'); renderMap(true)")
+    for _ in range(40):
+        if await p.evaluate("!!window.cytoscape && !!document.querySelector('#cy canvas')"): break
+        await p.wait_for_timeout(250)
+    after = await p.evaluate("!!window.cytoscape && !!document.querySelector('#cy canvas')")
+    ok = not before and after and not p.errors
+    return ok, f"loaded before asked {before}, drawn after asked {after}, errors {p.errors[:1]}"
+
+
+async def s_load_comb_k1_busy_page_keeps_working_version(b):
+    """BQ-load-comb: the record now arrives while the page may still be starting up. A code node's box is made, then the
+    page is busy for 4 s (a slow phone parsing the canvas library). The working version must still run: its hello is
+    timed from when the host sends it, not from when the frame was made, so the device doesn't mark it bad and fall back
+    (what F-k1-kinds-e002bbe7 recorded on a real device)."""
+    H = team_hub(); H["authors"] = True
+    v = k1_code("nodach.ready(() => nodach.draw('<b id=\"v\">works</b>'));")
+    k1_add(H, "item.create", None, {"id": "CODE-busy", "type": "code", "title": "Busy", "status": "open", "refs": [], "meta": {"code": v}})
+    k1_add(H, "status", "CODE-busy", {"status": "approved", "sha256": v["sha256"]})
+    o = await open_teams_hub(b, H, "Morami49", True)
+    # the first sealed box to be made blocks the page for 4 s, longer than the 3 s hello
+    await o.ctx.add_init_script("""(() => { const ce = Document.prototype.createElement; let done = false;
+      Document.prototype.createElement = function(t){ const el = ce.apply(this, arguments);
+        if (!done && String(t).toLowerCase() === "iframe"){ done = true; setTimeout(() => { const t0 = Date.now(); while (Date.now() - t0 < 4000){} }, 0); }
+        return el; }; })();""")
+    await o.reload(); await o.wait_for_timeout(7000)
+    st = await o.evaluate("NodachK1.state()")
+    shown = await k1_text(o, "#v")
+    bad = st["slots"]["CODE-busy"]["bad"]
+    ok = shown == "works" and not bad and st["running"] and st["running"][0]["sha"] == v["sha256"] and not o.errors
+    return ok, f"shown '{shown}', marked bad {bad}, running {[(x['id'], x['state']) for x in st['running']]}, errors {o.errors[:1]}"
+
+
+SCENARIOS += [s_load_comb_one_visit_few_requests, s_load_comb_old_map_loads_its_library_on_demand, s_load_comb_k1_busy_page_keeps_working_version]
+
+
 async def s_resource_ledger_extend_button(b):
     """F-wh-261218-no-extend (18 Dec): a Brief's agent stopped at 100% of its budget, and In flight said 'stopped
     until the owner extends it', with no way to do that. Now the card has Add 1 h and Add 2 h. Nowed clicks Add 1 h:
@@ -3968,6 +4065,7 @@ async def s_resource_ledger_extend_button(b):
 
 
 SCENARIOS += [s_resource_ledger_extend_button]
+
 
 def scenario_id(name: str) -> str:
     """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item
