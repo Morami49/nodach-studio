@@ -1666,7 +1666,9 @@ function aiCallWords(c){
   const toks = (c.tokens_in || 0) + (c.tokens_out || 0);
   const what = c.outcome === "answered" ? `<b>${esc(c.service)}</b> (${esc(c.model)}) saw ${items} · ${fmtTok(toks)} tokens`
     : c.outcome === "refused" ? `<b>refused</b>: no service may take it, so nothing was sent (${items})` : `<b>failed</b>: every allowed service was busy or refused (${items})`;
-  return `<span data-ai-call="${esc(c.outcome)}">AI port · ${esc(c.task_kind)} work, ${esc(String(c.data_class).replace("_", " "))} data · ${what}${c.brief ? " · for " + esc(c.brief) : ""}</span>`;
+  /* F-wh-261213-provider-drift (478b c): the routes the port tried first, and why it moved on */
+  const tried = (c.tried || []).map(t => `${esc(t.service)} ${t.status ? esc(String(t.status)) : "unreachable"}${t.why ? ": " + esc(t.why) : ""}`).join("; ");
+  return `<span data-ai-call="${esc(c.outcome)}">AI port · ${esc(c.task_kind)} work, ${esc(String(c.data_class).replace("_", " "))} data · ${what}${c.brief ? " · for " + esc(c.brief) : ""}${tried ? ` <span class="mute" data-ai-tried>· tried first: ${tried}</span>` : ""}</span>`;
 }
 function usageWords(u){
   return `<span data-usage-entry>used ${u.tokens != null ? fmtTok(u.tokens) + " tokens" : ""}${u.minutes ? " " + u.minutes + " min" : ""}${u.model ? " on " + esc(u.model) : ""} <span class="mute">(${esc(u.source)})</span></span>`;
