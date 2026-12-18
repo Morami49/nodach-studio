@@ -1537,18 +1537,86 @@ const STEP_DEFAULTS = {
   person:{title:"Person does", config:{who:"", ask:"What should they do?"}},
   approval:{title:"Approval", config:{who:"", ask:"Approve this?"}}
 };
-function flowState(){
+function flowState(board = BOARD){
   const nodes = new Map(), wires = new Map(), runs = [];
   for (const e of F.evs){
-    const b = e.body || {}; if ((b.board||BOARD)!==BOARD) continue;
+    const b = e.body || {}; if ((b.board||"main")!==board) continue;
     if (e.kind==="flow.node" && b.id) nodes.set(b.id, {...(nodes.get(b.id)||{}), ...b});
     if (e.kind==="flow.wire" && b.id) wires.set(b.id, {...(wires.get(b.id)||{}), ...b});
-    if (e.kind==="flow.run") runs.push(b);
+    if (e.kind==="flow.run") runs.push({...b, ts:e.ts});
   }
-  const lastRun = {}; for (const r of runs) for (const st of r.steps||[]) lastRun[st.id] = st;
+  // BQ-canvas-boards: a step a run only passed over (skipped, or waiting behind an earlier ask) keeps what it last did
+  const lastRun = {}; for (const r of runs) for (const st of r.steps||[]) if (!(st.waiting && !st.ask) && !st.skipped || !lastRun[st.id]) lastRun[st.id] = {...st, ts:r.ts};
   const live = [...nodes.values()].filter(n => !n.deleted);
   const ids = new Set(live.map(n => n.id));
   return {nodes: live, wires: [...wires.values()].filter(w => !w.deleted && ids.has(w.from) && ids.has(w.to)), lastRun, runs};
+}
+/* BQ-canvas-boards (512a c): every board that has flow steps, for the Flows planet. A board's steps come in run order
+   (each after the steps wired into it), numbered, each with the one step model and what its last run did with it. */
+const STEP_HANDOFF = {fetch:"the items it found", filter:"the items that passed", calc:"the items, with the new fields", ai:"the items, each with the model's answer", post:"comments on a node"};
+let flowBoardsMemo = {evs:null, n:-1, v:[]};
+function flowBoards(){
+  if (flowBoardsMemo.evs === F.evs && flowBoardsMemo.n === F.evs.length) return flowBoardsMemo.v;
+  const names = [];
+  for (const e of F.evs) if (e.kind === "flow.node"){ const b = (e.body || {}).board || "main"; if (!names.includes(b)) names.push(b); }
+  names.sort((a, b) => (b === "main") - (a === "main"));   // main first: the default board
+  const out = [];
+  for (const board of names){
+    const fs = flowState(board); if (!fs.nodes.length) continue;
+    const ids = fs.nodes.map(n => n.id), into = new Map(ids.map(i => [i, []]));
+    for (const w of fs.wires) into.get(w.to).push(w.from);
+    const rank = new Map(), busy = new Set();
+    const rk = id => { if (rank.has(id)) return rank.get(id); if (busy.has(id)) return 0; busy.add(id);   // a loop is cut where it closes
+      const r = into.get(id).length ? 1 + Math.max(...into.get(id).map(rk)) : 0; busy.delete(id); rank.set(id, r); return r; };
+    ids.forEach(rk);
+    const linked = new Set(fs.wires.flatMap(w => [w.from, w.to])), last = Math.max(0, ...ids.filter(i => linked.has(i)).map(i => rank.get(i)));
+    let loose = 0; for (const i of ids) if (!linked.has(i) && ids.length > 1) rank.set(i, last + 1 + loose++);
+    const steps = fs.nodes.map(n => ({id:n.id, step:n.step, title:n.title || n.step, config:n.config || {}, rank:rank.get(n.id), model:stepModel(n),
+        // a run's first ask leaves out whom it waits for (hub: Hold::Ask); the step itself names them
+        run:fs.lastRun[n.id] ? {...fs.lastRun[n.id], who:fs.lastRun[n.id].who || String(n.config?.who || "").trim() || undefined} : null}))
+      .sort((a, b) => a.rank - b.rank || ids.indexOf(a.id) - ids.indexOf(b.id));
+    steps.forEach((st, k) => st.n = String(k + 1).padStart(2, "0"));
+    const doneN = steps.filter(st => stepRunWords(st.run).state === "done").length, latest = fs.runs.slice(-1)[0];
+    out.push({board, steps, wires:fs.wires, lastOk: !!latest && doneN === steps.length,
+      note:`${steps.length} step${steps.length === 1 ? "" : "s"} · ` + (latest ? `last run ${String(latest.ts || "").slice(0, 10)} · ${doneN} of ${steps.length} done` + (latest.waiting_on ? ` · waiting on ${latest.waiting_on}` : "") : "not run yet")});
+  }
+  flowBoardsMemo = {evs:F.evs, n:F.evs.length, v:out};
+  return out;
+}
+function stepRunWords(r){
+  if (!r) return {state:"none", icon:"·", text:"not run yet"};
+  const when = r.ts ? " · " + String(r.ts).slice(0, 16).replace("T", " ") : "";
+  if (r.skipped) return {state:"none", icon:"·", text:"skipped: an earlier step failed" + when};
+  if (r.waiting && !r.ask) return {state:"none", icon:"·", text:"not reached: the run is waiting on an earlier step" + when};
+  if (r.waiting) return {state:"waiting", icon:"⏸", text:`waiting for ${r.who || "an answer"} on ${r.ask}` + when};
+  if (r.ok === false) return {state:"failed", icon:"✗", text:"failed: " + (r.error || "no reason given") + when};
+  const by = r.by ? ` · answered by ${r.by}${r.agent ? " (the agent running the flow)" : ""}` : "";
+  return {state:"done", icon:"✓", text:`done${r.count ? ` · ${r.count} item(s)` : ""}${by}` + when};
+}
+const STEP_STATE_TYPE = {done:"story", waiting:"question", failed:"finding", none:"idea"};
+function flowBoardNodes(pl, ctl, edges){
+  const PER = 5, steps = pl.steps, stack = {};
+  for (const st of steps) stack[st.rank] = (stack[st.rank] || 0) + 1;
+  const tall = Math.max(1, ...Object.values(stack)), bandH = tall * 110 + 70, k = {};
+  for (const st of steps){
+    const i = k[st.rank] = (k[st.rank] || 0) + 1, w = stepRunWords(st.run), m = st.model;
+    ctl("fs:" + st.id, (st.rank % PER) * 300, Math.floor(st.rank / PER) * bandH + (i - 1) * 110, STEP_STATE_TYPE[w.state],
+      `${st.n} · ${st.step.toUpperCase()} · ${m.acts} @ ${m.where}`, `${w.icon} ${st.title}`,
+      {filled:w.state === "done", dim:w.state === "none", body:() => stepBody(pl.flow, st)});
+  }
+  for (const wr of flowBoards().find(b => b.board === pl.flow)?.wires || [])
+    edges.push({id:"fw:" + wr.id, source:"fs:" + wr.from, target:"fs:" + wr.to, markerEnd:{type:"arrowclosed"}, style:{stroke:"var(--accent)", strokeWidth:1.5}});
+}
+function stepBody(board, st){
+  const m = st.model, c = st.config, w = stepRunWords(st.run), who = String(c.who || "").trim();
+  const ask = st.run?.ask, readable = ask && F.items.has(ask);
+  return `<p class="mute mono" style="margin:0 0 6px">Step ${esc(st.n)} · ${esc(st.step)} · ${esc(st.id)} · board ${esc(board)}</p>
+    <p data-step-model style="margin:0 0 6px">Who acts: <b>${esc(m.acts)}</b>${who ? " (" + esc(who) + ")" : ""} · where: <b>${esc(m.where)}</b> · step type: <b>${esc(m.type)}</b></p>
+    <p style="margin:0 0 6px">Hands on: ${esc(STEP_HANDOFF[st.step] || "the items it holds, once answered")}</p>
+    ${c.ask ? `<p style="margin:0 0 6px">Asks: “${esc(c.ask)}”</p>` : ""}
+    <p data-step-run style="margin:0 0 6px">Last run: ${esc(w.icon)} ${esc(w.text)}</p>
+    ${ask ? (readable ? `<div class="row"><button class="primary" data-act="openask" data-ask="${esc(ask)}">Open the ask ${esc(ask)}</button></div>`
+                      : `<p class="mute">Its ask, ${esc(ask)}, isn't readable here.</p>`) : ""}`;
 }
 const isStep = id => typeof id === "string" && id.startsWith("S-");
 const newStepId = () => "S-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
@@ -3504,6 +3572,7 @@ function worldOpen(id){
   S.worldOpen = id; S.worldOpenKey++;
   const w = S.world; if (w && w.planet === "members") w.node = id && id.startsWith("prof:") ? id : null;
   if (w && w.planet === "roles") w.node = id && id.startsWith("role:") ? id : null;
+  if (w && w.planet?.startsWith("flow:")) w.node = id && id.startsWith("fs:") ? id : null;   // BQ-canvas-boards: a step's address
   renderMap(false);
   if (id) setTimeout(() => document.querySelector(`[data-ctl="${CSS.escape(id)}"] .nd-ctl-body`)
     ?.querySelector("input:not([disabled]),select:not([disabled]),button:not([disabled])")?.focus({preventScroll:true}), 150);
@@ -3651,6 +3720,7 @@ function worldRoleControls(ctl, s, x, y){
      <p class="mute">e.g. Everyone · Planet Questions · Allow · Add and change nodes: anyone signed in can post there and read nothing else.</p>${ctlNoteHtml("ctl:override")}`});
 }
 async function worldAct(act, card, b){
+  if (act === "openask"){ const ask = b.dataset.ask; if (F.items.has(ask)) { S.worldOpen = null; select(ask); } else toast(`${ask} isn't readable here.`); return; }   // BQ-canvas-boards
   const id = card.dataset.ctl, ts = b.dataset.ts || S.world?.sys, T = TEAMS || foldTeams(S.events), me = myLogin();
   const val = k => (card.querySelector("#" + CSS.escape(k))?.value || "").trim();
   const note = m => { S.ctlNote[id] = m; const n = card.querySelector("[data-note]"); if (n) n.textContent = m; return null; };
@@ -3934,18 +4004,24 @@ function worldPlanets(s){
   if (s.shared.length) pl.push({key:"shared", label:"Shared in", type:"asset", items:s.shared});
   // 310a a: the delivery chain, drawn from the deploy records the hub already keeps (RUNS-hub-deploy)
   if (s.kind === "home"){ const d = deliveryChain(); if (d.length) pl.push({key:"delivery", label:"Delivery", type:"change", delivery:d}); }
-  for (const p of pl) p.count = (p.profiles || p.roles || p.items || p.delivery || p.switches).length;
+  // BQ-canvas-boards (512a c): every board with flow steps, agent-drawn ones too. Flows lists them; each board is its own
+  // place (#/home/flow-<board>), reached from Flows rather than from the ring around the star.
+  if (s.kind === "home"){ const bs = flowBoards(); if (bs.length){ pl.push({key:"flows", label:"Flows", type:"change", boards:bs});
+    for (const b of bs) pl.push({key:"flow:" + b.board, label:"Flow · " + b.board, type:"change", flow:b.board, steps:b.steps, hidden:true}); } }
+  for (const p of pl) p.count = (p.profiles || p.roles || p.items || p.delivery || p.switches || p.boards || p.steps).length;
   return pl;
 }
 const worldNodes = s => s.items.length + s.shared.length;
-const planetCount = p => `${p.count} ${p.profiles ? "profile" : p.roles ? "role" : "node"}${p.count === 1 ? "" : "s"}`;
-const openable = id => /^(sys|ctl|prof|role|dl|sw):/.test(id || "");
+const planetCount = p => `${p.count} ${p.profiles ? "profile" : p.roles ? "role" : p.boards ? "flow" : p.steps ? "step" : "node"}${p.count === 1 ? "" : "s"}`;
+const ringOf = s => worldPlanets(s).filter(p => !p.hidden);   // a flow board is reached from Flows, not from the star
+const openable = id => /^(sys|ctl|prof|role|dl|sw|fs):/.test(id || "");
 function enterWorld(){ S.world = {sys:null, planet:null, node:null}; S.sel = null; S.worldFly = false; if (S.view !== "map") show("map"); renderMap(true); }
 function worldGo(sys, planet){ S.world = {sys, planet:planet || null, node:null}; S.worldOpen = null; S.sel = null; S.worldFly = true; renderMap(true); }
 /* W0: every place has an address, #/<system>/<planet>/<node> (#/ alone is the Galaxy), so Back, reload and pasted links
    land on the same place. Item addresses (#D-001) keep working: they fly to the node's place. */
-const planetSlug = key => key.replace(/^t:/, ""), planetKey = slug => slug === "term" ? "definitions"   // old Terms links land on Definitions
-  : ["members","roles","money","shared","steps","delivery","definitions","switches"].includes(slug) ? slug : "t:" + slug;
+const planetSlug = key => key.replace(/^t:/, "").replace(/^flow:/, "flow-"), planetKey = slug => slug === "term" ? "definitions"   // old Terms links land on Definitions
+  : /^flow-./.test(slug) ? "flow:" + slug.slice(5)   // BQ-canvas-boards: #/home/flow-proc-free-routes
+  : ["members","roles","money","shared","steps","delivery","definitions","switches","flows"].includes(slug) ? slug : "t:" + slug;
 function worldAddress(w){ return "#/" + [w.sys, w.sys && w.planet && planetSlug(w.planet), w.sys && w.planet && w.node].filter(Boolean).map(encodeURIComponent).join("/"); }
 function parseWorld(hash){
   if (!/^#\//.test(hash || "")) return null;
@@ -3986,10 +4062,11 @@ function worldBar(s, pl){
   $("#filters").hidden = true;
   const w = S.world, crumbs = [`<button data-wgo="" ${!s ? 'aria-current="location"' : ""}>Galaxy</button>`];
   if (s) crumbs.push(`<button data-wgo="${esc(s.id)}" ${!pl ? 'aria-current="location"' : ""}>${esc(s.label)}</button>`);
+  if (pl?.flow) crumbs.push(`<button data-wgo="${esc(s.id)}" data-wpl="flows">Flows</button>`);
   if (pl) crumbs.push(`<button data-wgo="${esc(s.id)}" data-wpl="${esc(pl.key)}" ${!w.node ? 'aria-current="location"' : ""}>${esc(pl.label)}</button>`);
-  if (w.node) crumbs.push(`<span class="chip" aria-current="location"><span class="mono">${esc(w.node.replace(/^(prof|role):/, ""))}</span></span>`);
+  if (w.node) crumbs.push(`<span class="chip" aria-current="location"><span class="mono">${esc(w.node.replace(/^(prof|role|fs):/, ""))}</span></span>`);
   const sys = worldModel();
-  const where = !s ? `${sys.length} system${sys.length === 1 ? "" : "s"}` : !pl ? `${worldPlanets(s).length} planets · ${worldNodes(s)} nodes${s.kind === "teamspace" ? " · you: " + esc(s.role) : ""}` : `${pl.count} here`;
+  const where = !s ? `${sys.length} system${sys.length === 1 ? "" : "s"}` : !pl ? `${ringOf(s).length} planets · ${worldNodes(s)} nodes${s.kind === "teamspace" ? " · you: " + esc(s.role) : ""}` : `${pl.count} here`;
   bar.innerHTML = `<span class="chip" id="worldCrumbs">${crumbs.join(" › ")}</span><span class="chip mute" id="worldWhere">${where}</span>`;
   bar.querySelectorAll("[data-wgo]").forEach(b => b.onclick = () => worldGo(b.dataset.wgo || null, b.dataset.wpl));
 }
@@ -4038,8 +4115,8 @@ function renderWorld(relayout){
   const w = S.world, sys = worldModel();
   // a place not here (not loaded yet, not at this as-of, or not readable) shows the level above; its address is kept
   const s = w.sys ? sys.find(x => x.id === w.sys) || null : null;
-  const planets = s ? worldPlanets(s) : [];
-  const pl = s && w.planet ? planets.find(p => p.key === w.planet) || null : null;
+  const all = s ? worldPlanets(s) : [], planets = all.filter(p => !p.hidden);
+  const pl = s && w.planet ? all.find(p => p.key === w.planet) || null : null;
   const missing = (w.sys && !s) || (w.planet && !pl);
   const el = $("#canvas"); el.hidden = false; $("#cy").hidden = true;
   restoreInsp();   // the node card borrows #insp; give it back before React redraws the card
@@ -4060,7 +4137,7 @@ function renderWorld(relayout){
     hint = sys.length ? "Click a system to fly in · a planet to land on it" : "Nothing to show yet: no nodes you can read";
     let x0 = 0;
     for (const sy of sys){
-      const ps = worldPlanets(sy), cols = 2, rows = Math.max(1, Math.ceil(ps.length / cols)), W = cols * 240 + 40, H = 130 + rows * 84;
+      const ps = ringOf(sy), cols = 2, rows = Math.max(1, Math.ceil(ps.length / cols)), W = cols * 240 + 40, H = 130 + rows * 84;
       nodes.push({id:"cl:" + sy.id, type:"frame", position:{x:x0, y:0}, style:{width:W, height:H}, zIndex:-1, selectable:false, draggable:false,
         data:{title:sy.kind === "home" ? "Home system" : "System · " + sy.id, can:false, onFrame:() => {}}});
       mk("sys:" + sy.id, x0 + (W - 210) / 2, 24, "lead", "SYSTEM · " + (sy.kind === "home" ? "home" : sy.id), `${sy.label} · ${ps.length} planets · ${worldNodes(sy)} nodes`, true);
@@ -4097,6 +4174,15 @@ function renderWorld(relayout){
         if (i) edges.push({id:pl.delivery[i - 1].id + ">" + d.id, source:pl.delivery[i - 1].id, target:d.id, markerEnd:{type:"arrowclosed"},
           style:{stroke:d.state === "deployed" ? "var(--mute)" : "var(--bad)", strokeWidth:d.state === "deployed" ? 1 : 1.5}});
       });
+    }
+    else if (pl.boards){   // BQ-canvas-boards: one node per board; click one to fly into its chain
+      hint = "Each node is one flow board · click one to see its steps in order, who does each and how its last run went";
+      pl.boards.forEach((fb, i) => mk("fb:" + fb.board, Math.floor(i / ROWS) * 330, (i % ROWS) * 84, "change",
+        "FLOW · " + fb.board + (fb.board === "main" ? " · default" : ""), fb.note, fb.lastOk));
+    }
+    else if (pl.steps){   // BQ-canvas-boards: the board's steps in run order, each with the one step model and its last run
+      hint = "Steps in the order they run · click a step for who does it, where, and its last run · an ask it waits on opens from there";
+      flowBoardNodes(pl, ctl, edges);
     }
     else if (pl.switches){   // BQ-switches slice 1
       hint = "A switch tries a new layout on production · only you see it while it's on · merging makes it everyone's";
@@ -4138,12 +4224,14 @@ function renderWorld(relayout){
   if (sw && movable) hint += " · switch on: drag nodes to rearrange (only you see it)";
   if (relayout) canvasFitKey++;
   if (!missing) worldHash();
-  S.worldHere = !s ? sys.map(x => ({id:"sys:" + x.id, label:x.label, note:`${worldPlanets(x).length} planets · ${worldNodes(x)} nodes`}))
+  S.worldHere = !s ? sys.map(x => ({id:"sys:" + x.id, label:x.label, note:`${ringOf(x).length} planets · ${worldNodes(x)} nodes`}))
     : !pl ? planets.map(p => ({id:"pl:" + s.id + ":" + p.key, label:p.label, note:planetCount(p)}))
     : pl.profiles ? pl.profiles.map(p => ({id:"prof:" + p.pid, label:p.pid, note:p.role}))
     : pl.roles ? pl.roles.map(r => ({id:"role:" + r.id, label:r.name, note:roleNote(s.t, r)}))
     : pl.delivery ? pl.delivery.map(d => ({id:d.id, label:d.build + " · " + d.state, note:d.title}))
     : pl.switches ? pl.switches.map(i => ({id:"sw:" + i.id, label:i.title, note:SW_WORD[swState(i)]}))
+    : pl.boards ? pl.boards.map(fb => ({id:"fb:" + fb.board, label:"Flow · " + fb.board, note:fb.note}))
+    : pl.steps ? pl.steps.map(st => ({id:"fs:" + st.id, label:st.title || st.id, note:stepRunWords(st.run).text}))
     : pl.items.map(i => ({id:i.id, label:i.title || i.id, note:i.id}));
   if (!S.sel && S.view === "map") renderInspector();
   const none = () => {}, fly = S.worldFly; S.worldFly = false;
@@ -4172,6 +4260,7 @@ function worldSelect(id){
   if (!id){ if (S.worldOpen) worldOpen(null); return; }   // a click on empty space closes an open control
   if (id.startsWith("sys:") && !(w.sys === id.slice(4) && !w.planet)) return worldGo(id.slice(4), null);
   if (id.startsWith("pl:")){ const rest = id.slice(3), cut = rest.indexOf(":"); return worldGo(rest.slice(0, cut), rest.slice(cut + 1)); }
+  if (id.startsWith("fb:")) return worldGo(w.sys || "home", "flow:" + id.slice(3));   // BQ-canvas-boards
   if (openable(id)) return worldOpen(S.worldOpen === id ? null : id);
   if (S.sel === id) return worldCloseCard();   // a click on an open card's header closes it
   w.node = id;
@@ -4192,6 +4281,7 @@ async function showAccount(){
 }
 async function signOut(){
   const so = $("#signOut"); if (so) so.textContent = "Signing out…";
+  try { await window.__nodach?.forget?.(); } catch {}   // 499a a: this browser's copy of the record goes with the session
   try { await fetch("/studio/logout", {credentials:"same-origin", cache:"no-store"}); }
   catch { location.assign("/studio/logout"); return; }   // couldn't ask in the background: show the hub's signed-out page
   location.assign("/studio/login");
