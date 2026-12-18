@@ -1891,7 +1891,8 @@ function briefCard(i){
       <dt class="mute">Done means</dt><dd>${esc(m.done_means || "")}</dd>
       <dt class="mute">Limits</dt><dd>${touch ? "may touch " + esc(touch) : "no limit set"} · risk ${esc(lim.risk || "not set")}</dd>
       <dt class="mute">Who</dt><dd>${esc(m.holder || "anyone")}${m.budget ? " · budget " + esc(m.budget) : ""}</dd>
-      <dt class="mute">Used</dt><dd>${ledgerGauge(i)}</dd>
+      <dt class="mute">Used</dt><dd>${ledgerGauge(i)}${steer && ledgerAllowance(i).minutes != null ? `<div class="row" style="gap:6px;margin-top:4px" data-bextend>
+        <span class="mute" style="font-size:12px">Give it more time:</span><button data-bmore="60">Add 1 h</button><button data-bmore="120">Add 2 h</button></div>` : ""}</dd>
       <dt class="mute">Holding it now</dt><dd data-bclaims>${holder}</dd>
       <dt class="mute">Last report</dt><dd data-breport>${rep}${n.reports > 1 ? ` <span class="mute">(${n.reports} reports)</span>` : ""}</dd>
       ${n.redirect ? `<dt class="mute">Redirected</dt><dd data-bredirect>${esc(n.redirect.body.text || "")} <span class="mute">· ${esc(briefWho(n.redirect.author))}, ${esc((n.redirect.ts || "").slice(0, 16).replace("T", " "))}</span></dd>` : ""}
@@ -2021,6 +2022,13 @@ function renderFlight(){
       if (BRIEF_FINISHED.has(to)){ S.briefSettle.set(id, Date.now() + BRIEF_SETTLE_MS); S.briefSettleOpen = true;
         setTimeout(() => { if (S.view === "flight") renderFlight(); }, BRIEF_SETTLE_MS + 50); }
       toast({paused:"Paused: the agent stops at its next step.", running:"Resumed.", stopped:"Stopped: it won't resume. It's under Finished below.", done:"Marked done. It's under Finished below."}[to], [w]); refreshView(); });
+    // F-wh-261218-no-extend: the card said "stopped until the owner extends it" with no way to; this raises the time
+    // allowance (meta.allowance.minutes), the one thing the Brief's own agent may never do
+    li.querySelectorAll("[data-bmore]").forEach(b => b.onclick = async () => {
+      const i = F.items.get(id); if (!i) return;
+      const a = ledgerAllowance(i), add = +b.dataset.bmore, allowance = {...(i.meta?.allowance || {}), minutes: (a.minutes || 0) + add};
+      const w = await write("item.edit", id, {meta: {allowance}}); if (!w) return;
+      toast(`Added ${fmtMin(add)}: the budget is now ${fmtMin(allowance.minutes)}. A stopped agent can carry on.`, [w]); refreshView(); });
     const go = li.querySelector("[data-bredirgo]");
     if (go) go.onclick = async () => { const inp = li.querySelector("[data-bredir]"), text = inp.value.trim(); if (!text){ inp.focus(); return; }
       const w = await write("comment", id, {text, redirect: true}); if (w){ toast("Redirected: the agent reads it at its next step.", [w]); refreshView(); } };

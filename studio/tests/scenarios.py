@@ -3939,6 +3939,29 @@ async def s_in_flight_briefs_done_stays_visible(b):
 
 SCENARIOS += [s_in_flight_briefs_done_stays_visible]
 
+
+async def s_resource_ledger_extend_button(b):
+    """F-wh-261218-no-extend (18 Dec): a Brief's agent stopped at 100% of its budget, and In flight said 'stopped
+    until the owner extends it', with no way to do that. Now the card has Add 1 h and Add 2 h. Nowed clicks Add 1 h:
+    the allowance rises by an hour and the gauge leaves 'stop'."""
+    docs = [hub_doc("be1", "item.create", None, {"id": "BRIEF-demo-extend", "type": "brief", "title": "Demo Brief", "body": "g", "refs": [], "status": "open",
+                                                 "meta": {"goal": "g", "budget": "30 min", "limits": {"risk": "low", "touch": ["studio/"]}}}),
+            hub_doc("be2", "comment", "BRIEF-demo-extend", {"usage": {"minutes": 40, "source": "measured"}})]
+    p = await open_hub_page(b, docs, width=1100)
+    await p.evaluate("show('flight')"); await p.wait_for_timeout(400)
+    card = '#flightList [data-brief="BRIEF-demo-extend"]'
+    before = await p.get_attribute(card + " [data-bledger]", "data-bledger")
+    await shot(p, "s_resource_ledger_extend-1-stopped")
+    await p.click(card + ' [data-bmore="60"]'); await p.wait_for_timeout(500)
+    after = await p.get_attribute(card + " [data-bledger]", "data-bledger")
+    edits = [x["event"]["body"] for x in p.hub["posts"] if x["event"]["kind"] == "item.edit" and x["event"]["item"] == "BRIEF-demo-extend"]
+    await shot(p, "s_resource_ledger_extend-2-extended")
+    ok = before == "stop" and after in ("ok", "warn") and edits and edits[-1].get("meta", {}).get("allowance", {}).get("minutes") == 90 and not p.errors
+    return ok, f"before={before}, after={after}, edit={edits[-1:] }, errors={p.errors[:1]}"
+
+
+SCENARIOS += [s_resource_ledger_extend_button]
+
 def scenario_id(name: str) -> str:
     """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item
     (G-test-names: s_k1_map_code_node → s_k1_map_code_node), so parallel sessions never race for the next number."""
