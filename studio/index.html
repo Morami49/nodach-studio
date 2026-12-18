@@ -271,6 +271,7 @@ pre.pack{white-space:pre-wrap;background:var(--raise);border:1px solid var(--lin
   #asof{width:110px}
 }
 /* BQ-studio-side-by-side: Studio in half a screen beside any AI chat app */
+.brief-settling{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 8%,var(--surface))}
 #sideBtn[aria-pressed="true"]{background:var(--accent);color:var(--surface);border-color:var(--accent)}
 #sideStrip{border-bottom:1px solid var(--line);background:var(--surface);padding:6px 12px;display:flex;flex-direction:column;gap:4px;font-size:13px}
 #sideStrip[hidden]{display:none}
@@ -477,7 +478,7 @@ body.side main.nopanel{grid-template-columns:minmax(0,1fr)}
       </details>
       <div class="card" id="flightWeek" data-nodach-part="studio.flight.week"></div>
       <ol class="stack" id="flightList" style="padding-left:0;list-style:none"></ol>
-      <p class="mute" id="flightDone"></p>
+      <div id="flightDone" data-nodach-part="flight.finished"></div>
     </div>
   </section>
 
@@ -1878,7 +1879,11 @@ function briefCard(i){
   const rep = n.report ? `<b>${esc(briefWho(n.report.author))}</b> <span class="mute mono">${esc((n.report.ts || "").slice(0, 16).replace("T", " "))}</span>: ${esc(n.report.body.text || "")}`
     + (n.report.body.report?.did ? `<br><span class="mute">did:</span> ${esc(n.report.body.report.did)}` : "") + (n.report.body.report?.why ? ` <span class="mute">· why:</span> ${esc(n.report.body.report.why)}` : "")
     : `<span class="mute">no report yet</span>`;
-  const st = i.status, paused = st === "paused";
+  const st = i.status, paused = st === "paused", settling = BRIEF_FINISHED.has(st);
+  if (settling) return `<li class="card brief-settling" data-brief="${esc(i.id)}" data-bsettling="${esc(st)}">
+    <div class="row"><span class="pill" data-bstate="${esc(st)}" style="color:var(--ok)">${st === "done" ? "Done \u2713" : esc(BRIEF_STATE[st] || st)}</span>
+      <span class="eyebrow">Brief · ${esc(i.id)}</span><span class="spacer"></span><span class="mute" style="font-size:12px">moving to Finished below</span></div>
+    <h3>${esc(i.title)}</h3><div class="row"><span class="spacer"></span><button data-bopen>Open</button></div></li>`;
   return `<li class="card${S.sel === i.id ? " sel" : ""}" data-brief="${esc(i.id)}">
     <div class="row"><span class="pill" data-bstate="${esc(st)}" style="color:${paused ? "var(--warn)" : st === "running" ? "var(--ok)" : "var(--mute)"}">${esc(BRIEF_STATE[st] || st)}</span>
       <span class="eyebrow">Brief · ${esc(i.id)}${TEAMS.itemSpace.get(i.id) ? " · " + esc(TEAMS.spaces.get(TEAMS.itemSpace.get(i.id))?.label || TEAMS.itemSpace.get(i.id)) : ""}</span><span class="spacer"></span>
@@ -1979,11 +1984,33 @@ function renderLedgerWeek(all){
     ${models ? `<div class="mute" style="font-size:13px">by model: ${models}</div>` : `<div class="mute" style="font-size:13px">No model use logged yet. Agents log it under their Brief as {usage:{tokens, model, source}}.</div>`}`;
 }
 
+/* 486a a (F-wh-261213-done-vanishes): finishing a Brief never makes it just vanish. Its card stays in place for a
+   moment marked "Done ✓", then moves to a Finished group lower in the same view, still clickable, with Reopen. */
+const BRIEF_SETTLE_MS = window.__nodachSettleMs ?? 2500;
+S.briefSettle = new Map();   // Brief id → time its card leaves In flight for Finished
+const briefFinishedAt = i => [...i.history].reverse().find(h => h.kind === "status" && BRIEF_FINISHED.has(h.body?.status))?.ts || "";
+function finishedRow(i, steer){
+  return `<li class="row" data-bfinished="${esc(i.id)}" style="gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding:6px 0">
+    <span class="pill" style="color:${i.status === "done" ? "var(--ok)" : "var(--mute)"}">${i.status === "done" ? "Done \u2713" : esc(BRIEF_STATE[i.status] || i.status)}</span>
+    <span style="flex:1;min-width:160px">${esc(i.title)} <span class="mute mono" style="font-size:12px">${esc(i.id)} · ${esc(briefFinishedAt(i).slice(0, 16).replace("T", " "))}</span></span>
+    ${steer(i) ? `<button data-breopen>Reopen</button>` : ""}<button data-bopen>Open</button></li>`;
+}
 function renderFlight(){
-  const all = briefs(), open = all.filter(i => !BRIEF_FINISHED.has(i.status)).reverse(), done = all.length - open.length;
+  const now = Date.now(), all = briefs();
+  for (const [id, t] of S.briefSettle) if (t <= now) S.briefSettle.delete(id);
+  const finished = i => BRIEF_FINISHED.has(i.status) && !S.briefSettle.has(i.id);
+  const open = all.filter(i => !finished(i)).reverse(), fin = all.filter(finished).sort((a, b) => briefFinishedAt(b).localeCompare(briefFinishedAt(a)));
+  const steer = i => TEAMS.canSteer(myLogin(), i.id) && S.canWrite !== false;
   renderLedgerWeek(all);
   $("#flightList").innerHTML = open.length ? open.map(briefCard).join("") : '<li class="empty">Nothing in flight. Write a Brief to hand work to a person or an agent.</li>';
-  $("#flightDone").textContent = done ? `${done} finished or stopped Brief${done > 1 ? "s" : ""} (List view, type Brief).` : "";
+  const box = $("#flightDone"), wasOpen = box.querySelector("details")?.open;
+  box.innerHTML = fin.length ? `<details${wasOpen || S.briefSettleOpen ? " open" : ""}><summary><b>Finished</b> <span class="mute">(${fin.length})</span></summary>
+    <ol style="list-style:none;padding-left:0;margin:6px 0">${fin.map(i => finishedRow(i, steer)).join("")}</ol></details>` : "";
+  box.querySelector("details")?.addEventListener("toggle", e => { S.briefSettleOpen = e.target.open; });
+  box.querySelectorAll("[data-bfinished]").forEach(li => { const id = li.dataset.bfinished;
+    li.querySelector("[data-bopen]").onclick = () => select(id);
+    const re = li.querySelector("[data-breopen]");
+    if (re) re.onclick = async () => { const w = await write("status", id, {status:"running"}); if (w){ toast("Reopened: back in flight.", [w]); refreshView(); } }; });
   // where a new Brief may live: Home (owners) and every teamspace where I may add Briefs
   const opts = [...TEAMS.spaces.values()].filter(t => TEAMS.switchesAt(myLogin(), t.id, "brief", null).has("add_nodes")).map(t => [t.id, t.label]);
   if (S.owner) opts.unshift(["", "Home"]);
@@ -1993,7 +2020,10 @@ function renderFlight(){
     const id = li.dataset.brief;
     li.querySelector("[data-bopen]").onclick = () => select(id);
     li.querySelectorAll("[data-bsteer]").forEach(b => b.onclick = async () => { const to = b.dataset.bsteer;
-      const w = await write("status", id, {status: to}); if (w){ toast({paused:"Paused: the agent stops at its next step.", running:"Resumed.", stopped:"Stopped: it won't resume.", done:"Marked done."}[to], [w]); refreshView(); } });
+      const w = await write("status", id, {status: to}); if (!w) return;
+      if (BRIEF_FINISHED.has(to)){ S.briefSettle.set(id, Date.now() + BRIEF_SETTLE_MS); S.briefSettleOpen = true;
+        setTimeout(() => { if (S.view === "flight") renderFlight(); }, BRIEF_SETTLE_MS + 50); }
+      toast({paused:"Paused: the agent stops at its next step.", running:"Resumed.", stopped:"Stopped: it won't resume. It's under Finished below.", done:"Marked done. It's under Finished below."}[to], [w]); refreshView(); });
     const go = li.querySelector("[data-bredirgo]");
     if (go) go.onclick = async () => { const inp = li.querySelector("[data-bredir]"), text = inp.value.trim(); if (!text){ inp.focus(); return; }
       const w = await write("comment", id, {text, redirect: true}); if (w){ toast("Redirected: the agent reads it at its next step.", [w]); refreshView(); } };
