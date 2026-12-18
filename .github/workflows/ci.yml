@@ -71,14 +71,16 @@ jobs:
       - run: python scripts/glossary.py
         env: {HUB_URL: "https://clanstack-hub.ndab-utube.workers.dev", HUB_TOKEN: "${{ secrets.HUB_READ_TOKEN }}"}
   studio:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # 513a a: Playwright 1.55 supports 24.04 (noble, as in its Docker image), not ubuntu-latest's 26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with: {python-version: "3.12"}
       - run: node studio/tests/xlsx-lite.test.mjs     # M1 d: the import page's .xlsx reader
       - run: node studio/tests/standalone.test.mjs   # D-171 S1: the host shim when the hub serves Studio
-      - run: pip install playwright && python -m playwright install --with-deps chromium
+      # 513a a (18 Dec): one Playwright version everywhere. Unpinned, CI took 1.66 / Chrome 160 while local and cloud
+      # sessions ran 1.55 (CLAUDE.md, the Docker image), so a timing failure showed in CI and nowhere else (BQ-load-comb)
+      - run: pip install playwright==1.55.0 && python -m playwright install --with-deps chromium
       - run: python studio/tests/scenarios.py studio/index.html
       - run: python studio/tests/import_page.py         # M1 d: import page end to end, contact tabs held back
       - run: python studio/tests/vault_page.py          # 6.1 a: settings page, versions kept, values hidden
