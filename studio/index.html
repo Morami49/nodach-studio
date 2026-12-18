@@ -90,6 +90,7 @@ header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:tra
   font:600 12px/18px var(--font-sans);letter-spacing:.01em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #profStrip[hidden]{display:none}
 #profStrip .k{font-weight:500;opacity:.8}
+#profStrip .why{font-weight:400;opacity:.85}
 #profList .prof{display:flex;align-items:center;gap:6px}
 #profList .prof .sw{flex:none;width:10px;height:10px;border-radius:50%}
 #profList .prof .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -845,10 +846,19 @@ window.NodachK1 = (() => {
     // BQ-load-comb: the hello is timed from when the host sends it (the box has loaded), not from when the frame was
     // made, so a page still busy starting up can't make a working version look broken (F-k1-kinds-e002bbe7). A box
     // that never loads at all still fails, after LOAD_MS.
-    b.hello = setTimeout(() => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't load within ${Math.round(LOAD_MS / 1000)} s`); }, LOAD_MS);
+    b.hello = fair(LOAD_MS, () => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't load within ${Math.round(LOAD_MS / 1000)} s`); });
     boxes.set(f, b); return b;
   }
-  function killBox(b){ clearTimeout(b.hello); b.frame.remove(); boxes.delete(b.frame); }
+  // BQ-load-comb: a module's deadline counts only time the page could listen. When the timer fires late, this page
+  // was busy (starting up, loading a library) and the module's answer may still be queued behind that work, so the
+  // window starts again, up to three times, instead of marking a working version bad (F-k1-count-e054380e).
+  function fair(ms, expire){
+    const h = {id:0}; let due = Date.now() + ms, again = 0;
+    const tick = () => { if (Date.now() - due > Math.max(250, ms / 4) && again++ < 3){ due = Date.now() + ms; h.id = setTimeout(tick, ms); return; } expire(); };
+    h.id = setTimeout(tick, ms); return h;
+  }
+  const unfair = h => { if (h) clearTimeout(h.id); };
+  function killBox(b){ unfair(b.hello); b.frame.remove(); boxes.delete(b.frame); }
   function start(m, slot){
     stop(m.id);
     const r = {id:m.id, sha:slot.sha, slot, reads:readsOf(slot.reads), started:Date.now(), state:"starting", why:""};
@@ -876,10 +886,10 @@ window.NodachK1 = (() => {
     const b = [...boxes.values()].find(x => x.frame.contentWindow === e.source); if (!b) return;
     const r = b.r; if (run.get(r.id) !== r) return;
     const win = () => b.frame.contentWindow, reply = (rid, value) => win()?.postMessage({rid, value}, "*"); let kw = null;
-    if (d.t === "loaded" && !b.acked && !b.helloSent){ b.helloSent = true; clearTimeout(b.hello);
-      b.hello = setTimeout(() => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }, HELLO_MS); }
+    if (d.t === "loaded" && !b.acked && !b.helloSent){ b.helloSent = true; unfair(b.hello);
+      b.hello = fair(HELLO_MS, () => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }); }
     if (d.t === "loaded") win()?.postMessage({t:"hello", ctx:{api:API, viewer:A.me(), module:r.id, sha256:r.sha, surface:b.surface, reads:r.reads}}, "*");
-    else if (d.t === "ack"){ if (b.acked) return; b.acked = true; clearTimeout(b.hello);
+    else if (d.t === "ack"){ if (b.acked) return; b.acked = true; unfair(b.hello);
       if (b.surface !== "panel" || r.state !== "starting") return;
       r.state = "trial";
       const left = Math.max(0, HEALTH_MS - (Date.now() - r.started));
@@ -2911,11 +2921,16 @@ const NodachProfile = (() => {
     if (!p){ el.hidden = true; document.documentElement.style.removeProperty("--profile-colour"); return; }
     const c = colours(p.id);
     el.hidden = false; el.style.background = c.bg; el.style.color = c.fg; el.dataset.profile = p.id;
-    el.innerHTML = `<span class="k">Profile</span><span class="nm">${esc(p.label || p.id)}</span>`;
+    el.innerHTML = `<span class="k">Profile</span><span class="nm">${esc(p.label || p.id)}</span>` +
+      (note ? `<span class="why" data-profnote>· ${esc(note)}</span>` : "");
     document.documentElement.style.setProperty("--profile-colour", c.bg);
     try { document.title = (p.label || p.id) + " · Nodach Studio"; } catch {}
   }
+  // BQ-load-comb: why this window isn't on the profile its link asked for stays on the strip until the profile is
+  // changed; a toast alone ran out while a slow page was still starting, before anyone could read it
+  let note = "";
   function use(id, quiet){
+    note = "";
     // an id not in the list is kept only when there is no list to check it against (the hub still checks it)
     const p = id ? (mine.find(x => x.id === id) || (!mine.length ? {id, label:id, kind:""} : null)) : null;
     S.profile = p; window.__nodachProfile = p ? p.id : undefined; ss.set(p ? p.id : null);
@@ -2937,7 +2952,8 @@ const NodachProfile = (() => {
     }
     const want = fromUrl() || ss.get();
     if (want && mine.some(p => p.id === want)) use(want, true);
-    else if (want && mine.length){ use(mine[0].id, true); toast(`Profile ${want} isn't one of yours here, so this window works as ${mine[0].label}.`); }
+    else if (want && mine.length){ use(mine[0].id, true); const msg = `Profile ${want} isn't one of yours here, so this window works as ${mine[0].label}.`;
+      note = `${want} isn't one of yours`; renderStrip(); toast(msg); }
     else if (mine.length) use(mine[0].id, true);
     else use(want || null, true);
     return mine;

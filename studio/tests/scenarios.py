@@ -3339,10 +3339,11 @@ async def s109_k1_broken_version_falls_back(b):
           and all("CODE-count" in f["refs"] for f in finds) and any("didn't answer" in f["body"] for f in finds)
           and paused == [0, 0] and not [e for e in o.errors if "v2 broke" not in e])
     return ok, (f"v1={v1!r}, after v2 running={after2['running']}, shown={v_after2!r}, fell={fell[:120]!r}, after v3 running={after3['running']}, "
-                f"after reload={after_reload['running']} shown={v_reload!r}, findings={[f['id'] for f in finds]}, paused={paused}, errors={o.errors[:2]}")
+                f"after reload={after_reload['running']} shown={v_reload!r}, findings={[(f['id'], f['body'][:140]) for f in finds]}, paused={paused}, errors={o.errors[:2]}")
 
 
 SCENARIOS += [s108_k1_code_node_under_switch, s109_k1_broken_version_falls_back]
+
 
 
 # ---------------------------------------------------------------- BQ-k1-map: code nodes draw on their own node; approvals read plainly
