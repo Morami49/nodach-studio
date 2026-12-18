@@ -1276,7 +1276,10 @@ async def s48_live_member_lines(b):
 SHIM = HERE.parent / "standalone.js"
 
 
-async def open_hub_page(browser, docs, poll_ms=60000, fast_ms=600, me=None, width=1440, height=900, vendor=False):
+async def open_hub_page(browser, docs, poll_ms=60000, fast_ms=600, me=None, width=1440, height=900, vendor=False, live_ms=0, cache=False):
+    # BQ-load-comb: live pacing and the browser copy are off unless a scenario asks (live_ms, cache), so older scenarios
+    # see the same requests as before
+    extra_js = f"window.__nodachLiveMs={live_ms};" + ("" if cache else "window.__nodachNoCache=1;")
     """Studio as the hub serves it (D-171): the real host shim (standalone.js) over a stand-in hub API, so polling,
     sign-in and sign-out are the real code paths. docs: [{doc_id, event}]; append to H["docs"] to "write on the hub"."""
     import urllib.parse
@@ -1284,7 +1287,7 @@ async def open_hub_page(browser, docs, poll_ms=60000, fast_ms=600, me=None, widt
     H = {"docs": list(docs), "posts": [], "gets": 0, "visits": []}
     html = ('<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">'
             '<style>:root{color-scheme:light}body{margin:0;font:14px system-ui}img{max-width:100%}[hidden]{display:none!important}</style>'
-            f'<script>window.__nodachBuild="test";window.__nodachEnv="production";window.__nodachPollMs={poll_ms};window.__nodachFastPollMs={fast_ms};</script>'
+            f'<script>window.__nodachBuild="test";window.__nodachEnv="production";window.__nodachPollMs={poll_ms};window.__nodachFastPollMs={fast_ms};{extra_js}</script>'
             f'<script>{SHIM.read_text()}</script></head><body>{PAGE.read_text()}</body></html>')
 
     async def serve(route):
@@ -1307,8 +1310,11 @@ async def open_hub_page(browser, docs, poll_ms=60000, fast_ms=600, me=None, widt
         if path == "/studio/api/events" and req.method == "GET":
             H["gets"] += 1
             after, lim = int(q.get("after", ["0"])[0]), int(q.get("limit", ["500"])[0])
+            H.setdefault("afters", []).append(after)
             page = H["docs"][after:after + lim]
-            return await js({"events": page, "next": after + len(page), "total": len(H["docs"])})
+            # like the real hub: what this person may no longer read is left out, the positions stay
+            shown = [d for d in page if d["doc_id"] not in H.get("hidden", ())]
+            return await js({"events": shown, "next": after + len(page), "total": len(H["docs"])})
         if path == "/studio/api/events" and req.method == "POST":
             b = json.loads(req.post_data or "{}"); H["posts"].append(b)
             if not any(d["doc_id"] == b["doc_id"] for d in H["docs"]):
@@ -1396,7 +1402,7 @@ async def open_served_studio(browser, me, classic=True):
     shim = (HERE.parent / "standalone.js").read_text()
     H = {"signed_in": True, "visits": []}
     html = ('<!doctype html><html lang=en><head><meta charset=utf-8><style>body{margin:0;font:14px system-ui}[hidden]{display:none!important}</style>'
-            '<script>window.__nodachBuild="test";window.__nodachEnv="production";window.__nodachPollMs=60000;</script>'
+            '<script>window.__nodachBuild="test";window.__nodachEnv="production";window.__nodachPollMs=60000;window.__nodachLiveMs=0;window.__nodachNoCache=1;</script>'
             f'<script>{shim}</script></head><body>{PAGE.read_text()}</body></html>')
 
     async def serve(route):
@@ -1629,7 +1635,7 @@ async def open_profile_hub(browser, query="", refuse=(), profiles=None, ctx=None
     import urllib.parse
     H = {"docs": [], "posts": [], "headers": [], "refused": [], "profiles": profiles or PROFILES, "refuse": set(refuse)}
     html = ('<!doctype html><html lang=en><head><meta charset=utf-8><style>:root{color-scheme:light}body{margin:0;font:14px system-ui}[hidden]{display:none!important}</style>'
-            '<script>window.__nodachBuild="test";window.__nodachEnv="production";window.__nodachPollMs=60000;</script>'
+            '<script>window.__nodachBuild="test";window.__nodachEnv="production";window.__nodachPollMs=60000;window.__nodachLiveMs=0;window.__nodachNoCache=1;</script>'
             f'<script>{SHIM.read_text()}</script></head><body>{PAGE.read_text()}</body></html>')
 
     async def serve(route):
@@ -1777,7 +1783,7 @@ async def open_teams_hub(browser, H, login, owner):
     change by anyone but the owner with 403 {teamspace_refused} and the rule in words."""
     import urllib.parse
     html = ('<!doctype html><html lang=en><head><meta charset=utf-8><style>:root{color-scheme:light}body{margin:0;font:14px system-ui}[hidden]{display:none!important}</style>'
-            '<script>window.__nodachBuild="test";window.__nodachEnv="production";window.__nodachPollMs=60000;</script>'
+            '<script>window.__nodachBuild="test";window.__nodachEnv="production";window.__nodachPollMs=60000;window.__nodachLiveMs=0;window.__nodachNoCache=1;</script>'
             f'<script>{SHIM.read_text()}</script></head><body>{PAGE.read_text()}</body></html>')
     # like the real hub (/studio/api/me), an email account (login e-<16 hex>) is named email:<login>
     me = {"login": login, "id": f"email:{login}" if login.startswith("e-") else f"github:{login}", "owner": owner}
@@ -3606,7 +3612,7 @@ def ap_hub():
 async def open_ap_device(b, H, name, login="Morami49", owner=True, phone=False):
     import urllib.parse
     html = ('<!doctype html><html lang=en><head><meta charset=utf-8><style>:root{color-scheme:light}body{margin:0;font:14px system-ui}[hidden]{display:none!important}</style>'
-            '<script>window.__nodachBuild="test";window.__nodachEnv="staging";window.__nodachPollMs=60000;</script>'
+            '<script>window.__nodachBuild="test";window.__nodachEnv="staging";window.__nodachPollMs=60000;window.__nodachLiveMs=0;window.__nodachNoCache=1;</script>'
             f'<script>{SHIM.read_text()}</script></head><body>{PAGE.read_text()}</body></html>')
 
     async def serve(route):
@@ -4041,7 +4047,55 @@ async def s_load_comb_k1_busy_page_keeps_working_version(b):
     return ok, f"shown '{shown}', marked bad {bad}, running {[(x['id'], x['state']) for x in st['running']]}, errors {o.errors[:1]}"
 
 
-SCENARIOS += [s_load_comb_one_visit_few_requests, s_load_comb_old_map_loads_its_library_on_demand, s_load_comb_k1_busy_page_keeps_working_version]
+def _lc_docs(n, prefix="lc"):
+    return [hub_doc(f"{prefix}{i:05d}", "item.create" if i % 5 == 0 else "comment", None if i % 5 == 0 else f"LC-{i // 5 * 5}",
+                    {"id": f"LC-{i}", "type": "idea", "title": f"Node {i}", "body": "x", "refs": [], "status": "open"} if i % 5 == 0 else {"text": f"c{i}"},
+                    ts=f"2026-12-17T{(i // 3600) % 24:02d}:{(i // 60) % 60:02d}:{i % 60:02d}.000Z") for i in range(n)]
+
+
+async def _lc_wait_ver(p, text, tries=40):
+    for _ in range(tries):
+        if text in await p.inner_text("#ver"): return True
+        await p.wait_for_timeout(200)
+    return False
+
+
+async def s_load_comb_return_visit_uses_browser_copy(b):
+    """499a a: Nowed opens Studio a second time. The record shows from this browser's copy and the hub is asked only
+    for what's new (from where the copy ends, not from event 0). Later the same visit re-reads the record once: a node
+    whose access was taken away meanwhile disappears from the page and from the copy. Signing out deletes the copy."""
+    p = await open_hub_page(b, _lc_docs(3000), vendor=True, cache=True)
+    await p.context.add_init_script("window.__nodachRevalidateMs = 600;")
+    first = await _lc_wait_ver(p, "3000 changes")
+    await p.wait_for_timeout(900)   # the copy is saved shortly after a pull
+    p.hub["afters"] = []
+    p.hub["hidden"] = {f"lc{i:05d}" for i in range(2995, 3000)}   # five events this person may no longer read
+    p.hub["docs"].append(hub_doc("lcnew", "comment", "LC-0", {"text": "written while away"}))
+    await p.reload()
+    shown_from_copy = await _lc_wait_ver(p, "changes", 10)
+    asked = list(p.hub["afters"])
+    await p.wait_for_timeout(2500)   # the once-per-visit re-read
+    ver_after = await p.inner_text("#ver")
+    await shot(p, "s_load_comb-2-return-visit")
+    await p.evaluate("signOut()"); await p.wait_for_timeout(600)
+    dbs = await p.evaluate("indexedDB.databases ? indexedDB.databases().then(l => l.map(d => d.name)) : []")
+    ok = (first and shown_from_copy and asked and asked[0] == 3000 and "2996 changes" in ver_after and "nodach-record" not in dbs and not p.errors)
+    return ok, f"first visit whole={first}, hub asked from {asked[:3]} (copy ends at 3000), after re-read '{ver_after}' (2995 kept + 1 new), databases after sign-out {dbs}, errors {p.errors[:1]}"
+
+
+async def s_load_comb_live_change_appears_by_itself(b):
+    """499a a: Nowed has Studio open and does nothing. Someone else writes a comment on the hub. It appears on his page
+    within seconds, like a whiteboard, with no reload and no click."""
+    p = await open_hub_page(b, _lc_docs(50), live_ms=500)
+    await _lc_wait_ver(p, "50 changes")
+    p.hub["docs"].append(hub_doc("lclive", "comment", "LC-0", {"text": "from Nassar"}, who="github:nassar", label="nassar"))
+    appeared = await _lc_wait_ver(p, "51 changes", 15)
+    ver = await p.inner_text("#ver")
+    ok = appeared and not p.errors
+    return ok, f"appeared without reload={appeared}, version line '{ver}', errors {p.errors[:1]}"
+
+
+SCENARIOS += [s_load_comb_one_visit_few_requests, s_load_comb_old_map_loads_its_library_on_demand, s_load_comb_k1_busy_page_keeps_working_version, s_load_comb_return_visit_uses_browser_copy, s_load_comb_live_change_appears_by_itself]
 
 
 async def s_resource_ledger_extend_button(b):
