@@ -849,13 +849,17 @@ window.NodachK1 = (() => {
     b.hello = fair(LOAD_MS, () => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't load within ${Math.round(LOAD_MS / 1000)} s`); });
     boxes.set(f, b); return b;
   }
-  // BQ-load-comb: a module's deadline counts only time the page could listen. When the timer fires late, this page
-  // was busy (starting up, loading a library) and the module's answer may still be queued behind that work, so the
-  // window starts again, up to three times, instead of marking a working version bad (F-k1-count-e054380e).
+  // BQ-load-comb: a module's deadline counts only time the page could listen. A box shares the page's thread, so
+  // while the page is busy (starting up, loading a library) neither can hear the other; a 50 ms heartbeat counts at
+  // most 100 ms for any gap, so a long stall doesn't use up the module's window (F-k1-count-e054380e in CI: the page
+  // was busy from 0.5 s to 2.1 s and a working version was marked bad). Wall time is capped at 4x, so a page that
+  // never settles still gives up on a module that never answers.
   function fair(ms, expire){
-    const h = {id:0}; let due = Date.now() + ms, again = 0;
-    const tick = () => { if (Date.now() - due > Math.max(250, ms / 4) && again++ < 3){ due = Date.now() + ms; h.id = setTimeout(tick, ms); return; } expire(); };
-    h.id = setTimeout(tick, ms); return h;
+    const h = {id:0}, t0 = performance.now(); let heard = 0, last = t0;
+    const tick = () => { const now = performance.now(); heard += Math.min(now - last, 100); last = now;
+      if (heard >= ms || now - t0 >= 4 * ms){ expire(); return; }
+      h.id = setTimeout(tick, Math.min(50, ms - heard)); };
+    h.id = setTimeout(tick, Math.min(50, ms)); return h;
   }
   const unfair = h => { if (h) clearTimeout(h.id); };
   function killBox(b){ unfair(b.hello); b.frame.remove(); boxes.delete(b.frame); }

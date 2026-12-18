@@ -3345,6 +3345,38 @@ async def s109_k1_broken_version_falls_back(b):
 SCENARIOS += [s108_k1_code_node_under_switch, s109_k1_broken_version_falls_back]
 
 
+async def s_load_comb_k1_stall_after_hello(b):
+    """BQ-load-comb: as in CI (F-k1-count-e054380e), the page stalls for 1.8 s right after it sends a box its hello,
+    longer than the 1.5 s window, so the box (on the same thread) can't answer until the stall ends. The host counts
+    only time it could listen, so the working version keeps running; a version that never answers still fails."""
+    H = team_hub(); H["authors"] = True
+    good = k1_code("nodach.ready(() => nodach.draw('<b id=\"v\">v1 works</b>'));")
+    k1_add(H, "item.create", None, {"id": "CODE-count", "type": "code", "title": "Counter", "status": "open", "refs": [], "meta": {"code": good}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": good["sha256"]})
+    o = await open_teams_hub(b, H, "Morami49", True)
+    # after K1's own listener has sent the hello (bubble phase, registered later), block the page's thread
+    await o.ctx.add_init_script("""window.__k1Timing = {hello: 1500, health: 2500};
+      addEventListener("load", () => addEventListener("message", e => { if (e.data && e.data.t === "loaded") { const t = performance.now() + 1800; while (performance.now() < t) {} } }));""")
+    await o.reload(); await o.wait_for_timeout(5000)
+    st = await o.evaluate("NodachK1.state()")
+    shown = await k1_text(o, "#v")
+    bad = st["slots"]["CODE-count"].get("bad") or []
+    mute = k1_code("nodach.draw('never calls nodach.ready');")
+    k1_add(H, "item.edit", "CODE-count", {"meta": {"code": mute}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": mute["sha256"]})
+    await o.reload(); await o.wait_for_timeout(7000)
+    st2 = await o.evaluate("NodachK1.state()")
+    finds = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("type") == "finding"]
+    mute_bad = mute["sha256"] in (st2["slots"]["CODE-count"].get("bad") or [])
+    ok = (shown == "v1 works" and not bad and not [f for f in finds if good["sha256"][:8] in f["id"]]
+          and mute_bad and any("didn't answer" in f["body"] for f in finds))
+    return ok, (f"stalled page: shown={shown!r}, bad={[x[:8] for x in bad]}, running={[(r['sha'][:8], r['state']) for r in st['running']]}; "
+                f"silent version bad={mute_bad}, findings={[(f['id'], f['body'][90:150]) for f in finds]}, errors={o.errors[:1]}")
+
+
+SCENARIOS += [s_load_comb_k1_stall_after_hello]
+
+
 
 # ---------------------------------------------------------------- BQ-k1-map: code nodes draw on their own node; approvals read plainly
 K1_MAP = r"""nodach.on("prop", async () => {
