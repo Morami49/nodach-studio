@@ -4165,6 +4165,118 @@ async def s_load_comb_approvals_once_per_load(b):
 
 SCENARIOS += [s_load_comb_approvals_once_per_load]
 
+# ---------------------------------------------------------------- BQ-canvas-boards (512a c): every flow board on the map
+def canvas_boards_hub():
+    """The two boards an agent drew through the connector, as production holds them: proc-free-routes (13 steps, run
+    once end to end, 18 Dec) and agent-demo (a run waiting on a person), plus a one-step main board."""
+    H = team_hub(); H["authors"] = True
+    n = [0]
+    def add(kind, item, body, who="Morami49", via=None):
+        n[0] += 1
+        e = {"ts": f"2026-12-18T{10 + n[0] // 60:02d}:{n[0] % 60:02d}:00.000Z", "kind": kind, "item": item, "body": body, "branch": "main",
+             "author": {"id": f"github:{who}", "label": who, "role": "owner"}}
+        if via: e["via"] = via
+        H["docs"].append({"doc_id": f"cb{n[0]}", "event": e})
+    add("item.create", None, {"id": "BQ-canvas-boards", "type": "lead", "title": "Every flow board on the canvas", "status": "queued", "refs": []})
+    add("flow.node", None, {"board": "main", "id": "S-scout", "step": "fetch", "title": "Reed: London temp jobs", "config": {"url": "https://example.org"}, "x": 0, "y": 0})
+    P = [("s01", "person", "Nowed says go", {"acts": "person", "who": "Morami49", "where": "claude.ai"}),
+         ("s02", "person", "Plan the free routes", {"acts": "agent", "where": "Studio"}),
+         ("s03", "person", "Write the AI port", {"acts": "agent", "where": "GitHub"}),
+         ("s04", "person", "Test the routes", {"acts": "agent", "where": "other"}),
+         ("s05", "person", "Open the PR", {"acts": "agent", "where": "GitHub"}),
+         ("s06", "person", "Write the review page", {"acts": "agent", "where": "claude.ai"}),
+         ("s07", "person", "Screenshots on the page", {"acts": "agent", "where": "other"}),
+         ("s08", "person", "Post progress on the hub", {"acts": "agent", "where": "Studio"}),
+         ("s09", "person", "Groq key", {"acts": "person", "who": "Morami49", "where": "other", "ask": "Is the Groq key saved?"}),
+         ("s10", "person", "Cloudflare token", {"acts": "person", "who": "Morami49", "where": "other"}),
+         ("s11", "person", "GitHub secrets", {"acts": "person", "who": "Morami49", "where": "GitHub"}),
+         ("s12", "approval", "Merge #133", {"who": "Morami49", "where": "GitHub", "ask": "Merge #133?"}),
+         ("s13", "person", "Calls answered on production", {"acts": "agent", "where": "Studio"})]
+    for sid, step, title, cfg in P:   # an agent draws every step at the same spot: the map lays them out itself
+        add("flow.node", None, {"board": "proc-free-routes", "id": sid, "step": step, "title": title, "config": cfg, "x": 40, "y": 80}, via="claude-connector")
+    for a, b2 in zip(P, P[1:]):
+        add("flow.wire", None, {"board": "proc-free-routes", "id": f"w-{a[0]}-{b2[0]}", "from": a[0], "to": b2[0]}, via="claude-connector")
+    for sid, step, title, cfg in P:
+        ask = f"ASK-proc-free-routes-{sid}-1"
+        add("item.create", None, {"id": ask, "type": "question", "status": "closed", "title": cfg.get("ask", title),
+                                  "body": f"Flow proc-free-routes, step {sid} ({step}).", "meta": {"ask": {"board": "proc-free-routes", "step": sid, "kind": step, "who": cfg.get("who", ""), "items": []}}})
+    # an earlier run stopped at s09 waiting for Nowed; the run of 18 Dec went from s01 to s13
+    add("flow.run", None, {"board": "proc-free-routes", "start": "s01", "ok": True, "by": "Morami49", "waiting_on": "ASK-proc-free-routes-s09-1",
+                           "steps": [{"id": "s09", "step": "person", "ok": True, "waiting": True, "ask": "ASK-proc-free-routes-s09-1", "who": "Morami49"}]
+                           + [{"id": s[0], "step": s[1], "waiting": True} for s in P[9:]]}, who="flow-runner")
+    add("flow.run", None, {"board": "proc-free-routes", "start": "s01", "ok": True, "by": "Morami49",
+                           "steps": [{"id": sid, "step": step, "ok": True, "count": 0, "ask": f"ASK-proc-free-routes-{sid}-1",
+                                      "by": "Morami49", **({"agent": True} if cfg.get("acts") == "agent" else {})} for sid, step, _, cfg in P]}, who="flow-runner")
+    # agent-demo: fetched, then waits for Nowed to check the tags; the post isn't reached
+    for sid, step, title, cfg in [("items", "fetch", "Fetch the list", {"url": "https://example.org/list.json"}),
+                                  ("check", "person", "Check the tags", {"who": "Morami49", "ask": "Do these tags look right?"}),
+                                  ("post", "post", "Post to the lobby", {"item": "LOBBY-agent-demo", "text": "{{title}}"})]:
+        add("flow.node", None, {"board": "agent-demo", "id": sid, "step": step, "title": title, "config": cfg, "x": 40, "y": 80}, via="claude-connector")
+    add("flow.wire", None, {"board": "agent-demo", "id": "w1", "from": "items", "to": "check"}, via="claude-connector")
+    add("flow.wire", None, {"board": "agent-demo", "id": "w2", "from": "check", "to": "post"}, via="claude-connector")
+    add("item.create", None, {"id": "ASK-agent-demo-check-1", "type": "question", "status": "open", "title": "Do these tags look right?",
+                              "body": "Flow agent-demo, step check (person), waits for Morami49.", "meta": {"ask": {"board": "agent-demo", "step": "check", "kind": "person", "who": "Morami49", "items": []}}})
+    add("flow.run", None, {"board": "agent-demo", "start": "items", "ok": True, "by": "Morami49", "waiting_on": "ASK-agent-demo-check-1",
+                           "steps": [{"id": "items", "step": "fetch", "ok": True, "count": 3}, {"id": "check", "step": "person", "ok": True, "waiting": True, "ask": "ASK-agent-demo-check-1"},
+                                     {"id": "post", "step": "post", "waiting": True}]}, who="flow-runner")
+    return H
+
+
+async def s_canvas_boards_flows_planet(b):
+    """BQ-canvas-boards (512a c): Nowed opens Home. A Flows planet lists every board with flow steps, main first. He
+    clicks proc-free-routes: its 13 steps show in run order (numbered 01-13, five to a row), each saying who acts and
+    where, all done. Clicking step 12 (the merge) says person @ GitHub, approval, answered by Morami49, and opens its ask.
+    On agent-demo the person step shows it is waiting on its ask, and the post after it isn't reached yet. The address
+    names the board, so a pasted link opens it. Nothing is written."""
+    H = canvas_boards_hub(); before = len(H["docs"])
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, "home")
+    ring = [i for i in await world_ids(o) if i.startswith("pl:home:")]
+    await shot(o, "s_canvas_boards-1-home-has-flows")
+    await click_node(o, "pl:home:flows"); await o.wait_for_timeout(800)
+    boards = await o.evaluate("[...document.querySelectorAll('.react-flow__node[data-id^=\"fb:\"]')].map(x => x.dataset.id)")
+    board_text = await o.evaluate("[...document.querySelectorAll('.react-flow__node[data-id^=\"fb:\"]')].map(x => x.innerText.replace(/\\n/g, ' | '))")
+    await shot(o, "s_canvas_boards-2-flows-lists-boards")
+    await click_node(o, "fb:proc-free-routes"); await o.wait_for_timeout(900)
+    addr = await o.evaluate("location.hash")
+    crumbs = await o.inner_text("#worldCrumbs")
+    labels = await o.evaluate("[...document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]')].map(x => x.innerText.split('\\n')[0])")
+    titles = await o.evaluate("[...document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]')].map(x => x.innerText.split('\\n')[1] || '')")
+    pos = await o.evaluate("Object.fromEntries([...document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]')].map(x => [x.dataset.id, x.getBoundingClientRect().top]))")
+    await shot(o, "s_canvas_boards-3-thirteen-steps")
+    body = await open_ctl(o, "fs:s12")
+    step_addr = await o.evaluate("location.hash")
+    await shot(o, "s_canvas_boards-4-step-twelve")
+    await o.locator('[data-ctl="fs:s12"] [data-act="openask"]').click(); await o.wait_for_timeout(900)
+    opened = await o.evaluate("S.sel")
+    ok_proc = (len(labels) == 13 and labels[0].startswith("01 · PERSON · person @ claude.ai") and labels[11].startswith("12 · APPROVAL · person @ GitHub")
+               and labels[12].startswith("13 · PERSON · agent @ Studio") and all(t.startswith("✓") for t in titles)
+               and pos.get("fs:s01", 0) < pos.get("fs:s06", 0) and abs(pos.get("fs:s01", 0) - pos.get("fs:s05", 1)) < 2
+               and "Who acts: person (Morami49) · where: GitHub · step type: approval" in body and "answered by Morami49" in body
+               and opened == "ASK-proc-free-routes-s12-1" and addr == "#/home/flow-proc-free-routes" and step_addr == "#/home/flow-proc-free-routes/fs%3As12")
+    # agent-demo: waiting on a person, and the step after it not reached
+    await o.goto("http://hub.test/studio#/home/flow-agent-demo")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]').length === 3", 2800)
+    demo = await o.evaluate("[...document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]')].map(x => x.innerText.replace(/\\n/g, ' | '))")
+    wbody = await open_ctl(o, "fs:check")
+    await shot(o, "s_canvas_boards-5-agent-demo-waiting")
+    await o.locator('[data-ctl="fs:check"] [data-act="openask"]').click(); await o.wait_for_timeout(900)
+    opened2 = await o.evaluate("S.sel")
+    ok_demo = (len(demo) == 3 and demo[1].startswith("02 · PERSON · person @ Studio | ⏸") and demo[2].startswith("03 · POST · automation @ Studio | ·")
+               and "waiting for Morami49 on ASK-agent-demo-check-1" in wbody and "not reached" not in wbody and opened2 == "ASK-agent-demo-check-1")
+    ok = (ring and "pl:home:flows" in ring and not any(i.startswith("pl:home:flow:") for i in ring)
+          and boards == ["fb:main", "fb:proc-free-routes", "fb:agent-demo"] and "FLOW · main · default" in board_text[0]
+          and "13 steps" in board_text[1] and "13 of 13 done" in board_text[1] and "waiting on ASK-agent-demo-check-1" in board_text[2]
+          and "Flows" in crumbs and "Flow · proc-free-routes" in crumbs
+          and ok_proc and ok_demo and len(H["docs"]) == before and not o.errors)
+    return ok, (f"pos={pos}, wb={'waiting for Morami49 on ASK-agent-demo-check-1' in wbody}, ring={ring}, boards={boards}, board_text={board_text}, addr={addr}, step_addr={step_addr}, crumbs={crumbs!r}, labels={labels}, "
+                f"titles={titles}, body={body[:300]!r}, opened={opened}, demo={demo}, wbody={wbody[:200]!r}, opened2={opened2}, "
+                f"writes={len(H['docs']) - before}, errors={o.errors[:1]}")
+
+
+SCENARIOS += [s_canvas_boards_flows_planet]
+
 
 if __name__ == "__main__":
     asyncio.run(main())
+
