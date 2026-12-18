@@ -603,3 +603,23 @@ pub fn answered_asks<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: 
     }
     out
 }
+
+// ------------------------------------------------------------------ agent steps (504a a)
+// No new step kind (493, 494b): a person step whose step model says `acts: agent` is answered by the agent running
+// the flow, as soon as the run reaches it. A run a person or the schedule started still waits there, as for any ask,
+// until an agent answers it. Approvals never do this: high-risk steps wait for a person (493a a).
+
+/// Does the agent running this flow answer this step itself?
+pub fn agent_answers(node: &Node, by_agent: bool) -> bool {
+    by_agent && node.step == "person" && step_model(node)["acts"] == "agent"
+}
+
+/// The ask record an agent's step leaves when the agent answers it on the spot: the same ask, marked done by the agent.
+pub fn agent_done(mut body: Value, login: &str) -> Value {
+    body["status"] = json!("done");
+    body["meta"]["ask"]["answered_by"] = json!({"agent": true, "login": login});
+    if let Some(t) = body.get("body").and_then(Value::as_str).map(str::to_string) {
+        body["body"] = json!(format!("{t} Answered by the agent running the flow ({login}), as it reached this step."));
+    }
+    body
+}
