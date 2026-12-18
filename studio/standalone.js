@@ -43,6 +43,7 @@
   const shared = [];            // Studio events, each with _id = doc id
   const seen = new Set();
   let cursor = 0, pulling = null;
+  const PAGE = window.__nodachPage || 2000;
   const listeners = new Set();
   const notify = () => listeners.forEach(f => { try { f(); } catch {} });
 
@@ -60,7 +61,7 @@
     pulling = (async () => {
       let added = 0;
       for (let guard = 0; guard < 1000; guard++) {
-        const p = await api(`events?after=${cursor}&limit=500`);
+        const p = await api(`events?after=${cursor}&limit=${PAGE}`);   // BQ-load-comb: 2000, the most the hub serves
         added += take(p.events);
         const moved = p.next > cursor;
         cursor = p.next;
