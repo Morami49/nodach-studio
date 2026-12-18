@@ -90,6 +90,7 @@ header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:tra
   font:600 12px/18px var(--font-sans);letter-spacing:.01em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #profStrip[hidden]{display:none}
 #profStrip .k{font-weight:500;opacity:.8}
+#profStrip .why{font-weight:400;opacity:.85}
 #profList .prof{display:flex;align-items:center;gap:6px}
 #profList .prof .sw{flex:none;width:10px;height:10px;border-radius:50%}
 #profList .prof .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -845,10 +846,23 @@ window.NodachK1 = (() => {
     // BQ-load-comb: the hello is timed from when the host sends it (the box has loaded), not from when the frame was
     // made, so a page still busy starting up can't make a working version look broken (F-k1-kinds-e002bbe7). A box
     // that never loads at all still fails, after LOAD_MS.
-    b.hello = setTimeout(() => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't load within ${Math.round(LOAD_MS / 1000)} s`); }, LOAD_MS);
+    b.hello = fair(LOAD_MS, () => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't load within ${Math.round(LOAD_MS / 1000)} s`); });
     boxes.set(f, b); return b;
   }
-  function killBox(b){ clearTimeout(b.hello); b.frame.remove(); boxes.delete(b.frame); }
+  // BQ-load-comb: a module's deadline counts only time the page could listen. A box shares the page's thread, so
+  // while the page is busy (starting up, loading a library) neither can hear the other; a 50 ms heartbeat counts at
+  // most 100 ms for any gap, so a long stall doesn't use up the module's window (F-k1-count-e054380e in CI: the page
+  // was busy from 0.5 s to 2.1 s and a working version was marked bad). Wall time is capped at 4x, so a page that
+  // never settles still gives up on a module that never answers.
+  function fair(ms, expire){
+    const h = {id:0}, t0 = performance.now(); let heard = 0, last = t0;
+    const tick = () => { const now = performance.now(); heard += Math.min(now - last, 100); last = now;
+      if (heard >= ms || now - t0 >= 4 * ms){ expire(); return; }
+      h.id = setTimeout(tick, Math.min(50, ms - heard)); };
+    h.id = setTimeout(tick, Math.min(50, ms)); return h;
+  }
+  const unfair = h => { if (h) clearTimeout(h.id); };
+  function killBox(b){ unfair(b.hello); b.frame.remove(); boxes.delete(b.frame); }
   function start(m, slot){
     stop(m.id);
     const r = {id:m.id, sha:slot.sha, slot, reads:readsOf(slot.reads), started:Date.now(), state:"starting", why:""};
@@ -876,10 +890,10 @@ window.NodachK1 = (() => {
     const b = [...boxes.values()].find(x => x.frame.contentWindow === e.source); if (!b) return;
     const r = b.r; if (run.get(r.id) !== r) return;
     const win = () => b.frame.contentWindow, reply = (rid, value) => win()?.postMessage({rid, value}, "*"); let kw = null;
-    if (d.t === "loaded" && !b.acked && !b.helloSent){ b.helloSent = true; clearTimeout(b.hello);
-      b.hello = setTimeout(() => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }, HELLO_MS); }
+    if (d.t === "loaded" && !b.acked && !b.helloSent){ b.helloSent = true; unfair(b.hello);
+      b.hello = fair(HELLO_MS, () => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }); }
     if (d.t === "loaded") win()?.postMessage({t:"hello", ctx:{api:API, viewer:A.me(), module:r.id, sha256:r.sha, surface:b.surface, reads:r.reads}}, "*");
-    else if (d.t === "ack"){ if (b.acked) return; b.acked = true; clearTimeout(b.hello);
+    else if (d.t === "ack"){ if (b.acked) return; b.acked = true; unfair(b.hello);
       if (b.surface !== "panel" || r.state !== "starting") return;
       r.state = "trial";
       const left = Math.max(0, HEALTH_MS - (Date.now() - r.started));
@@ -1606,6 +1620,8 @@ function renderStepInspector(){
   if (n.step==="calc") form += field("stSums", "One sum per line: <code>ratio = minimumSalary / travel</code> (+ − * / max min)", sumLines(c), true);
   if (n.step==="ai") form += field("stPrompt", "Prompt, with {{field}} from each item", c.prompt, true) + field("stSet", "Save the answer as field", c.set) + field("stMax", "At most this many items (free tier: keep it small)", c.max_items) + field("stSecret", "Secret name (NODE_SECRET_…)", c.secret);
   { const m = stepModel(n); form += `<p class="mute" data-step-model style="margin:2px 0 8px">Who acts: <b>${esc(m.acts)}</b> · where: <b>${esc(m.where)}</b> · step type: <b>${esc(m.type)}</b></p>`; }
+  /* 504a a: a person step can be done by an agent; a run an agent starts answers it on the spot. Approvals stay with people. */
+  if (n.step==="person") form += `<label for="stActs">Done by</label><select id="stActs" ${dis}>${[["person","A person"],["agent","An agent (answered by the agent running the flow)"]].map(([k,l])=>`<option value="${k}" ${((c.acts||"person")===k)?"selected":""}>${l}</option>`).join("")}</select>`;
   if (n.step==="person" || n.step==="approval") form += `<label for="stWhere">Where it happens</label><select id="stWhere" ${dis}>${["Studio","GitHub","claude.ai","ChatGPT","other"].map(w=>`<option ${((c.where||"Studio")===w)?"selected":""}>${w}</option>`).join("")}</select>` +
     `<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="stCarry" style="width:auto;flex:none" ${c.carry_on==="manual"?"":"checked"} ${dis}> Carry on by itself once answered (the hub checks every hour)</label>`;
   if (n.step==="person" || n.step==="approval") form += field("stWho", n.step==="approval" ? "Who approves (a login; empty = any hub owner)" : "Who does it (a login; empty = anyone who can write here)", c.who) +
@@ -1633,6 +1649,7 @@ async function saveStep(n){
   if (n.step==="calc"){ const r = parseSums(v("stSums")); cfg = r.cfg; bad = r.bad; }
   if (n.step==="ai") cfg = {...cfg, prompt:v("stPrompt"), set:v("stSet").trim()||"ai", max_items:+v("stMax")||10, secret:v("stSecret").trim()||"GEMINI"};
   if (n.step==="person" || n.step==="approval") cfg = {...cfg, who:v("stWho").trim(), ask:v("stAsk").trim(), where:v("stWhere"), carry_on:$("#stCarry").checked ? "auto" : "manual"};
+  if (n.step==="person") cfg.acts = v("stActs");
   if (n.step==="post") cfg = {...cfg, item:v("stItem").trim(), text:v("stText"), once:v("stOnce").trim(), max_items:+v("stMax")||30};
   if (bad.length) return toast(`Not saved: couldn't read “${bad[0]}”.`);
   const id = await write("flow.node", null, {board:BOARD, id:n.id, title:v("stTitle").trim()||n.title, config:cfg});
@@ -1682,7 +1699,9 @@ function aiCallWords(c){
   const toks = (c.tokens_in || 0) + (c.tokens_out || 0);
   const what = c.outcome === "answered" ? `<b>${esc(c.service)}</b> (${esc(c.model)}) saw ${items} · ${fmtTok(toks)} tokens`
     : c.outcome === "refused" ? `<b>refused</b>: no service may take it, so nothing was sent (${items})` : `<b>failed</b>: every allowed service was busy or refused (${items})`;
-  return `<span data-ai-call="${esc(c.outcome)}">AI port · ${esc(c.task_kind)} work, ${esc(String(c.data_class).replace("_", " "))} data · ${what}${c.brief ? " · for " + esc(c.brief) : ""}</span>`;
+  /* F-wh-261213-provider-drift (478b c): the routes the port tried first, and why it moved on */
+  const tried = (c.tried || []).map(t => `${esc(t.service)} ${t.status ? esc(String(t.status)) : "unreachable"}${t.why ? ": " + esc(t.why) : ""}`).join("; ");
+  return `<span data-ai-call="${esc(c.outcome)}">AI port · ${esc(c.task_kind)} work, ${esc(String(c.data_class).replace("_", " "))} data · ${what}${c.brief ? " · for " + esc(c.brief) : ""}${tried ? ` <span class="mute" data-ai-tried>· tried first: ${tried}</span>` : ""}</span>`;
 }
 function usageWords(u){
   return `<span data-usage-entry>used ${u.tokens != null ? fmtTok(u.tokens) + " tokens" : ""}${u.minutes ? " " + u.minutes + " min" : ""}${u.model ? " on " + esc(u.model) : ""} <span class="mute">(${esc(u.source)})</span></span>`;
@@ -1910,7 +1929,8 @@ function briefCard(i){
       <dt class="mute">Done means</dt><dd>${esc(m.done_means || "")}</dd>
       <dt class="mute">Limits</dt><dd>${touch ? "may touch " + esc(touch) : "no limit set"} · risk ${esc(lim.risk || "not set")}</dd>
       <dt class="mute">Who</dt><dd>${esc(m.holder || "anyone")}${m.budget ? " · budget " + esc(m.budget) : ""}</dd>
-      <dt class="mute">Used</dt><dd>${ledgerGauge(i)}</dd>
+      <dt class="mute">Used</dt><dd>${ledgerGauge(i)}${steer && ledgerAllowance(i).minutes != null ? `<div class="row" style="gap:6px;margin-top:4px" data-bextend>
+        <span class="mute" style="font-size:12px">Give it more time:</span><button data-bmore="60">Add 1 h</button><button data-bmore="120">Add 2 h</button></div>` : ""}</dd>
       <dt class="mute">Holding it now</dt><dd data-bclaims>${holder}</dd>
       <dt class="mute">Last report</dt><dd data-breport>${rep}${n.reports > 1 ? ` <span class="mute">(${n.reports} reports)</span>` : ""}</dd>
       ${n.redirect ? `<dt class="mute">Redirected</dt><dd data-bredirect>${esc(n.redirect.body.text || "")} <span class="mute">· ${esc(briefWho(n.redirect.author))}, ${esc((n.redirect.ts || "").slice(0, 16).replace("T", " "))}</span></dd>` : ""}
@@ -2040,6 +2060,13 @@ function renderFlight(){
       if (BRIEF_FINISHED.has(to)){ S.briefSettle.set(id, Date.now() + BRIEF_SETTLE_MS); S.briefSettleOpen = true;
         setTimeout(() => { if (S.view === "flight") renderFlight(); }, BRIEF_SETTLE_MS + 50); }
       toast({paused:"Paused: the agent stops at its next step.", running:"Resumed.", stopped:"Stopped: it won't resume. It's under Finished below.", done:"Marked done. It's under Finished below."}[to], [w]); refreshView(); });
+    // F-wh-261218-no-extend: the card said "stopped until the owner extends it" with no way to; this raises the time
+    // allowance (meta.allowance.minutes), the one thing the Brief's own agent may never do
+    li.querySelectorAll("[data-bmore]").forEach(b => b.onclick = async () => {
+      const i = F.items.get(id); if (!i) return;
+      const a = ledgerAllowance(i), add = +b.dataset.bmore, allowance = {...(i.meta?.allowance || {}), minutes: (a.minutes || 0) + add};
+      const w = await write("item.edit", id, {meta: {allowance}}); if (!w) return;
+      toast(`Added ${fmtMin(add)}: the budget is now ${fmtMin(allowance.minutes)}. A stopped agent can carry on.`, [w]); refreshView(); });
     const go = li.querySelector("[data-bredirgo]");
     if (go) go.onclick = async () => { const inp = li.querySelector("[data-bredir]"), text = inp.value.trim(); if (!text){ inp.focus(); return; }
       const w = await write("comment", id, {text, redirect: true}); if (w){ toast("Redirected: the agent reads it at its next step.", [w]); refreshView(); } };
@@ -2860,7 +2887,7 @@ const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).flatMap(([k, vs])
 function show(v){ if (!VIEWS.includes(v)) v = "map"; if (v === "spaces" && tsCanvasOk()) return teamsWorld(S.ts); S.view=v; document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-current", b.dataset.v===v));
   for (const x of VIEWS) $("#v-"+x).hidden = x!==v;
   navSection(SECTION_OF[v], v);
-  if (v==="map" && cy) cy.resize(); if (v==="capture") sizePad(); refreshView(); store.set("view", v); }
+  if (v==="map" && cy) cy.resize(); if (v==="capture") sizePad(); if (v==="approvals") APPROVALS_AT = 0; refreshView(); store.set("view", v); }
 function navSection(sec, v){
   S.section = sec; if (v) store.set("view." + sec, v);
   document.querySelectorAll("#sections [data-s]").forEach(b => b.setAttribute("aria-current", String(b.dataset.s === sec)));
@@ -2911,11 +2938,16 @@ const NodachProfile = (() => {
     if (!p){ el.hidden = true; document.documentElement.style.removeProperty("--profile-colour"); return; }
     const c = colours(p.id);
     el.hidden = false; el.style.background = c.bg; el.style.color = c.fg; el.dataset.profile = p.id;
-    el.innerHTML = `<span class="k">Profile</span><span class="nm">${esc(p.label || p.id)}</span>`;
+    el.innerHTML = `<span class="k">Profile</span><span class="nm">${esc(p.label || p.id)}</span>` +
+      (note ? `<span class="why" data-profnote>· ${esc(note)}</span>` : "");
     document.documentElement.style.setProperty("--profile-colour", c.bg);
     try { document.title = (p.label || p.id) + " · Nodach Studio"; } catch {}
   }
+  // BQ-load-comb: why this window isn't on the profile its link asked for stays on the strip until the profile is
+  // changed; a toast alone ran out while a slow page was still starting, before anyone could read it
+  let note = "";
   function use(id, quiet){
+    note = "";
     // an id not in the list is kept only when there is no list to check it against (the hub still checks it)
     const p = id ? (mine.find(x => x.id === id) || (!mine.length ? {id, label:id, kind:""} : null)) : null;
     S.profile = p; window.__nodachProfile = p ? p.id : undefined; ss.set(p ? p.id : null);
@@ -2937,7 +2969,8 @@ const NodachProfile = (() => {
     }
     const want = fromUrl() || ss.get();
     if (want && mine.some(p => p.id === want)) use(want, true);
-    else if (want && mine.length){ use(mine[0].id, true); toast(`Profile ${want} isn't one of yours here, so this window works as ${mine[0].label}.`); }
+    else if (want && mine.length){ use(mine[0].id, true); const msg = `Profile ${want} isn't one of yours here, so this window works as ${mine[0].label}.`;
+      note = `${want} isn't one of yours`; renderStrip(); toast(msg); }
     else if (mine.length) use(mine[0].id, true);
     else use(want || null, true);
     return mine;
@@ -3199,6 +3232,24 @@ async function renderUsage(){
    twice, an expired first confirm and anyone but an approver are refused there, not here). Devices are this
    browser's signed cookie, set by the hub: the page never sees or sends a device id. */
 let APPROVALS = null;
+/* BQ-load-comb: every data change redraws the open view, so a first load (13 event pages) used to ask the hub for
+   approvals 12 times, and each answer refolds the whole record on the hub, queued in front of the event pages. Now a
+   plain redraw reuses the answer in flight or one younger than APPROVALS_FRESH_MS; opening the view, registering a
+   device and confirming ask afresh (force). */
+const APPROVALS_FRESH_MS = 15000;
+let APPROVALS_AT = 0, APPROVALS_P = null;
+function fetchApprovals(force){
+  if (!force && APPROVALS_P) return APPROVALS_P;
+  if (!force && APPROVALS_AT && Date.now() - APPROVALS_AT < APPROVALS_FRESH_MS) return Promise.resolve(APPROVALS);
+  const p = (async () => {
+    let v = null;
+    try { const r = await fetch("/studio/api/approvals", {credentials:"same-origin", cache:"no-store", headers:{...NodachProfile.headers()}}); v = r.ok ? await r.json() : null; } catch { v = null; }
+    if (APPROVALS_P === p){ APPROVALS = v; APPROVALS_AT = Date.now(); APPROVALS_P = null; }
+    return APPROVALS;
+  })();
+  APPROVALS_P = p;
+  return p;
+}
 const apPost = (path, body) => fetch(path, {method:"POST", credentials:"same-origin",
   headers:{"content-type":"application/json", "x-nodach-studio":"1", ...NodachProfile.headers()}, body:JSON.stringify(body)});
 const apTime = ms => new Date(ms).toLocaleTimeString("en-GB", {hour:"2-digit", minute:"2-digit"});
@@ -3224,13 +3275,13 @@ function apCard(a, dev){
       <span class="mute apNote" role="status"></span></div>` : ""}
   </div>`;
 }
-async function renderApprovals(){
+async function renderApprovals(force){
   const D = $("#apDevice"), L = $("#apList");
   if (!window.__nodach?.standalone){
     D.innerHTML = `<p class="mute" style="margin:0" id="apAway">Approvals are kept by the hub: open Studio at staging.nodach.com/studio (or studio.nodach.com) to approve.</p>`;
     L.innerHTML = ""; return;
   }
-  try { const r = await fetch("/studio/api/approvals", {credentials:"same-origin", cache:"no-store", headers:{...NodachProfile.headers()}}); APPROVALS = r.ok ? await r.json() : null; } catch { APPROVALS = null; }
+  await fetchApprovals(force);
   if (S.view !== "approvals") return;
   if (!APPROVALS){ D.innerHTML = `<p class="bad" style="margin:0">Couldn't read approvals from the hub.</p>`; L.innerHTML = ""; return; }
   const dev = APPROVALS.device;
@@ -3243,15 +3294,15 @@ async function renderApprovals(){
   L.innerHTML = list.length ? list.map(a => apCard(a, dev)).join("") : `<div class="card"><p class="mute" style="margin:0" id="apNone">Nothing waits for your approval.</p></div>`;
   const reg = $("#apRegister"); if (reg) reg.onclick = async () => {
     const r = await apPost("/studio/api/approvals/device", {label:$("#apLabel").value}); const v = await r.json().catch(() => ({}));
-    if (r.ok) renderApprovals(); else $("#apDevNote").textContent = v.error || "Couldn't register this device.";
+    if (r.ok) renderApprovals(true); else $("#apDevNote").textContent = v.error || "Couldn't register this device.";
   };
-  const fg = $("#apForget"); if (fg) fg.onclick = async () => { await apPost("/studio/api/approvals/device", {forget:true}); renderApprovals(); };
+  const fg = $("#apForget"); if (fg) fg.onclick = async () => { await apPost("/studio/api/approvals/device", {forget:true}); renderApprovals(true); };
   L.querySelectorAll(".apConfirm").forEach(b => b.onclick = async () => {
     b.disabled = true; const note = b.parentElement.querySelector(".apNote");
     const r = await apPost("/studio/api/approvals/confirm", {item:b.dataset.id}); const v = await r.json().catch(() => ({}));
     if (!r.ok){ note.textContent = v.error || "The hub refused this confirm."; note.classList.add("bad"); b.disabled = false; return; }
     toast(v.step === 2 ? "Approved from two devices: the hub merges it next" : (v.note || "Confirmed (1 of 2): now confirm on your other device"));
-    renderApprovals();
+    renderApprovals(true);
   });
 }
 

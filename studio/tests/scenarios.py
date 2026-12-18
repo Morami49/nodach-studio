@@ -2972,7 +2972,8 @@ async def s_ai_free_routes_log(b):
     calls = [{"task_kind": "routine", "data_class": "personal", "service": "workers-ai", "model": "@cf/openai/gpt-oss-20b", "items": ["PS-1"],
               "brief": "BRIEF-261211-free-routes", "teamspace": None, "tokens_in": 60, "tokens_out": 3, "outcome": "answered"},
              {"task_kind": "routine", "data_class": "nodach_work", "service": "groq", "model": "openai/gpt-oss-20b", "items": ["BQ-x"],
-              "brief": None, "teamspace": None, "tokens_in": 210, "tokens_out": 14, "outcome": "answered"},
+              "brief": None, "teamspace": None, "tokens_in": 210, "tokens_out": 14, "outcome": "answered",
+              "tried": [{"service": "workers-ai", "model": "@cf/meta/llama-3.1-8b-instruct-fp8", "status": 410, "why": "Model has been deprecated"}]},
              {"task_kind": "routine", "data_class": "personal", "service": None, "model": None, "items": ["PS-2"], "brief": None,
               "teamspace": None, "tokens_in": 0, "tokens_out": 0, "outcome": "refused"}]
     await o.evaluate(f"""write('item.create', null, {{id: 'SET-ai-routing', type: 'setting', title: 'AI port routing',
@@ -2992,6 +2993,7 @@ async def s_ai_free_routes_log(b):
     await shot(o, "s_ai_free_routes-2-routing")
     ok = ("workers-ai (@cf/openai/gpt-oss-20b) saw PS-1 · 63 tokens" in hist and "personal data · workers-ai" in hist
           and "nodach work data · groq (openai/gpt-oss-20b) saw BQ-x" in hist and "refused: no service may take it, so nothing was sent (PS-2)" in hist
+          and "tried first: workers-ai 410: Model has been deprecated" in hist
           and "Workers AI, then Groq, then Gemini" in setting and not o.errors)
     return ok, f"hist={hist[-500:]!r} setting={setting[:200]!r} errors={o.errors[:1]}"
 
@@ -3032,6 +3034,12 @@ async def s_connector_flows_person_step(b):
     model = await p.inner_text("[data-step-model]")
     await shot(p, "s_connector_flows-2-step-model")
     ok = ok and "Who acts: person · where: GitHub · step type: action" in model and saved.get("where") == "GitHub" and saved.get("carry_on") == "auto"
+    # 504a a: the same step can be done by an agent
+    await p.select_option("#stActs", "agent"); await p.get_by_role("button", name="Save step").click(); await p.wait_for_timeout(300)
+    await p.evaluate(f"selectStep('{sid}')"); await p.wait_for_timeout(300)
+    agent_model = await p.inner_text("[data-step-model]")
+    saved2 = [e for e in st.events if e["kind"] == "flow.node" and e["body"].get("id") == sid][-1]["body"].get("config", {})
+    ok = ok and saved2.get("acts") == "agent" and "Who acts: agent" in agent_model
     return ok, f"form={form[:300]!r} model={model!r} saved={saved} errors={p.errors[:1]}"
 
 
@@ -3345,10 +3353,43 @@ async def s109_k1_broken_version_falls_back(b):
           and all("CODE-count" in f["refs"] for f in finds) and any("didn't answer" in f["body"] for f in finds)
           and paused == [0, 0] and not [e for e in o.errors if "v2 broke" not in e])
     return ok, (f"v1={v1!r}, after v2 running={after2['running']}, shown={v_after2!r}, fell={fell[:120]!r}, after v3 running={after3['running']}, "
-                f"after reload={after_reload['running']} shown={v_reload!r}, findings={[f['id'] for f in finds]}, paused={paused}, errors={o.errors[:2]}")
+                f"after reload={after_reload['running']} shown={v_reload!r}, findings={[(f['id'], f['body'][:140]) for f in finds]}, paused={paused}, errors={o.errors[:2]}")
 
 
 SCENARIOS += [s108_k1_code_node_under_switch, s109_k1_broken_version_falls_back]
+
+
+async def s_load_comb_k1_stall_after_hello(b):
+    """BQ-load-comb: as in CI (F-k1-count-e054380e), the page stalls for 1.8 s right after it sends a box its hello,
+    longer than the 1.5 s window, so the box (on the same thread) can't answer until the stall ends. The host counts
+    only time it could listen, so the working version keeps running; a version that never answers still fails."""
+    H = team_hub(); H["authors"] = True
+    good = k1_code("nodach.ready(() => nodach.draw('<b id=\"v\">v1 works</b>'));")
+    k1_add(H, "item.create", None, {"id": "CODE-count", "type": "code", "title": "Counter", "status": "open", "refs": [], "meta": {"code": good}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": good["sha256"]})
+    o = await open_teams_hub(b, H, "Morami49", True)
+    # after K1's own listener has sent the hello (bubble phase, registered later), block the page's thread
+    await o.ctx.add_init_script("""window.__k1Timing = {hello: 1500, health: 2500};
+      addEventListener("load", () => addEventListener("message", e => { if (e.data && e.data.t === "loaded") { const t = performance.now() + 1800; while (performance.now() < t) {} } }));""")
+    await o.reload(); await o.wait_for_timeout(5000)
+    st = await o.evaluate("NodachK1.state()")
+    shown = await k1_text(o, "#v")
+    bad = st["slots"]["CODE-count"].get("bad") or []
+    mute = k1_code("nodach.draw('never calls nodach.ready');")
+    k1_add(H, "item.edit", "CODE-count", {"meta": {"code": mute}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": mute["sha256"]})
+    await o.reload(); await o.wait_for_timeout(7000)
+    st2 = await o.evaluate("NodachK1.state()")
+    finds = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("type") == "finding"]
+    mute_bad = mute["sha256"] in (st2["slots"]["CODE-count"].get("bad") or [])
+    ok = (shown == "v1 works" and not bad and not [f for f in finds if good["sha256"][:8] in f["id"]]
+          and mute_bad and any("didn't answer" in f["body"] for f in finds))
+    return ok, (f"stalled page: shown={shown!r}, bad={[x[:8] for x in bad]}, running={[(r['sha'][:8], r['state']) for r in st['running']]}; "
+                f"silent version bad={mute_bad}, findings={[(f['id'], f['body'][90:150]) for f in finds]}, errors={o.errors[:1]}")
+
+
+SCENARIOS += [s_load_comb_k1_stall_after_hello]
+
 
 
 # ---------------------------------------------------------------- BQ-k1-map: code nodes draw on their own node; approvals read plainly
@@ -3585,6 +3626,7 @@ async def open_ap_device(b, H, name, login="Morami49", owner=True, phone=False):
         if path == "/studio/api/genesis": return await js(GENESIS)
         if path == "/studio/api/events" and req.method == "GET": return await js({"events": [], "next": 0, "total": 0})
         if path == "/studio/api/approvals":
+            H["gets"] = H.get("gets", 0) + 1
             return await js({"approvals": H["approvals"], "device": dev, "approver": owner, "now": "x", "now_ms": H["now"]})
         if path == "/studio/api/approvals/device":
             b_ = json.loads(req.post_data or "{}")
@@ -4055,6 +4097,30 @@ async def s_load_comb_live_change_appears_by_itself(b):
 
 SCENARIOS += [s_load_comb_one_visit_few_requests, s_load_comb_old_map_loads_its_library_on_demand, s_load_comb_k1_busy_page_keeps_working_version, s_load_comb_return_visit_uses_browser_copy, s_load_comb_live_change_appears_by_itself]
 
+
+async def s_resource_ledger_extend_button(b):
+    """F-wh-261218-no-extend (18 Dec): a Brief's agent stopped at 100% of its budget, and In flight said 'stopped
+    until the owner extends it', with no way to do that. Now the card has Add 1 h and Add 2 h. Nowed clicks Add 1 h:
+    the allowance rises by an hour and the gauge leaves 'stop'."""
+    docs = [hub_doc("be1", "item.create", None, {"id": "BRIEF-demo-extend", "type": "brief", "title": "Demo Brief", "body": "g", "refs": [], "status": "open",
+                                                 "meta": {"goal": "g", "budget": "30 min", "limits": {"risk": "low", "touch": ["studio/"]}}}),
+            hub_doc("be2", "comment", "BRIEF-demo-extend", {"usage": {"minutes": 40, "source": "measured"}})]
+    p = await open_hub_page(b, docs, width=1100)
+    await p.evaluate("show('flight')"); await p.wait_for_timeout(400)
+    card = '#flightList [data-brief="BRIEF-demo-extend"]'
+    before = await p.get_attribute(card + " [data-bledger]", "data-bledger")
+    await shot(p, "s_resource_ledger_extend-1-stopped")
+    await p.click(card + ' [data-bmore="60"]'); await p.wait_for_timeout(500)
+    after = await p.get_attribute(card + " [data-bledger]", "data-bledger")
+    edits = [x["event"]["body"] for x in p.hub["posts"] if x["event"]["kind"] == "item.edit" and x["event"]["item"] == "BRIEF-demo-extend"]
+    await shot(p, "s_resource_ledger_extend-2-extended")
+    ok = before == "stop" and after in ("ok", "warn") and edits and edits[-1].get("meta", {}).get("allowance", {}).get("minutes") == 90 and not p.errors
+    return ok, f"before={before}, after={after}, edit={edits[-1:] }, errors={p.errors[:1]}"
+
+
+SCENARIOS += [s_resource_ledger_extend_button]
+
+
 def scenario_id(name: str) -> str:
     """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item
     (G-test-names: s_k1_map_code_node → s_k1_map_code_node), so parallel sessions never race for the next number."""
@@ -4125,8 +4191,34 @@ async def main():
         sys.exit(1)   # a failing scenario must fail CI (D-061)
 
 
+# ---------------------------------------------------------------- BQ-load-comb: approvals asked once per load
+async def s_load_comb_approvals_once_per_load(b):
+    """Nowed opens Studio on Approvals while the record streams in: 12 redraws (one per event page) ask the hub for
+    approvals once between them, not 12 times. A confirm from his other device still shows: opening the view again asks
+    afresh, and so does a redraw once the answer is older than 15 s."""
+    H = ap_hub()
+    lap = await open_ap_device(b, H, "laptop")
+    opened = H.get("gets", 0)
+    await lap.evaluate("for (let i = 0; i < 12; i++) refreshView()"); await lap.wait_for_timeout(500)
+    burst = H.get("gets", 0) - opened
+    # the phone confirms; the laptop's next plain redraw within 15 s keeps its answer, opening the view asks again
+    H["devices"]["phone"] = {"id": "dev-phone", "label": "Phone"}
+    H["approvals"][0]["first"] = {"login": "Morami49", "device": "dev-phone", "label": "Phone", "sha": AP_SHA, "at": H["now"]}
+    H["approvals"][0]["state"] = "confirmed-once"
+    await lap.evaluate("refreshView()"); await lap.wait_for_timeout(300)
+    cached = (await ap_card(lap))["state"]
+    await lap.evaluate("show('list'); show('approvals')"); await lap.wait_for_timeout(400)
+    reopened = (await ap_card(lap))["state"]
+    before_stale = H.get("gets", 0)
+    await lap.evaluate("APPROVALS_AT = Date.now() - 16000; refreshView()"); await lap.wait_for_timeout(300)
+    stale = H.get("gets", 0) - before_stale
+    await shot(lap, "load-comb-approvals-once")
+    ok = (opened >= 1 and burst == 0 and cached == "waiting" and reopened == "confirmed-once" and stale == 1 and not lap.errors)
+    return ok, f"opened={opened}, burst={burst}, cached={cached}, reopened={reopened}, stale={stale}, errors={lap.errors[:1]}"
+
+
+SCENARIOS += [s_load_comb_approvals_once_per_load]
+
+
 if __name__ == "__main__":
     asyncio.run(main())
-
-
-
