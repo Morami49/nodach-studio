@@ -2,7 +2,7 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+<!-- BQ-load-comb: cytoscape (373 KB) no longer loads in the head; loadCy() fetches it only when the old map renderer runs -->
 <link rel="stylesheet" href="/studio/vendor/xyflow.css">
 <style>
 /* Layout: a drafting table. Top rail (branch, time, views) · banners · work surface · inspector on the right (sheet on phones). */
@@ -90,6 +90,7 @@ header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:tra
   font:600 12px/18px var(--font-sans);letter-spacing:.01em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #profStrip[hidden]{display:none}
 #profStrip .k{font-weight:500;opacity:.8}
+#profStrip .why{font-weight:400;opacity:.85}
 #profList .prof{display:flex;align-items:center;gap:6px}
 #profList .prof .sw{flex:none;width:10px;height:10px;border-radius:50%}
 #profList .prof .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -720,7 +721,7 @@ body.side main.nopanel{grid-template-columns:minmax(0,1fr)}
    declared action; the adapter shapes each and the person confirms it. reads ["kinds"] covers kinds and their nodes. */
 window.NodachK1 = (() => {
   const API = 1, KEY = "nodach.k1.", TIMING = window.__k1Timing || {};
-  const HELLO_MS = TIMING.hello || 3000, HEALTH_MS = TIMING.health || 30000;
+  const HELLO_MS = TIMING.hello || 3000, HEALTH_MS = TIMING.health || 30000, LOAD_MS = TIMING.load || Math.max(4 * HELLO_MS, 12000);
   const PROPOSE_KINDS = ["comment", "answer", "item.create"], PROPOSE_TYPES = ["idea", "question", "finding", "lead", "story"];
   let A = null, dock = null;
   const run = new Map();     // module id → {sha, slot, frame, card, started, hello, health, state, why}
@@ -847,10 +848,26 @@ window.NodachK1 = (() => {
     f.setAttribute("sandbox", "allow-scripts"); f.setAttribute("referrerpolicy", "no-referrer"); f.title = `Code node ${r.id}, sealed`;
     f.className = "k1-box k1-" + surface; f.srcdoc = boxDoc(r.slot.source);
     const b = {r, surface, frame:f, slot:null, acked:false};
-    b.hello = setTimeout(() => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }, HELLO_MS);
+    // BQ-load-comb: the hello is timed from when the host sends it (the box has loaded), not from when the frame was
+    // made, so a page still busy starting up can't make a working version look broken (F-k1-kinds-e002bbe7). A box
+    // that never loads at all still fails, after LOAD_MS.
+    b.hello = fair(LOAD_MS, () => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't load within ${Math.round(LOAD_MS / 1000)} s`); });
     boxes.set(f, b); return b;
   }
-  function killBox(b){ clearTimeout(b.hello); b.frame.remove(); boxes.delete(b.frame); }
+  // BQ-load-comb: a module's deadline counts only time the page could listen. A box shares the page's thread, so
+  // while the page is busy (starting up, loading a library) neither can hear the other; a 50 ms heartbeat counts at
+  // most 100 ms for any gap, so a long stall doesn't use up the module's window (F-k1-count-e054380e in CI: the page
+  // was busy from 0.5 s to 2.1 s and a working version was marked bad). Wall time is capped at 4x, so a page that
+  // never settles still gives up on a module that never answers.
+  function fair(ms, expire){
+    const h = {id:0}, t0 = performance.now(); let heard = 0, last = t0;
+    const tick = () => { const now = performance.now(); heard += Math.min(now - last, 100); last = now;
+      if (heard >= ms || now - t0 >= 4 * ms){ expire(); return; }
+      h.id = setTimeout(tick, Math.min(50, ms - heard)); };
+    h.id = setTimeout(tick, Math.min(50, ms)); return h;
+  }
+  const unfair = h => { if (h) clearTimeout(h.id); };
+  function killBox(b){ unfair(b.hello); b.frame.remove(); boxes.delete(b.frame); }
   function start(m, slot){
     stop(m.id);
     const r = {id:m.id, sha:slot.sha, slot, reads:readsOf(slot.reads), started:Date.now(), state:"starting", why:""};
@@ -878,8 +895,10 @@ window.NodachK1 = (() => {
     const b = [...boxes.values()].find(x => x.frame.contentWindow === e.source); if (!b) return;
     const r = b.r; if (run.get(r.id) !== r) return;
     const win = () => b.frame.contentWindow, reply = (rid, value) => win()?.postMessage({rid, value}, "*"); let kw = null;
+    if (d.t === "loaded" && !b.acked && !b.helloSent){ b.helloSent = true; unfair(b.hello);
+      b.hello = fair(HELLO_MS, () => { if (!b.acked && run.get(r.id) === r && r.state !== "good") fail(r.id, r.sha, `it didn't answer the host within ${Math.round(HELLO_MS / 1000)} s`); }); }
     if (d.t === "loaded") win()?.postMessage({t:"hello", ctx:{api:API, viewer:A.me(), module:r.id, sha256:r.sha, surface:b.surface, reads:r.reads}}, "*");
-    else if (d.t === "ack"){ if (b.acked) return; b.acked = true; clearTimeout(b.hello);
+    else if (d.t === "ack"){ if (b.acked) return; b.acked = true; unfair(b.hello);
       if (b.surface !== "panel" || r.state !== "starting") return;
       r.state = "trial";
       const left = Math.max(0, HEALTH_MS - (Date.now() - r.started));
@@ -1364,6 +1383,15 @@ function renderBanners(){
 
 /* ---------------------------------------------------------------- map */
 let cy = null;
+// BQ-load-comb: the old renderer's library loads on first use, not in the page head (the Galaxy replaced it, W0)
+let cyP = null;
+function loadCy(){
+  if (window.cytoscape) return Promise.resolve(true);
+  return cyP = cyP || new Promise(res => { const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/cytoscape@3.30.2/dist/cytoscape.min.js";
+    sc.onload = () => { S.cyState = "ok"; res(true); }; sc.onerror = () => { S.cyState = "failed"; res(false); };
+    document.head.append(sc); });
+}
 const typeKey = t => t in TYPES ? t : "idea";
 function typeColor(t){ return css("--t-"+typeKey(t)); }
 function buildFilters(){
@@ -1385,7 +1413,14 @@ function renderMap(relayout){
   if (S.world) return renderWorld(relayout);
   if (window.NodachCanvas && !S.classicMap) return renderCanvas(relayout);
   $("#canvas").hidden = true; $("#cy").hidden = false;
-  if (!window.cytoscape){ $("#cy").innerHTML = '<p class="empty" style="padding:60px 16px">The map couldn\'t load. Use the List view; everything is there.</p>'; return; }
+  if (!window.cytoscape){
+    if (S.cyState !== "failed"){ $("#cy").innerHTML = '<p class="empty" style="padding:60px 16px">Loading the map…</p>';
+      // the canvas module announces itself (nodach-canvas-ready) or has failed by the window's load event: only if it
+      // didn't come, or the classic map is asked for, is cytoscape fetched; otherwise this was the moment before it arrived
+      const ready = window.NodachCanvas || document.readyState === "complete" ? Promise.resolve()
+        : new Promise(r => { addEventListener("nodach-canvas-ready", r, {once:true}); addEventListener("load", r, {once:true}); });
+      ready.then(() => window.NodachCanvas && !S.classicMap ? true : loadCy()).then(() => { if (S.view === "map") renderMap(true); }); return; }
+    $("#cy").innerHTML = '<p class="empty" style="padding:60px 16px">The map couldn\'t load. Use the List view; everything is there.</p>'; return; }
   const cols = ["lead","decision","question","finding","story","term","asset","idea"];
   const shown = [...F.items.values()].filter(i => S.filters.has(typeKey(i.type)));
   const ids = new Set(shown.map(i=>i.id)), els = [], perCol = {};
@@ -2908,11 +2943,16 @@ const NodachProfile = (() => {
     if (!p){ el.hidden = true; document.documentElement.style.removeProperty("--profile-colour"); return; }
     const c = colours(p.id);
     el.hidden = false; el.style.background = c.bg; el.style.color = c.fg; el.dataset.profile = p.id;
-    el.innerHTML = `<span class="k">Profile</span><span class="nm">${esc(p.label || p.id)}</span>`;
+    el.innerHTML = `<span class="k">Profile</span><span class="nm">${esc(p.label || p.id)}</span>` +
+      (note ? `<span class="why" data-profnote>· ${esc(note)}</span>` : "");
     document.documentElement.style.setProperty("--profile-colour", c.bg);
     try { document.title = (p.label || p.id) + " · Nodach Studio"; } catch {}
   }
+  // BQ-load-comb: why this window isn't on the profile its link asked for stays on the strip until the profile is
+  // changed; a toast alone ran out while a slow page was still starting, before anyone could read it
+  let note = "";
   function use(id, quiet){
+    note = "";
     // an id not in the list is kept only when there is no list to check it against (the hub still checks it)
     const p = id ? (mine.find(x => x.id === id) || (!mine.length ? {id, label:id, kind:""} : null)) : null;
     S.profile = p; window.__nodachProfile = p ? p.id : undefined; ss.set(p ? p.id : null);
@@ -2934,7 +2974,8 @@ const NodachProfile = (() => {
     }
     const want = fromUrl() || ss.get();
     if (want && mine.some(p => p.id === want)) use(want, true);
-    else if (want && mine.length){ use(mine[0].id, true); toast(`Profile ${want} isn't one of yours here, so this window works as ${mine[0].label}.`); }
+    else if (want && mine.length){ use(mine[0].id, true); const msg = `Profile ${want} isn't one of yours here, so this window works as ${mine[0].label}.`;
+      note = `${want} isn't one of yours`; renderStrip(); toast(msg); }
     else if (mine.length) use(mine[0].id, true);
     else use(want || null, true);
     return mine;
@@ -3498,12 +3539,18 @@ function teamsWorld(sys){
   navSection("teams", "spaces"); $("#subnav [data-sv=spaces]")?.setAttribute("aria-current", "true");
   renderMap(true);
 }
+let tsDirP = null;
 async function loadTsDir(force){
   // 114b a: the hub tells its owner which other teamspaces exist (id and name only) and any support access he has open
   if (!S.owner || !tsHere()) { S.tsDir = null; return; }
   if (!force && S.tsDir && Date.now() - S.tsDir.at < 15000) return;
-  try { const r = await fetch("/studio/api/teamspaces", {credentials:"same-origin", cache:"no-store"});
-        if (r.ok){ const v = await r.json(); S.tsDir = {at:Date.now(), others:Array.isArray(v.others) ? v.others : []}; } } catch {}
+  // BQ-load-comb: one call at a time; callers while it's out share it (6 calls at load became 1)
+  if (!force && tsDirP) return tsDirP;
+  const p = tsDirP = (async () => {
+    try { const r = await fetch("/studio/api/teamspaces", {credentials:"same-origin", cache:"no-store"});
+          if (r.ok){ const v = await r.json(); S.tsDir = {at:Date.now(), others:Array.isArray(v.others) ? v.others : []}; } } catch {}
+  })();
+  try { await p; } finally { if (tsDirP === p) tsDirP = null; }
 }
 async function requestSupport(ts, reason){
   if (!await write("support.access", ts, {teamspace:ts, reason})) return null;
@@ -4353,9 +4400,12 @@ async function signOut(){
       else if (!s.metadata.fromCache){ clearTimeout(timer); $("#conn").textContent = "waiting for genesis"; } },
     () => { clearTimeout(timer); $("#conn").textContent = "store unavailable"; });
   // Newest 1,000 changes, so the latest always show; older ones stay stored (checkpoints will fold them in).
-  db.collection("events").orderBy("ts","desc").limit(1000).onSnapshot(q => {
+  // BQ-load-comb: served by the hub, the host already holds the whole record after one pull, so the page takes all of
+  // it in one subscription; fetching 'older' pages again cost one more full round trip to the hub each.
+  const whole = !!window.__nodach?.standalone;
+  (whole ? db.collection("events").orderBy("ts","desc") : db.collection("events").orderBy("ts","desc").limit(1000)).onSnapshot(q => {
       S.shared = q.docs.map(d => ({_id:d.id, ...d.data()}));
-      S.windowFull = q.size >= 1000; if (S.windowFull) loadOlder(); mergeEvents(); refresh(); loadNames(); },
+      S.windowFull = !whole && q.size >= 1000; if (S.windowFull) loadOlder(); mergeEvents(); refresh(); loadNames(); },
     () => { $("#conn").textContent = "changes unavailable"; });
   if (privPath()) db.collection(privPath()).orderBy("ts","desc").limit(1000).onSnapshot(q => {
       S.priv = q.docs.map(d => ({_id:d.id, _private:true, ...d.data()})); mergeEvents(); refresh(); }, () => {});

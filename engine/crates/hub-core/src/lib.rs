@@ -92,6 +92,9 @@ pub struct Hub {
     /// BQ-load-comb: the access rules folded once per change, not once per request. Keyed by how many events the
     /// record holds and who the owners are; the record only grows, so a new event or new owners mean a fresh fold.
     access_cache: std::cell::RefCell<Option<(usize, Vec<String>, access::State)>>,
+    /// BQ-load-comb: the approvals fold, kept the same way (keyed by the record's length and the confirm key), so
+    /// Studio's approvals reads no longer refold the whole record in front of its event pages.
+    approvals_cache: std::cell::RefCell<Option<(usize, [u8; 32], approvals::State)>>,
 }
 
 impl Hub {
@@ -337,8 +340,14 @@ impl Hub {
     /// Approvals with two-device confirm (BQ-two-device-confirm), folded over the same Studio events. `key` checks
     /// the hub's signature on each confirm (approvals::confirm_key), so a confirm written any other way never counts.
     pub fn approvals(&self, key: &[u8; 32]) -> approvals::State {
+        let n = self.store.order.len();
+        if let Some((m, k, st)) = self.approvals_cache.borrow().as_ref() {
+            if *m == n && k == key { return st.clone(); }
+        }
         let (docs, _, _, _) = self.studio_events(0, usize::MAX);
-        approvals::State::fold(key, docs.iter().filter_map(|d| d.get("event")))
+        let st = approvals::State::fold(key, docs.iter().filter_map(|d| d.get("event")));
+        *self.approvals_cache.borrow_mut() = Some((n, *key, st.clone()));
+        st
     }
 
     pub fn has_imported(&self, doc_id: &str) -> bool {
