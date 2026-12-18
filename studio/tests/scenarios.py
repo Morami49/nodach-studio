@@ -3578,6 +3578,7 @@ async def open_ap_device(b, H, name, login="Morami49", owner=True, phone=False):
         if path == "/studio/api/genesis": return await js(GENESIS)
         if path == "/studio/api/events" and req.method == "GET": return await js({"events": [], "next": 0, "total": 0})
         if path == "/studio/api/approvals":
+            H["gets"] = H.get("gets", 0) + 1
             return await js({"approvals": H["approvals"], "device": dev, "approver": owner, "now": "x", "now_ms": H["now"]})
         if path == "/studio/api/approvals/device":
             b_ = json.loads(req.post_data or "{}")
@@ -4009,7 +4010,34 @@ async def main():
         sys.exit(1)   # a failing scenario must fail CI (D-061)
 
 
+# ---------------------------------------------------------------- BQ-load-comb: approvals asked once per load
+async def s_load_comb_approvals_once_per_load(b):
+    """Nowed opens Studio on Approvals while the record streams in: 12 redraws (one per event page) ask the hub for
+    approvals once between them, not 12 times. A confirm from his other device still shows: opening the view again asks
+    afresh, and so does a redraw once the answer is older than 15 s."""
+    H = ap_hub()
+    lap = await open_ap_device(b, H, "laptop")
+    opened = H.get("gets", 0)
+    await lap.evaluate("for (let i = 0; i < 12; i++) refreshView()"); await lap.wait_for_timeout(500)
+    burst = H.get("gets", 0) - opened
+    # the phone confirms; the laptop's next plain redraw within 15 s keeps its answer, opening the view asks again
+    H["devices"]["phone"] = {"id": "dev-phone", "label": "Phone"}
+    H["approvals"][0]["first"] = {"login": "Morami49", "device": "dev-phone", "label": "Phone", "sha": AP_SHA, "at": H["now"]}
+    H["approvals"][0]["state"] = "confirmed-once"
+    await lap.evaluate("refreshView()"); await lap.wait_for_timeout(300)
+    cached = (await ap_card(lap))["state"]
+    await lap.evaluate("show('list'); show('approvals')"); await lap.wait_for_timeout(400)
+    reopened = (await ap_card(lap))["state"]
+    before_stale = H.get("gets", 0)
+    await lap.evaluate("APPROVALS_AT = Date.now() - 16000; refreshView()"); await lap.wait_for_timeout(300)
+    stale = H.get("gets", 0) - before_stale
+    await shot(lap, "load-comb-approvals-once")
+    ok = (opened >= 1 and burst == 0 and cached == "waiting" and reopened == "confirmed-once" and stale == 1 and not lap.errors)
+    return ok, f"opened={opened}, burst={burst}, cached={cached}, reopened={reopened}, stale={stale}, errors={lap.errors[:1]}"
+
+
+SCENARIOS += [s_load_comb_approvals_once_per_load]
+
+
 if __name__ == "__main__":
     asyncio.run(main())
-
-
