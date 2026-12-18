@@ -1690,7 +1690,7 @@ function replayReport(it, inMap){
     <p class="mute" data-replay-source style="margin:0 0 8px">Read from the record only: ${m.found} of ${m.refs} times found. Each time opens the item it came from.</p>
     ${m.longest.length ? `<div class="eyebrow">Longest waits</div><ol data-replay-longest style="margin:4px 0 8px;padding-left:18px">${m.longest.map(x => `<li><b>${esc(fmtDur(x.ms))}</b> ${esc(x.text)}</li>`).join("")}</ol>` : ""}
     ${m.handoffs.length ? `<div class="eyebrow">Hand-offs</div><ul data-replay-handoffs style="margin:4px 0 8px;padding-left:18px">${m.handoffs.map(h => `<li>${esc(h.from.n)} → ${esc(h.to.n)}: ${esc(h.from.acts)} to ${esc(h.to.acts)}${h.from.handoff ? `, with ${esc(h.from.handoff)}` : ""}</li>`).join("")}</ul>` : ""}
-    <div class="eyebrow">Step by step</div><ol style="margin:4px 0 8px;padding-left:0;list-style:none">${m.rows.map(row).join("")}</ol>
+    <details data-replay-steps ${inMap ? "" : "open"}><summary class="eyebrow" style="cursor:pointer">Step by step (${m.rows.length})</summary><ol style="margin:4px 0 8px;padding-left:0;list-style:none">${m.rows.map(row).join("")}</ol></details>
     ${m.loose.length ? `<p class="mute" style="margin:0">Would have helped, not tied to a step: ${m.loose.map(id => go(id)).join(", ")}</p>` : ""}
     ${inMap ? `<div class="row" style="margin-top:6px">${go(it.id, "Open " + it.id)}</div>` : ""}</div>`;
 }

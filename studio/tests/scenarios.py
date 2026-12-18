@@ -4342,9 +4342,11 @@ async def s_job_replay_report_from_record(b):
     addr = await o.evaluate("location.hash")
     longest = await o.evaluate("[...document.querySelectorAll('[data-replay-longest] li')].map(x => x.innerText)")
     hand = await o.evaluate("[...document.querySelectorAll('[data-replay-handoffs] li')].map(x => x.innerText)")
+    await shot(o, "s_job_replay-2-report-open")
+    await o.locator('[data-ctl="rp:REPLAY-build-free-routes-1"] [data-replay-steps] summary').click(); await o.wait_for_timeout(500)
     s13 = await o.inner_text('[data-ctl="rp:REPLAY-build-free-routes-1"] [data-replay-step="s13"]')
     s09 = await o.inner_text('[data-ctl="rp:REPLAY-build-free-routes-1"] [data-replay-step="s09"]')
-    await shot(o, "s_job_replay-2-report-open")
+    await shot(o, "s_job_replay-2b-steps-open")
     await o.locator('[data-ctl="rp:REPLAY-build-free-routes-1"] [data-replay-step="s10"] [data-ask="PROC-build-free-routes-10"]').first.click(); await o.wait_for_timeout(900)
     opened = await o.evaluate("S.sel")
     # step 09's own card on the board says when it ran in the replay
