@@ -4435,6 +4435,49 @@ async def s_job_replay_report_from_record(b):
 
 SCENARIOS += [s_job_replay_report_from_record]
 
+# ---------------------------------------------------------------- BQ-route-health (504b a): a stopped route needs you
+async def s_route_health_needs_you(b):
+    """BQ-route-health: Workers AI failed its daily check two days running (410, model deprecated), so the hub raised
+    F-route-workers-ai-261219 for Nowed. It sits in his My queue marked urgent, saying what to do, with a button to
+    SET-ai-routing. Once the route answers again the hub marks it fixed, and it leaves his queue. Nassar never sees it."""
+    H = team_hub()
+    who = lambda w: {"id": f"github:{w}", "label": w, "role": "owner"} if w == "Morami49" else {"id": "flow:runner", "label": "Flow runner (for route health)", "role": "agent"}
+    def add(ts, kind, item, body, w="flow"):
+        H["docs"].append({"doc_id": f"rh{len(H['docs'])}", "event": {"ts": ts, "kind": kind, "item": item, "branch": "main", "body": body, "author": who(w)}})
+    add("2026-12-12T18:20:00.000Z", "item.create", None, {"id": "SET-ai-routing", "type": "setting", "title": "AI routing", "status": "open",
+        "meta": {"routing": {"switches": {"workers-ai": True}}}}, "Morami49")
+    todo = "Cloudflare Workers AI (free allocation)'s model @cf/openai/gpt-oss-20b was deprecated or removed: pick another model for it in SET-ai-routing (models)."
+    finding = {"id": "F-route-workers-ai-261219", "type": "finding", "status": "open", "title": "Cloudflare Workers AI (free allocation) stopped answering: two daily checks failed",
+               "body": "Cloudflare Workers AI (free allocation) failed its daily check on 2026-12-18 (410 AiError: Model has been deprecated) and again on 2026-12-19 (410: AiError: Model has been deprecated). " + todo,
+               "refs": ["BQ-route-health", "SET-ai-routing", "LOG-ai-port"],
+               "meta": {"kind": "route-health", "queue": ["Morami49"], "urgent": True, "lane": "owner",
+                        "route_health": {"service": "workers-ai", "model": "@cf/openai/gpt-oss-20b", "status": 410, "why": "AiError: Model has been deprecated", "since": "2026-12-18", "what_to_do": todo}}}
+    add("2026-12-19T01:00:00.000Z", "item.create", None, finding)
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await p.evaluate("show('queue')"); await p.wait_for_timeout(400)
+    card = f"#queueList li[data-q='{finding['id']}']"
+    first = await p.evaluate("document.querySelector('#queueList li[data-q]')?.dataset.q")
+    urgent = await p.locator(f"{card} [data-urgent]").count() == 1
+    todo_txt = await p.inner_text(f"{card} [data-qtodo]")
+    await shot(p, "s_route_health-1-needs-you")
+    await p.click(f"{card} [data-qopen='SET-ai-routing']"); await p.wait_for_timeout(500)
+    opened = await p.evaluate("S.sel")
+    n = await open_teams_hub(b, H, "nassar", False)
+    await n.evaluate("show('queue')"); await n.wait_for_timeout(300)
+    not_his = await n.locator(card).count() == 0
+    # the route answers again: the hub's status closes the finding, and it leaves the queue
+    add("2026-12-21T01:00:00.000Z", "status", finding["id"], {"status": "fixed", "text": "Cloudflare Workers AI (free allocation) answered the daily check again on 2026-12-21."})
+    q = await open_teams_hub(b, H, "Morami49", True)
+    await q.evaluate("show('queue')"); await q.wait_for_timeout(400)
+    gone = await q.locator(card).count() == 0
+    await shot(q, "s_route_health-2-closed-by-itself")
+    ok = (first == finding["id"] and urgent and "What to do:" in todo_txt and "pick another model for it in SET-ai-routing" in todo_txt
+          and opened == "SET-ai-routing" and not_his and gone and not (p.errors + n.errors + q.errors))
+    return ok, f"first={first}, urgent={urgent}, todo={todo_txt!r}, opened={opened}, not_his={not_his}, gone={gone}, errors={(p.errors + n.errors + q.errors)[:1]}"
+
+
+SCENARIOS += [s_route_health_needs_you]
+
 if __name__ == "__main__":
     asyncio.run(main())
 

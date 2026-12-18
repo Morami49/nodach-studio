@@ -40,6 +40,7 @@ pub mod usage;
 pub mod approvals;
 pub mod kinds;
 pub mod code_host;
+pub mod route_health;
 
 pub const IMPORT_KIND: &str = "studio.event";
 /// A Studio-shaped write made on a node other than Studio Web (PC, phone, an AI via the hub).
@@ -222,6 +223,8 @@ impl Hub {
 
     /// A1 d: set the owner logins (the worker reads them from OWNER_GITHUB_LOGINS).
     pub fn set_owners(&mut self, owners: Vec<String>) { self.owners = owners; }
+    /// The hub owners (BQ-route-health: whose My queue a route finding waits in).
+    pub fn owners(&self) -> &[String] { &self.owners }
 
     /// Who may see and change what, folded from the record's access grants (A1 d).
     pub fn access(&self) -> access::State { self.access_at(None) }
