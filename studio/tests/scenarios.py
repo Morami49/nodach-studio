@@ -3303,6 +3303,12 @@ async def s_connector_flows_person_step(b):
     model = await p.inner_text("[data-step-model]")
     await shot(p, "s_connector_flows-2-step-model")
     ok = ok and "Who acts: person · where: GitHub · step type: action" in model and saved.get("where") == "GitHub" and saved.get("carry_on") == "auto"
+    # 504a a: the same step can be done by an agent
+    await p.select_option("#stActs", "agent"); await p.get_by_role("button", name="Save step").click(); await p.wait_for_timeout(300)
+    await p.evaluate(f"selectStep('{sid}')"); await p.wait_for_timeout(300)
+    agent_model = await p.inner_text("[data-step-model]")
+    saved2 = [e for e in st.events if e["kind"] == "flow.node" and e["body"].get("id") == sid][-1]["body"].get("config", {})
+    ok = ok and saved2.get("acts") == "agent" and "Who acts: agent" in agent_model
     return ok, f"form={form[:300]!r} model={model!r} saved={saved} errors={p.errors[:1]}"
 
 
@@ -3856,6 +3862,7 @@ async def open_ap_device(b, H, name, login="Morami49", owner=True, phone=False):
         if path == "/studio/api/genesis": return await js(GENESIS)
         if path == "/studio/api/events" and req.method == "GET": return await js({"events": [], "next": 0, "total": 0})
         if path == "/studio/api/approvals":
+            H["gets"] = H.get("gets", 0) + 1
             return await js({"approvals": H["approvals"], "device": dev, "approver": owner, "now": "x", "now_ms": H["now"]})
         if path == "/studio/api/approvals/device":
             b_ = json.loads(req.post_data or "{}")
@@ -4217,6 +4224,29 @@ async def s_in_flight_briefs_done_stays_visible(b):
 
 SCENARIOS += [s_in_flight_briefs_done_stays_visible]
 
+
+async def s_resource_ledger_extend_button(b):
+    """F-wh-261218-no-extend (18 Dec): a Brief's agent stopped at 100% of its budget, and In flight said 'stopped
+    until the owner extends it', with no way to do that. Now the card has Add 1 h and Add 2 h. Nowed clicks Add 1 h:
+    the allowance rises by an hour and the gauge leaves 'stop'."""
+    docs = [hub_doc("be1", "item.create", None, {"id": "BRIEF-demo-extend", "type": "brief", "title": "Demo Brief", "body": "g", "refs": [], "status": "open",
+                                                 "meta": {"goal": "g", "budget": "30 min", "limits": {"risk": "low", "touch": ["studio/"]}}}),
+            hub_doc("be2", "comment", "BRIEF-demo-extend", {"usage": {"minutes": 40, "source": "measured"}})]
+    p = await open_hub_page(b, docs, width=1100)
+    await p.evaluate("show('flight')"); await p.wait_for_timeout(400)
+    card = '#flightList [data-brief="BRIEF-demo-extend"]'
+    before = await p.get_attribute(card + " [data-bledger]", "data-bledger")
+    await shot(p, "s_resource_ledger_extend-1-stopped")
+    await p.click(card + ' [data-bmore="60"]'); await p.wait_for_timeout(500)
+    after = await p.get_attribute(card + " [data-bledger]", "data-bledger")
+    edits = [x["event"]["body"] for x in p.hub["posts"] if x["event"]["kind"] == "item.edit" and x["event"]["item"] == "BRIEF-demo-extend"]
+    await shot(p, "s_resource_ledger_extend-2-extended")
+    ok = before == "stop" and after in ("ok", "warn") and edits and edits[-1].get("meta", {}).get("allowance", {}).get("minutes") == 90 and not p.errors
+    return ok, f"before={before}, after={after}, edit={edits[-1:] }, errors={p.errors[:1]}"
+
+
+SCENARIOS += [s_resource_ledger_extend_button]
+
 def scenario_id(name: str) -> str:
     """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item
     (G-test-names: s_k1_map_code_node → s_k1_map_code_node), so parallel sessions never race for the next number."""
@@ -4287,7 +4317,34 @@ async def main():
         sys.exit(1)   # a failing scenario must fail CI (D-061)
 
 
+# ---------------------------------------------------------------- BQ-load-comb: approvals asked once per load
+async def s_load_comb_approvals_once_per_load(b):
+    """Nowed opens Studio on Approvals while the record streams in: 12 redraws (one per event page) ask the hub for
+    approvals once between them, not 12 times. A confirm from his other device still shows: opening the view again asks
+    afresh, and so does a redraw once the answer is older than 15 s."""
+    H = ap_hub()
+    lap = await open_ap_device(b, H, "laptop")
+    opened = H.get("gets", 0)
+    await lap.evaluate("for (let i = 0; i < 12; i++) refreshView()"); await lap.wait_for_timeout(500)
+    burst = H.get("gets", 0) - opened
+    # the phone confirms; the laptop's next plain redraw within 15 s keeps its answer, opening the view asks again
+    H["devices"]["phone"] = {"id": "dev-phone", "label": "Phone"}
+    H["approvals"][0]["first"] = {"login": "Morami49", "device": "dev-phone", "label": "Phone", "sha": AP_SHA, "at": H["now"]}
+    H["approvals"][0]["state"] = "confirmed-once"
+    await lap.evaluate("refreshView()"); await lap.wait_for_timeout(300)
+    cached = (await ap_card(lap))["state"]
+    await lap.evaluate("show('list'); show('approvals')"); await lap.wait_for_timeout(400)
+    reopened = (await ap_card(lap))["state"]
+    before_stale = H.get("gets", 0)
+    await lap.evaluate("APPROVALS_AT = Date.now() - 16000; refreshView()"); await lap.wait_for_timeout(300)
+    stale = H.get("gets", 0) - before_stale
+    await shot(lap, "load-comb-approvals-once")
+    ok = (opened >= 1 and burst == 0 and cached == "waiting" and reopened == "confirmed-once" and stale == 1 and not lap.errors)
+    return ok, f"opened={opened}, burst={burst}, cached={cached}, reopened={reopened}, stale={stale}, errors={lap.errors[:1]}"
+
+
+SCENARIOS += [s_load_comb_approvals_once_per_load]
+
+
 if __name__ == "__main__":
     asyncio.run(main())
-
-

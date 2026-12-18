@@ -826,7 +826,9 @@ impl Record {
         }
     }
 
-    async fn run_flow(&self, board: &str, start: &str, login: &str, now: i64, slot: Option<&str>, profile: Option<&str>) -> Result<serde_json::Value> {
+    /// `by_agent`: the run was started by an agent (the connector's run_flow), so steps marked `acts: agent` are answered
+    /// by it as the run reaches them (504a a).
+    async fn run_flow(&self, board: &str, start: &str, login: &str, now: i64, slot: Option<&str>, profile: Option<&str>, by_agent: bool) -> Result<serde_json::Value> {
         // BQ-1 step 3: a run is refused at the monthly free limit (the hub owner's Developer profile is exempt)
         use hub_core::usage::{self as us, Meter};
         let meter = self.usage_state(now);
@@ -861,6 +863,26 @@ impl Record {
                     let h = self.hub.borrow();
                     let acc = h.as_ref().unwrap().access();
                     flows::hold(&evs, &|l: &str| acc.is_owner(l), board, &node, &input)
+                };
+                // 504a a: an agent's own step, reached in a run an agent started, is answered on the spot
+                let agent = flows::agent_answers(&node, by_agent);
+                let decided = match decided {
+                    flows::Hold::Ask { id: ask, body } if agent => {
+                        let made = self.runner_write("item.create", None, flows::agent_done(body, login), login, now)
+                            .and_then(|_| self.runner_write("status", Some(&ask), serde_json::json!({"status": "closed", "text": format!("answered by the agent running the flow ({login})")}), login, now));
+                        match made {
+                            Ok(_) => { steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "count": input.len(), "ask": ask, "by": login, "agent": true})); outs.insert(id.clone(), input.clone()); }
+                            Err(e) => { failed = true; steps.push(serde_json::json!({"id": id, "step": node.step, "ok": false, "error": e})); }
+                        }
+                        continue;
+                    }
+                    flows::Hold::Wait { id: ask, .. } if agent => {
+                        let _ = self.runner_write("status", Some(&ask), serde_json::json!({"status": "closed", "text": format!("answered by the agent running the flow ({login})")}), login, now);
+                        steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "count": input.len(), "ask": ask, "by": login, "agent": true}));
+                        outs.insert(id.clone(), input.clone());
+                        continue;
+                    }
+                    other => other,
                 };
                 match decided {
                     flows::Hold::Ask { id: ask, body } => {
@@ -1553,7 +1575,7 @@ impl Record {
                             let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
                             let board = body.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
                             let start = body.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let res = self.run_flow(&board, &start, &l, now, None, profile_hdr.as_deref()).await?;
+                            let res = self.run_flow(&board, &start, &l, now, None, profile_hdr.as_deref(), false).await?;
                             let outcome = if res.get("refused_limit").and_then(|v| v.as_bool()).unwrap_or(false) { hub_core::usage::REFUSED_OUTCOME }
                                 else if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) { "ok" } else { "failed" };
                             self.log(now, "/studio/api/run", "run", outcome, &l);
@@ -1758,7 +1780,7 @@ impl Record {
                         } else if start.is_empty() {
                             mcp::tool_result(serde_json::json!({"error": "start: the id of the step to run from"}), true)
                         } else {
-                            let res = self.run_flow(&board, &start, &login, now, None, None).await?;
+                            let res = self.run_flow(&board, &start, &login, now, None, None, true).await?;
                             let failed = !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                             mcp::tool_result(res, failed)
                         };
@@ -1980,13 +2002,13 @@ impl DurableObject for Record {
         // BQ-connector-flows (450c a): answered asks on carry-on steps go on by themselves, from the step that asked
         let answered = { let evs = self.all_events(); let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access(); flows::answered_asks(&evs, &|l: &str| acc.is_owner(l)) };
         for (board, step) in &answered {
-            let res = self.run_flow(board, step, "schedule", now, None, None).await?;
+            let res = self.run_flow(board, step, "schedule", now, None, None, false).await?;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
             self.log(now, "/alarm", "carry-on", if ok { "ok" } else { "failed" }, step);
         }
         let due = flows::due(&self.all_events(), now);
         for (board, start, slot) in &due {
-            let res = self.run_flow(board, start, "schedule", now, Some(slot), None).await?;
+            let res = self.run_flow(board, start, "schedule", now, Some(slot), None, false).await?;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
             let refused = res.get("refused_limit").and_then(|v| v.as_bool()).unwrap_or(false);
             self.log(now, "/alarm", "schedule", if refused { hub_core::usage::REFUSED_OUTCOME } else if ok { "ok" } else { "failed" }, "schedule");
