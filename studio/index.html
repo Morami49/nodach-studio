@@ -4359,6 +4359,7 @@ async function showAccount(){
 }
 async function signOut(){
   const so = $("#signOut"); if (so) so.textContent = "Signing out…";
+  try { await window.__nodach?.forget?.(); } catch {}   // 499a a: this browser's copy of the record goes with the session
   try { await fetch("/studio/logout", {credentials:"same-origin", cache:"no-store"}); }
   catch { location.assign("/studio/logout"); return; }   // couldn't ask in the background: show the hub's signed-out page
   location.assign("/studio/login");
