@@ -23,7 +23,7 @@
     let r;
     try { r = await fetch(API + path, { credentials: "same-origin", cache: "no-store", ...opts }); }
     catch { throw { code: "unavailable", message: "can't reach the hub" }; }
-    if (r.status === 401) { toLogin(); throw { code: "unauthenticated", message: "signed out" }; }
+    if (r.status === 401) { await forget(); toLogin(); throw { code: "unauthenticated", message: "signed out" }; }
     if (r.status === 400 || r.status === 403) {
       const t = await r.text().catch(() => "");
       // B-profile-windows: the hub refused this window's profile; the page shows the hub's message (not "view only")
@@ -56,21 +56,91 @@
     return n;
   }
 
+  /* ---------------------------------------------------------------- this browser's copy (BQ-load-comb, 499a a)
+   * The record this person may read is kept in this browser (IndexedDB), keyed by who is signed in, so a return visit
+   * shows it at once and asks the hub only for what's new. It is deleted when they sign out (forget()), when the hub
+   * says they're signed out, and for any other account on this browser. Each visit still re-reads the whole record
+   * once in the background and drops anything no longer returned, so access that was taken away doesn't linger here. */
+  const IDB = "nodach-record", STORE = "record";
+  let who = null, saveT = null;
+  const idb = () => new Promise((res, rej) => {
+    if (typeof indexedDB === "undefined" || window.__nodachNoCache) return rej("no store");
+    const r = indexedDB.open(IDB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  async function cacheOp(mode, f) {
+    const db = await idb();
+    try { return await new Promise((res, rej) => { const t = db.transaction(STORE, mode), st = t.objectStore(STORE), out = f(st);
+      t.oncomplete = () => res(out && "result" in out ? out.result : undefined); t.onerror = () => rej(t.error); }); }
+    finally { db.close(); }
+  }
+  async function cacheLoad(login) {
+    try {
+      const keys = await cacheOp("readonly", st => st.getAllKeys());
+      for (const k of keys || []) if (k !== login) await cacheOp("readwrite", st => st.delete(k));   // another account's copy
+      return await cacheOp("readonly", st => st.get(login)) || null;
+    } catch { return null; }
+  }
+  function cacheSave() {
+    if (!who) return;
+    clearTimeout(saveT);
+    saveT = setTimeout(() => { const rec = { cursor, docs: shared.map(e => { const ev = { ...e }; delete ev._id; return { doc_id: e._id, event: ev }; }), at: Date.now() };
+      cacheOp("readwrite", st => st.put(rec, who)).catch(() => {}); }, 400);
+  }
+  async function forget() {
+    clearTimeout(saveT); who = null;
+    try { await new Promise(res => { const r = indexedDB.deleteDatabase(IDB); r.onsuccess = r.onerror = r.onblocked = () => res(); }); } catch {}
+  }
+
+  async function fetchFrom(from, into) {
+    let at = from, total = 0;
+    for (let guard = 0; guard < 1000; guard++) {
+      const p = await api(`events?after=${at}&limit=${PAGE}`);   // BQ-load-comb: 2000, the most the hub serves
+      if (p.total < at) return { reset: true };                  // the hub's record is shorter than this copy: start over
+      into.push(...(p.events || []));
+      const moved = p.next > at; at = p.next; total = p.total;
+      if (!moved || at >= p.total) break;
+    }
+    return { next: at, total };
+  }
+
+  let firstPull = true, revalidated = false;
   function pull() {
     if (pulling) return pulling;
     pulling = (async () => {
       let added = 0;
-      for (let guard = 0; guard < 1000; guard++) {
-        const p = await api(`events?after=${cursor}&limit=${PAGE}`);   // BQ-load-comb: 2000, the most the hub serves
-        added += take(p.events);
-        const moved = p.next > cursor;
-        cursor = p.next;
-        if (!moved || cursor >= p.total) break;
+      if (firstPull) {
+        firstPull = false;
+        try { who = String((await me()).id || "") || null; } catch {}
+        const c = who && cursor === 0 ? await cacheLoad(who) : null;
+        if (c && Array.isArray(c.docs) && c.cursor > 0) { added += take(c.docs); cursor = c.cursor; if (added) notify(); }
       }
-      if (added) notify();
+      const got = [];
+      const r = await fetchFrom(cursor, got);
+      if (r.reset) { shared.length = 0; seen.clear(); cursor = 0; const all = []; const r2 = await fetchFrom(0, all); added += take(all); cursor = r2.next || 0; }
+      else { added += take(got); cursor = r.next; }
+      if (added) { notify(); live.bump(); }
+      cacheSave();
+      if (!revalidated && who) { revalidated = true; setTimeout(() => revalidate().catch(() => {}), window.__nodachRevalidateMs ?? 8000); }
       return added;
     })().finally(() => { pulling = null; });
     return pulling;
+  }
+
+  // Once per visit: the whole record again, as the hub serves it to this person now; anything this copy holds that
+  // isn't returned any more (access taken away) is dropped, here and in the saved copy.
+  async function revalidate() {
+    if (pulling) await pulling.catch(() => {});
+    const all = [], r = await fetchFrom(0, all);
+    if (r.reset) return;
+    const keep = new Set(all.map(d => d.doc_id));
+    let dropped = 0;
+    for (let i = shared.length - 1; i >= 0; i--) if (!keep.has(shared[i]._id)) { seen.delete(shared[i]._id); shared.splice(i, 1); dropped++; }
+    const added = take(all);
+    cursor = Math.max(cursor, r.next || 0);
+    if (added || dropped) notify();
+    cacheSave();
   }
 
   // 114b a: a support access opens events that sit before the cursor; read the whole record again (seen dedups)
@@ -79,11 +149,24 @@
     cursor = 0; return pull();
   }
 
+  /* ---------------------------------------------------------------- live (499a: changes appear by themselves)
+   * While the page is in view and in use, the hub is asked for new changes every LIVE_MS (2.5 s); after IDLE_MS
+   * (2 min) with no input and nothing new it slows to POLL_MS; a hidden tab doesn't ask at all, and coming back
+   * asks at once. Each ask is cheap since the hub keeps its folded rules (#145). */
+  const LIVE_MS = window.__nodachLiveMs ?? 2500, IDLE_MS = 120000;
+  const live = (() => {
+    let last = Date.now(), t = null;
+    const every = () => (LIVE_MS && Date.now() - last < IDLE_MS ? LIVE_MS : POLL_MS);
+    const tick = () => { t = null; if (!document.hidden) pull().catch(() => {}); plan(); };
+    const plan = () => { clearTimeout(t); const ms = every(); if (ms) t = setTimeout(tick, ms); };
+    return { bump() { last = Date.now(); if (timer && LIVE_MS) plan(); }, plan, interval: every };
+  })();
   let timer = null;
   function startPolling() {
-    if (timer || !POLL_MS) return;
-    timer = setInterval(() => { if (!document.hidden) pull().catch(() => {}); }, POLL_MS);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) pull().catch(() => {}); });
+    if (timer || (!POLL_MS && !LIVE_MS)) return;
+    timer = true; live.plan();
+    for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) addEventListener(ev, () => live.bump(), { passive: true, capture: true });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) { live.bump(); pull().catch(() => {}); } });
   }
 
   // B-profile-windows: every write names the window's profile (the page sets window.__nodachProfile)
@@ -298,7 +381,7 @@
     document.addEventListener("visibilitychange", () => { if (!document.hidden) checkVersion(); });
   }
 
-  window.__nodach = { pull, resync, shared, standalone: true, checkVersion, env: ENV, build: BUILD, uploadPrivate };
+  window.__nodach = { pull, resync, forget, revalidate, liveMs: () => live.interval(), shared, standalone: true, checkVersion, env: ENV, build: BUILD, uploadPrivate };
   window.claude = {
     use: async n => {
       if (n === "db") { try { await me(); return db; } catch { return null; } }
