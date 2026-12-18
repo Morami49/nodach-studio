@@ -306,3 +306,34 @@ fn slice_u1_s1_owner_sees_both_systems_s2_insydr_member_sees_only_insydr() {
     let read = serde_json::to_string(&docs).unwrap();
     assert!(!read.contains("Home decision") && !read.contains("Insydr internal"), "S2: no home node, no other teamspace's name");
 }
+
+/// BQ-load-comb: the access rules are folded once per change and reused across reads. The reuse must never show a
+/// stale answer: a new share, a new owner list or a later clock each changes what a read returns, exactly as before.
+#[test]
+fn load_comb_access_cache_follows_every_change() {
+    let mut h = hub();
+    // repeated reads (the event pages of one visit) give the same answer
+    assert_eq!(items_seen(&h, "nassar"), vec!["N-quote", "TS-pilot"]);
+    assert_eq!(items_seen(&h, "nassar"), vec!["N-quote", "TS-pilot"]);
+    // a new share lands: the next read sees it, not the cached fold
+    let share = ev("Morami49", "node.share", Some("N-plan"), json!({"node": "N-plan", "profile": "P-nassar", "level": "viewer"}), 20);
+    h.import(&KeyPair::from_seed([9; 32]), vec![("d-share".into(), share)], 2).unwrap();
+    assert_eq!(items_seen(&h, "nassar"), vec!["N-plan", "N-quote", "TS-pilot"]);
+    // new owners: a fresh fold too
+    h.set_owners(vec!["someone-else".into()]);
+    assert!(!h.access().is_owner("Morami49"));
+    h.set_owners(vec!["Morami49".into()]);
+    assert!(h.access().is_owner("Morami49"));
+}
+
+#[test]
+fn load_comb_cached_rules_still_judge_support_access_by_the_clock() {
+    let mut h = hub();
+    let support = ev("Morami49", "support.access", Some("TS-n"), json!({"teamspace": "TS-n", "reason": "help"}), 30);
+    with_nassars_space(&mut h, vec![support]);
+    let inside = items_seen_at(&h, "Morami49", at("2026-11-22T13:00:00.000Z"));
+    let after = items_seen_at(&h, "Morami49", at("2026-11-24T13:00:00.000Z"));
+    // the same cached fold, judged at two times: open inside the 24 hours, closed after
+    assert!(inside.len() > after.len(), "inside {inside:?} after {after:?}");
+    assert_eq!(items_seen_at(&h, "Morami49", at("2026-11-22T13:00:00.000Z")), inside);
+}
