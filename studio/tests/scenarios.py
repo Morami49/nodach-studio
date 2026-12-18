@@ -3909,6 +3909,34 @@ async def s_studio_side_by_side_send_to_chat(b):
 
 SCENARIOS += [s_studio_side_by_side_live_strip, s_studio_side_by_side_narrow, s_studio_side_by_side_send_to_chat]
 
+
+# ---------------------------------------------------------------- BQ-in-flight-briefs, 486a a (F-wh-261213-done-vanishes)
+async def s_in_flight_briefs_done_stays_visible(b):
+    """486a a: Nowed clicks Mark done on a Brief in In flight. The card doesn't just vanish: it stays in place marked
+    'Done ✓' for a moment, then moves to an open 'Finished' group below, still clickable, with Reopen. Reopen puts it
+    back in flight. (13 Dec: two Briefs marked done and Nowed couldn't tell anything had happened.)"""
+    docs = [hub_doc("bd1", "item.create", None, {"id": "BRIEF-demo-done", "type": "brief", "title": "Demo Brief", "body": "g", "refs": [], "status": "open",
+                                                 "meta": {"goal": "g", "budget": "1 h", "limits": {"risk": "low", "touch": ["studio/"]}}})]
+    p = await open_hub_page(b, docs, width=1100)
+    await p.evaluate("show('flight')"); await p.wait_for_timeout(400)
+    await p.click('#flightList [data-brief="BRIEF-demo-done"] [data-bsteer="done"]'); await p.wait_for_timeout(400)
+    settling = await p.locator('#flightList [data-bsettling="done"]').count()
+    pill = await p.inner_text('#flightList [data-bsettling="done"] .pill') if settling else ""
+    await shot(p, "s_in_flight_briefs-1-done-in-place")
+    await p.wait_for_timeout(2700)
+    still = await p.locator('#flightList [data-brief="BRIEF-demo-done"]').count()
+    row = await p.locator('#flightDone details[open] [data-bfinished="BRIEF-demo-done"]').count()
+    summary = await p.inner_text('#flightDone summary') if row else ""
+    await shot(p, "s_in_flight_briefs-2-finished-group")
+    await p.click('#flightDone [data-bfinished="BRIEF-demo-done"] [data-breopen]'); await p.wait_for_timeout(500)
+    back = await p.locator('#flightList [data-brief="BRIEF-demo-done"] [data-bsteer]').count()
+    posts = [x["event"]["body"].get("status") for x in p.hub["posts"] if x["event"]["kind"] == "status"]
+    ok = settling == 1 and "Done" in pill and still == 0 and row == 1 and "Finished" in summary and back > 0 and posts == ["done", "running"] and not p.errors
+    return ok, f"settling={settling} pill={pill!r} then in list={still} finished row={row} summary={summary!r} reopened={back} statuses={posts} errors={p.errors[:1]}"
+
+
+SCENARIOS += [s_in_flight_briefs_done_stays_visible]
+
 def scenario_id(name: str) -> str:
     """A scenario's id. Old scenarios are numbered (s58_classic_tabs → s58); new ones are named after their BQ item
     (G-test-names: s_k1_map_code_node → s_k1_map_code_node), so parallel sessions never race for the next number."""

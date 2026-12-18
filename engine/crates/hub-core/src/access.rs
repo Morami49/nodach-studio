@@ -116,6 +116,12 @@ impl State {
 
     pub fn teams(&self) -> Option<&crate::teamspaces::State> { self.teams.as_deref() }
 
+    /// Judge teamspace reads at `now_ms` (114b a: a support access is open only inside its 24 hours).
+    pub fn with_now(mut self, now_ms: i64) -> Self {
+        if let Some(t) = self.teams.take() { self.teams = Some(Box::new(t.with_now(now_ms))); }
+        self
+    }
+
     /// May `login` see this event? Everyone sees their own writes. Owners see all outside teamspaces, and inside them
     /// only what teamspaces allow them (114b a: membership, shares or an open support access); members see what
     /// teamspaces say (a node in a teamspace only for its members, or for whoever it is shared with), then granted items.
