@@ -97,3 +97,23 @@ fn connector_flows_answered_ask_carries_on_unless_its_step_says_manual() {
     let mut done = answered("auto"); done.push(ev("status", Some(&id), json!({"status": "closed"}), "flow:runner"));
     assert!(flows::answered_asks(done.iter(), &owner).is_empty());
 }
+
+// ------------------------------------------------------------ 504a a: an agent answers its own steps
+#[test]
+fn connector_flows_agent_answers_its_own_steps_but_never_approvals() {
+    let n = |step: &str, acts: &str| Node { id: "write-code".into(), step: step.into(), title: "Write the adapters".into(), config: json!({"acts": acts, "where": "GitHub"}) };
+    // a person step marked 'acts: agent', in a run an agent started: answered on the spot
+    assert!(flows::agent_answers(&n("person", "agent"), true));
+    // the same step in a run a person or the schedule started waits, like any ask
+    assert!(!flows::agent_answers(&n("person", "agent"), false));
+    // a person's own step, or any approval, always waits for a person (493a a)
+    assert!(!flows::agent_answers(&n("person", "person"), true));
+    assert!(!flows::agent_answers(&n("approval", "agent"), true));
+    // the record it leaves: the same ask, marked done by the agent, with the step model saying who acted
+    let Hold::Ask { body, .. } = hold([].iter(), &owner, "proc", &n("person", "agent"), &items()) else { panic!() };
+    let done = flows::agent_done(body, "Morami49");
+    assert_eq!(done["status"], "done");
+    assert_eq!(done["meta"]["ask"]["answered_by"], json!({"agent": true, "login": "Morami49"}));
+    assert_eq!((done["meta"]["step"]["acts"].as_str(), done["meta"]["step"]["where"].as_str()), (Some("agent"), Some("GitHub")));
+    assert!(done["body"].as_str().unwrap().contains("Answered by the agent running the flow"));
+}
