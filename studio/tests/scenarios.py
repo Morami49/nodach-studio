@@ -3025,6 +3025,12 @@ async def s_connector_flows_person_step(b):
     model = await p.inner_text("[data-step-model]")
     await shot(p, "s_connector_flows-2-step-model")
     ok = ok and "Who acts: person · where: GitHub · step type: action" in model and saved.get("where") == "GitHub" and saved.get("carry_on") == "auto"
+    # 504a a: the same step can be done by an agent
+    await p.select_option("#stActs", "agent"); await p.get_by_role("button", name="Save step").click(); await p.wait_for_timeout(300)
+    await p.evaluate(f"selectStep('{sid}')"); await p.wait_for_timeout(300)
+    agent_model = await p.inner_text("[data-step-model]")
+    saved2 = [e for e in st.events if e["kind"] == "flow.node" and e["body"].get("id") == sid][-1]["body"].get("config", {})
+    ok = ok and saved2.get("acts") == "agent" and "Who acts: agent" in agent_model
     return ok, f"form={form[:300]!r} model={model!r} saved={saved} errors={p.errors[:1]}"
 
 
