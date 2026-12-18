@@ -59,9 +59,15 @@ async def main():
         snaps = [e for e in stored.values() if e["kind"] == "import.snapshot"]
         first_new = len(stored)
 
+        # the first run's "Done" line and report are still on the page, so waiting for them read the store before the
+        # second run had written (513a a, Playwright 1.55). The second run makes as many write calls as the first, its
+        # manifest last, so wait until the stand-in has answered them all, then for the page to say it's done.
+        calls = len(batches)
         await page.click("#go")
-        await page.wait_for_function("document.getElementById('report').textContent.includes('Repeats')")
-        await page.wait_for_function("document.getElementById('status').textContent.startsWith('Done')")
+        for _ in range(300):
+            if len(batches) >= 2 * calls: break
+            await page.wait_for_timeout(100)
+        await page.wait_for_function("document.getElementById('status').textContent.startsWith('Done') && !document.getElementById('go').disabled")
         rows_after = [e for e in stored.values() if e["kind"] == "sheet.row"]
         await b.close()
 
