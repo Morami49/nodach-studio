@@ -1585,6 +1585,8 @@ function renderStepInspector(){
   if (n.step==="calc") form += field("stSums", "One sum per line: <code>ratio = minimumSalary / travel</code> (+ − * / max min)", sumLines(c), true);
   if (n.step==="ai") form += field("stPrompt", "Prompt, with {{field}} from each item", c.prompt, true) + field("stSet", "Save the answer as field", c.set) + field("stMax", "At most this many items (free tier: keep it small)", c.max_items) + field("stSecret", "Secret name (NODE_SECRET_…)", c.secret);
   { const m = stepModel(n); form += `<p class="mute" data-step-model style="margin:2px 0 8px">Who acts: <b>${esc(m.acts)}</b> · where: <b>${esc(m.where)}</b> · step type: <b>${esc(m.type)}</b></p>`; }
+  /* 504a a: a person step can be done by an agent; a run an agent starts answers it on the spot. Approvals stay with people. */
+  if (n.step==="person") form += `<label for="stActs">Done by</label><select id="stActs" ${dis}>${[["person","A person"],["agent","An agent (answered by the agent running the flow)"]].map(([k,l])=>`<option value="${k}" ${((c.acts||"person")===k)?"selected":""}>${l}</option>`).join("")}</select>`;
   if (n.step==="person" || n.step==="approval") form += `<label for="stWhere">Where it happens</label><select id="stWhere" ${dis}>${["Studio","GitHub","claude.ai","ChatGPT","other"].map(w=>`<option ${((c.where||"Studio")===w)?"selected":""}>${w}</option>`).join("")}</select>` +
     `<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="stCarry" style="width:auto;flex:none" ${c.carry_on==="manual"?"":"checked"} ${dis}> Carry on by itself once answered (the hub checks every hour)</label>`;
   if (n.step==="person" || n.step==="approval") form += field("stWho", n.step==="approval" ? "Who approves (a login; empty = any hub owner)" : "Who does it (a login; empty = anyone who can write here)", c.who) +
@@ -1612,6 +1614,7 @@ async function saveStep(n){
   if (n.step==="calc"){ const r = parseSums(v("stSums")); cfg = r.cfg; bad = r.bad; }
   if (n.step==="ai") cfg = {...cfg, prompt:v("stPrompt"), set:v("stSet").trim()||"ai", max_items:+v("stMax")||10, secret:v("stSecret").trim()||"GEMINI"};
   if (n.step==="person" || n.step==="approval") cfg = {...cfg, who:v("stWho").trim(), ask:v("stAsk").trim(), where:v("stWhere"), carry_on:$("#stCarry").checked ? "auto" : "manual"};
+  if (n.step==="person") cfg.acts = v("stActs");
   if (n.step==="post") cfg = {...cfg, item:v("stItem").trim(), text:v("stText"), once:v("stOnce").trim(), max_items:+v("stMax")||30};
   if (bad.length) return toast(`Not saved: couldn't read “${bad[0]}”.`);
   const id = await write("flow.node", null, {board:BOARD, id:n.id, title:v("stTitle").trim()||n.title, config:cfg});
