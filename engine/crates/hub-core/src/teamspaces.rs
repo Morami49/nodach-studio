@@ -236,6 +236,19 @@ impl State {
 
     pub fn is_hub_owner(&self, login: &str) -> bool { self.hub_owners.contains(&lc(login)) }
 
+    /// BQ-first-visit-speed: the span of clocks around `now_ms` over which every read verdict stays the same. Reads
+    /// depend on the clock only through support access (support_open), so they can change only where one opens or
+    /// closes. Returns [from, to): the latest such moment at or before `now_ms`, and the first one after it.
+    pub fn clock_window(&self, now_ms: i64) -> (i64, i64) {
+        let (mut from, mut to) = (i64::MIN, i64::MAX);
+        for x in &self.support {
+            for b in [iso_ms(&x.at), Some(x.until_ms)].into_iter().flatten() {
+                if b <= now_ms { from = from.max(b) } else { to = to.min(b) }
+            }
+        }
+        (from, to)
+    }
+
     /// 114b a: a support.access is written by a hub owner, names a teamspace that exists and says why.
     fn support_check(&self, ev: &Value) -> Result<Support, String> {
         let login = author_login(ev).ok_or("support access needs a signed-in GitHub author")?;
