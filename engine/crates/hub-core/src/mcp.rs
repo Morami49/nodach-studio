@@ -136,10 +136,11 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
         {"name": "run_flow", "title": "Run a flow",
-         "description": "Run a flow the way Studio's Run button does (BQ-connector-flows, 442a a): the hub plans the steps reachable from `start` on `board` and runs them in order, with the same monthly limits, AI port routing and logs. Owners only, as in Studio. Draw steps and wires first with write_event kinds flow.node {board, id, step, title, config, x, y} and flow.wire {board, id, from, to}; steps are fetch, filter, calc, ai and post. Returns each step's result and writes a flow.run event.",
+         "description": "Run a flow the way Studio's Run button does (BQ-connector-flows, 442a a): the hub plans the steps reachable from `start` on `board` and runs them in order, with the same monthly limits, AI port routing and logs. Owners only, as in Studio. Draw steps and wires first with write_event kinds flow.node {board, id, step, title, config, x, y} and flow.wire {board, id, from, to}; steps are fetch, filter, calc, ai and post. Returns each step's result and writes a flow.run event. With rehearsal: true, nothing leaves Nodach (see that argument).",
          "inputSchema": {"type": "object", "required": ["start"], "properties": {
              "board": {"type": "string", "description": "the flow's board (default main)"},
              "start": {"type": "string", "description": "the id of the step to start from"},
+             "rehearsal": {"type": "boolean", "description": "BQ-rehearsal-mode: run as a pretend rehearsal. Filter and calc run as usual; fetch, ai, post, person and approval steps are played by stand-ins that record what would have happened, who would act, where and with which tool. Nothing is fetched, posted, asked or sent to an AI service. The flow.run is marked rehearsal and pretend."},
              "session": {"type": "string", "description": "the session from begin_answer"}}}},
         {"name": "import_studio_events", "title": "Import Studio events",
          "description": "Copy Studio Web events into the hub's shared record, keeping each event's original author (Q99 A); the hub's importer key signs the copy. Doc ids already in the hub are skipped, so repeating is safe. Used by Studio Web's sync (D-129).",
