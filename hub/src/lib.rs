@@ -48,6 +48,18 @@
 //!                            and the limits node (BQ-1 step 3, hub_core::usage). At 100% of a limit AI calls and flow runs
 //!                            are refused with "Monthly free limit reached; a top-up will be available soon", logged as
 //!                            outcome "refused: limit"; storage is warn-only. Notices at 80%/100% go to the owners' queue.
+//! GET  /studio/api/money?teamspace=TS → that teamspace's ledger, invoices, fee lines, Nodach's net, the fee rules and
+//!                            whether Stripe test mode is set up (BQ-1 step 4, hub_core::money). Members and owners only.
+//! POST /studio/api/money/checkout {invoice} → {url}: a Stripe Checkout link (TEST MODE ONLY, NODE_SECRET_STRIPE_TEST)
+//!                            as a destination charge with Nodach's fee as application fee. Logged as "money".
+//! POST /studio/api/money/check {invoice} → {outcome, paid}: asks Stripe (test mode) about the invoice's Checkout Session
+//!                            and records a paid one exactly as the webhook would (bug 122). Members and owners.
+//! POST /studio/api/money/record {invoice, amount, method: recorded_bank_transfer | own_provider, ref}: a teamspace
+//!                            owner records a payment that didn't go through Stripe; the hub writes it and its fee line.
+//! POST /stripe/webhook       Stripe → hub (no sign-in): the Stripe-Signature header is checked against
+//!                            NODE_SECRET_STRIPE_TEST_WEBHOOK before anything is read; live-mode events are refused. A paid
+//!                            checkout writes payment.received + fee.charged (Nodach's fee) + fee.charged (Stripe's cost,
+//!                            from the balance transaction); charge.refunded writes refund. Retries record nothing new.
 //! BQ-two-device-confirm (hub_core::approvals): approvals count only once two of the approver's devices confirm.
 //! GET  /studio/api/approvals          → {approvals, device (this browser, if registered), approver, now}
 //! POST /studio/api/approvals/device   {label} registers this browser as a device (signed HttpOnly cookie); {forget:true}
@@ -119,6 +131,13 @@ fn random_hex(n: usize) -> Result<String> {
 }
 
 /// BQ-1 step 3: one flow run's AI-call allowance (None: no limit applies) and the calls made so far.
+/// BQ-rehearsal-mode: how a run goes. `rehearsal`: stand-ins for outside and person steps (pretend). `play_self`: in a
+/// rehearsal, the runner plays their own person steps on pretend asks. `step_by_step`: a real run where an owner
+/// agrees before each step that acts outside Nodach.
+#[derive(Clone, Copy, Default)]
+struct RunOpts { rehearsal: bool, play_self: bool, step_by_step: bool }
+enum HoldStep { Go(serde_json::Value), Wait(serde_json::Value, String), Fail(serde_json::Value) }
+
 struct AiBudget { left: Option<u64>, used: u64 }
 
 fn json_status(v: &serde_json::Value, status: u16) -> Result<Response> {
@@ -126,6 +145,14 @@ fn json_status(v: &serde_json::Value, status: u16) -> Result<Response> {
     h.set("content-type", "application/json")?;
     h.set("cache-control", "no-store")?;
     Ok(Response::ok(v.to_string())?.with_status(status).with_headers(h))
+}
+
+/// A JSON answer whose text is already made (BQ-first-visit-speed: Studio's event pages).
+fn json_text(text: String, status: u16) -> Result<Response> {
+    let h = Headers::new();
+    h.set("content-type", "application/json")?;
+    h.set("cache-control", "no-store")?;
+    Ok(Response::ok(text)?.with_status(status).with_headers(h))
 }
 
 fn page(title: &str, msg: &str, status: u16) -> Result<Response> {
@@ -526,6 +553,8 @@ impl Record {
     }
 
     fn node_secret(&self, name: &str) -> std::result::Result<String, String> {
+        // BQ-1 step 4: the Stripe secrets are the hub's own; a flow step can never name them
+        if name.trim().to_ascii_uppercase().starts_with("STRIPE") { return Err(format!("{name:?} is reserved for the hub's payments")); }
         let var = flows::secret_var(name).ok_or_else(|| format!("{name:?} isn't a usable secret name"))?;
         self.secret_opt(&var).ok_or_else(|| format!("the hub has no secret {var} yet (add it in GitHub → Settings → Secrets, then deploy)"))
     }
@@ -710,6 +739,85 @@ impl Record {
         Ok(())
     }
 
+    /// BQ-1 step 4: the Stripe test key, or the one line Studio shows when it's missing or isn't a test key.
+    fn stripe_key(&self) -> std::result::Result<String, String> {
+        let k = self.secret_opt(hub_core::money::STRIPE_SECRET).ok_or(hub_core::money::NO_KEY)?;
+        if !hub_core::money::test_key_ok(&k) { return Err(hub_core::money::NOT_TEST.into()); }
+        Ok(k)
+    }
+
+    /// One call to Stripe's API (form-encoded POST, or GET when `form` is None). The key is never logged or returned.
+    /// `account`: a seller's connected account, sent as `Stripe-Account`, so the call acts on their account (a direct
+    /// charge, D-seller-liability).
+    async fn stripe(&self, path: &str, form: Option<&str>, account: Option<&str>) -> std::result::Result<serde_json::Value, String> {
+        let key = self.stripe_key()?;
+        let h = Headers::new();
+        h.set("authorization", &format!("Bearer {key}")).map_err(|e| e.to_string())?;
+        if let Some(a) = account.filter(|a| hub_core::money::valid_account(a)) { h.set("stripe-account", a).map_err(|e| e.to_string())?; }
+        h.set("content-type", "application/x-www-form-urlencoded").map_err(|e| e.to_string())?;
+        let mut init = RequestInit::new();
+        match form {
+            Some(f) => { init.with_method(Method::Post).with_headers(h).with_body(Some(worker::wasm_bindgen::JsValue::from_str(f))); }
+            None => { init.with_method(Method::Get).with_headers(h); }
+        }
+        let req = Request::new_with_init(&format!("https://api.stripe.com{path}"), &init).map_err(|e| e.to_string())?;
+        let mut r = Fetch::Request(req).send().await.map_err(|e| e.to_string())?;
+        let v: serde_json::Value = r.json().await.map_err(|_| format!("Stripe answered {} without JSON", r.status_code()))?;
+        if r.status_code() >= 300 {
+            let msg = v.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("no message");
+            return Err(format!("Stripe answered {}: {}", r.status_code(), msg.chars().take(200).collect::<String>()));
+        }
+        Ok(v)
+    }
+
+    /// Write the hub's own money events (payments, fee lines, refunds, checkout links) as the runner, in order.
+    fn money_write(&self, events: Vec<(String, String, serde_json::Value)>, why: &str, now: i64) -> std::result::Result<Vec<String>, String> {
+        events.into_iter().map(|(kind, item, body)| self.runner_write(&kind, Some(&item), body, why, now)).collect()
+    }
+
+    /// Record what a verified Stripe event (webhook) or a session the hub fetched itself (money/check) says, once:
+    /// both paths use the payment intent as the reference, so whichever arrives second adds nothing. The outcome line
+    /// starts with "ok", "refused" or "failed".
+    async fn record_stripe(&self, w: &hub_core::money::Webhook, why: &str, now: i64) -> String {
+        // Stripe's own fee for a payment, from its balance transaction (estimated and marked if it can't be read)
+        let cost = match w {
+            hub_core::money::Webhook::Paid { payment_intent, invoice, .. } if !payment_intent.is_empty() => {
+                let p = format!("/v1/payment_intents/{}?expand[]=latest_charge.balance_transaction", hub_core::oauth::enc(payment_intent));
+                let acct = self.hub.borrow().as_ref().unwrap().money().invoice_account(invoice);
+                self.stripe(&p, None, acct.as_deref()).await.ok().as_ref().and_then(hub_core::money::stripe_fee)
+            }
+            _ => None,
+        };
+        let plan = self.hub.borrow().as_ref().unwrap().money().plan(w, cost);
+        match plan {
+            Ok(evs) if evs.is_empty() => "ok: nothing new".to_string(),
+            Ok(evs) => match self.money_write(evs, why, now) { Ok(ids) => format!("ok: {} written", ids.len()), Err(e) => format!("failed: {}", e.chars().take(80).collect::<String>()) },
+            Err(e) => format!("refused: {}", e.chars().take(80).collect::<String>()),
+        }
+    }
+
+    /// POST /stripe/webhook: verify the signature first, then record what's new. 400 for anything unverified.
+    async fn stripe_webhook(&self, req: &mut Request, now: i64) -> Result<Response> {
+        let sig = req.headers().get("stripe-signature").ok().flatten().unwrap_or_default();
+        let body = req.text().await.unwrap_or_default();
+        let Some(secret) = self.secret_opt(hub_core::money::STRIPE_WEBHOOK_SECRET) else {
+            self.log(now, "/stripe/webhook", "webhook", "refused: no signing secret", "stripe");
+            return Response::error("webhook signing secret isn't set up", 503);
+        };
+        // direct charges happen on sellers' accounts, so their events come from a Connect endpoint with its own secret
+        let connect = self.secret_opt(hub_core::money::STRIPE_CONNECT_WEBHOOK_SECRET);
+        let read = hub_core::money::read_webhook(&sig, &body, &secret, now / 1000)
+            .or_else(|e| match &connect { Some(c) => hub_core::money::read_webhook(&sig, &body, c, now / 1000), None => Err(e) });
+        let w = match read {
+            Ok(w) => w,
+            Err(e) => { self.log(now, "/stripe/webhook", "webhook", &format!("refused: {}", e.chars().take(80).collect::<String>()), "stripe"); return Response::error("refused", 400); }
+        };
+        let outcome = self.record_stripe(&w, "stripe webhook", now).await;
+        self.log(now, "/stripe/webhook", "webhook", &outcome, "stripe");
+        // 200 for anything verified, so Stripe doesn't retry what can never be recorded (it's in the log)
+        if outcome.starts_with("failed") { Response::error("try again", 500) } else { Response::ok("ok") }
+    }
+
     /// Each login's Private tier size in bytes (sealed rows included: they are still held). Never their contents.
     fn private_sizes(&self) -> std::collections::BTreeMap<String, u64> {
         #[derive(Deserialize)]
@@ -751,7 +859,9 @@ impl Record {
 
     /// `by_agent`: the run was started by an agent (the connector's run_flow), so steps marked `acts: agent` are answered
     /// by it as the run reaches them (504a a).
-    async fn run_flow(&self, board: &str, start: &str, login: &str, now: i64, slot: Option<&str>, profile: Option<&str>, by_agent: bool) -> Result<serde_json::Value> {
+    async fn run_flow(&self, board: &str, start: &str, login: &str, now: i64, slot: Option<&str>, profile: Option<&str>, by_agent: bool, opts: RunOpts) -> Result<serde_json::Value> {
+        let RunOpts { rehearsal, play_self, step_by_step } = opts;
+        let step_by_step = step_by_step && !rehearsal;
         // BQ-1 step 3: a run is refused at the monthly free limit (the hub owner's Developer profile is exempt)
         use hub_core::usage::{self as us, Meter};
         let meter = self.usage_state(now);
@@ -769,6 +879,9 @@ impl Record {
         };
         let mut outs: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
         let (mut steps, mut failed) = (vec![], false);
+        // BQ-rehearsal-mode: a rehearsal hands every outside or person step to a stand-in (flows::stand_in)
+        let samples = if rehearsal { flows::last_samples(&evs, board) } else { HashMap::new() };
+        let routing = if rehearsal { Some(self.hub.borrow().as_ref().unwrap().model_routing().at(now)) } else { None };
         let mut waiting: Option<String> = None;
         for id in &order {
             let node = flow.nodes[id].clone();
@@ -780,6 +893,50 @@ impl Record {
             // the start step of a resumed run takes the items its ask holds; others take their inputs
             let input: Vec<serde_json::Value> = flows::inputs_of(&flow, id).iter()
                 .flat_map(|i| outs.get(i).cloned().unwrap_or_default()).take(flows::MAX_ITEMS).collect();
+            // BQ-rehearsal-mode slice 2: in a rehearsal with "play my steps", a step meant for the runner waits on a pretend ask
+            if rehearsal && play_self && flows::plays_self(&node, login) {
+                let decided = { let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access();
+                    flows::hold_as(&evs, &|l: &str| acc.is_owner(l), board, &node, &input, &flows::AskKind::Rehearsal { player: login.to_string() }) };
+                match self.apply_hold(decided, id, &node.step, login, now, &mut outs) {
+                    HoldStep::Go(st) => steps.push(st),
+                    HoldStep::Wait(st, ask) => { steps.push(st); waiting = Some(ask); }
+                    HoldStep::Fail(st) => { steps.push(st); failed = true; }
+                }
+                continue;
+            }
+            // BQ-rehearsal-mode slice 2: "go for real, step by step": an owner agrees before each step that acts outside
+            let mut input = input;
+            if step_by_step && flows::GO_STEPS.contains(&node.step.as_str()) {
+                let would = flows::last_would(&evs, board).remove(id).unwrap_or_default();
+                let decided = { let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access();
+                    flows::hold_as(&evs, &|l: &str| acc.is_owner(l), board, &node, &input, &flows::AskKind::Go { would }) };
+                match self.apply_hold(decided, id, &node.step, login, now, &mut outs) {
+                    HoldStep::Go(st) => { input = outs.remove(id).unwrap_or_default(); let _ = st; }   // agreed: the step now runs for real on the items it held
+                    HoldStep::Wait(st, ask) => { steps.push(st); waiting = Some(ask); continue; }
+                    HoldStep::Fail(st) => { steps.push(st); failed = true; continue; }
+                }
+            }
+            if rehearsal && flows::STAND_IN_STEPS.contains(&node.step.as_str()) {
+                let route = match (&routing, node.step.as_str()) {
+                    (Some(r), "ai") => {
+                        use hub_core::model_port as mp;
+                        let c = &node.config;
+                        let task = mp::TaskKind::parse(c.get("task").and_then(|v| v.as_str()).unwrap_or("routine"));
+                        let mut class = mp::DataClass::parse(c.get("data_class").and_then(|v| v.as_str()).unwrap_or("public"));
+                        // a step with private vars sends personal data (as step_ai decides); the vault isn't read here
+                        if c.get("vars").and_then(|v| v.as_object()).is_some_and(|o| !o.is_empty()) { class = class.map(|k| k.max(mp::DataClass::Personal)); }
+                        match (task, class) {
+                            (Ok(t), Ok(k)) => r.route(t, k, None).map(|v| (v[0].0.id.to_string(), v[0].1.clone())),
+                            (Err(e), _) | (_, Err(e)) => Err(e),
+                        }
+                    }
+                    _ => Err(String::new()),
+                };
+                let (items, si) = flows::stand_in(&node, input, samples.get(id).cloned(), route);
+                steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "count": items.len(), "sample": flows::sample(&items, 3), "stand_in": si}));
+                outs.insert(id.clone(), items);
+                continue;
+            }
             // BQ-connector-flows slice 2 (446c a): a person or approval step asks, waits, or lets the run go on
             if flows::HOLD_STEPS.contains(&node.step.as_str()) {
                 let decided = {
@@ -859,9 +1016,33 @@ impl Record {
         if let Some(ask) = &waiting { summary["waiting_on"] = serde_json::json!(ask); }
         if refused_limit { summary["refused_limit"] = serde_json::json!(true); summary["error"] = serde_json::json!(us::REFUSAL); }
         if let Some(sl) = slot { summary["slot"] = serde_json::json!(sl); }
+        if rehearsal { summary["rehearsal"] = serde_json::json!(true); summary["pretend"] = serde_json::json!(true); }
+        if rehearsal && play_self { summary["play_self"] = serde_json::json!(true); }
+        // F-wh-261223-rehearsal-arg-dropped: every run says which options it ran with, so a caller can see a dropped one
+        summary["options"] = serde_json::json!({"rehearsal": rehearsal, "play_self": rehearsal && play_self, "step_by_step": step_by_step});
+        if step_by_step { summary["step_by_step"] = serde_json::json!(true); }
         let _ = self.runner_write("flow.run", None, summary.clone(), login, now);
         self.usage_notices(now);
         Ok(summary)
+    }
+
+    /// BQ-rehearsal-mode slice 2: act on a pretend ask or a go-ask: open it and wait, keep waiting, or let the run go on
+    /// with the items it held (closing the ask so the next run asks again), or stop.
+    fn apply_hold(&self, decided: flows::Hold, id: &str, step: &str, login: &str, now: i64, outs: &mut HashMap<String, Vec<serde_json::Value>>) -> HoldStep {
+        match decided {
+            flows::Hold::Ask { id: ask, body } => match self.runner_write("item.create", None, body, login, now) {
+                Ok(_) => HoldStep::Wait(serde_json::json!({"id": id, "step": step, "ok": true, "waiting": true, "ask": ask}), ask),
+                Err(e) => HoldStep::Fail(serde_json::json!({"id": id, "step": step, "ok": false, "error": e})),
+            },
+            flows::Hold::Wait { id: ask, who } => HoldStep::Wait(serde_json::json!({"id": id, "step": step, "ok": true, "waiting": true, "ask": ask, "who": who}), ask),
+            flows::Hold::Pass { id: ask, items, by } => {
+                let _ = self.runner_write("status", Some(&ask), serde_json::json!({"status": "closed", "text": format!("answered by {by}; the flow went on")}), login, now);
+                let st = serde_json::json!({"id": id, "step": step, "ok": true, "count": items.len(), "ask": ask, "by": by, "played": true});
+                outs.insert(id.to_string(), items);
+                HoldStep::Go(st)
+            }
+            flows::Hold::No { id: ask, why } => HoldStep::Fail(serde_json::json!({"id": id, "step": step, "ok": false, "ask": ask, "error": why})),
+        }
     }
 
     /// SD1 a: a root seed is 64 hex characters (as made before 19 Nov) or any passphrase of 32+ characters made in
@@ -1246,6 +1427,120 @@ impl Record {
                         let v = self.usage_state(now).view_for(&l, profile_hdr.as_deref());
                         json_status(&v, 200)?
                     }
+                    (Method::Get, "/studio/api/money", Some(l)) => {
+                        // BQ-1 step 4: one teamspace's money, for its members and owners (and hub owners)
+                        let ts = url.query_pairs().find(|(a, _)| a == "teamspace").map(|(_, v)| v.to_string()).unwrap_or_default();
+                        // 114b a: the hub owner reads another teamspace's money only while his logged support access runs
+                        let support = self.hub.borrow().as_ref().unwrap().teamspaces_at(now).support_open(&l, &ts);
+                        let v = self.hub.borrow().as_ref().unwrap().money().view_for(&l, &ts, support);
+                        match v {
+                            Some(mut v) => {
+                                let ready = self.stripe_key();
+                                let webhook_ready = self.secret_opt(hub_core::money::STRIPE_WEBHOOK_SECRET).is_some();
+                                v["stripe"] = serde_json::json!({"ready": ready.is_ok(), "note": ready.clone().err(), "mode": "test",
+                                    "webhook_ready": webhook_ready, "webhook_url": format!("{}/stripe/webhook", cfg.issuer)});
+                                // 307a a: the setup list, checked by the hub itself (Stripe's webhook list, its own secrets, the account)
+                                let (eps, acct_obj) = if ready.is_ok() {
+                                    let acct = self.hub.borrow().as_ref().unwrap().money().accounts.get(&ts).cloned();
+                                    let eps = self.stripe("/v1/webhook_endpoints?limit=50", None, None).await.ok();
+                                    let ao = match &acct { Some(a) => self.stripe(&format!("/v1/accounts/{}", hub_core::oauth::enc(a)), None, None).await.ok(), None => None };
+                                    (eps, ao)
+                                } else { (None, None) };
+                                let acct = self.hub.borrow().as_ref().unwrap().money().accounts.get(&ts).cloned();
+                                v["setup"] = hub_core::money::setup_steps(ready.map(|_| ()), webhook_ready,
+                                    self.secret_opt(hub_core::money::STRIPE_CONNECT_WEBHOOK_SECRET).is_some(), eps.as_ref(), &cfg.issuer, acct.as_deref(), acct_obj.as_ref());
+                                json_status(&v, 200)?
+                            }
+                            None => json_status(&serde_json::json!({"error": "that teamspace's money isn't shared with you"}), 403)?,
+                        }
+                    }
+                    (Method::Post, "/studio/api/money/check", Some(l)) => {
+                        // bug 122: a test payment reached Stripe but its webhook never reached the ledger. A member asks
+                        // the hub to look the invoice's Checkout Session up at Stripe; the hub records it like the webhook.
+                        if req.headers().get(session::CSRF_HEADER).ok().flatten().as_deref() != Some("1") {
+                            json_status(&serde_json::json!({"error": "missing x-nodach-studio header"}), 403)?
+                        } else {
+                            let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
+                            let invoice = body.get("invoice").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let (ts, sid, acct) = { let b = self.hub.borrow(); let m = b.as_ref().unwrap().money();
+                                (m.invoices.get(&invoice).map(|i| i.teamspace.clone()).unwrap_or_default(), m.session_to_check(&invoice), m.invoice_account(&invoice)) };
+                            let role = self.hub.borrow().as_ref().unwrap().teamspaces().role_of(&l, &ts);
+                            use hub_core::teamspaces::Role;
+                            let (status, v) = if ts.is_empty() {
+                                (404, serde_json::json!({"error": format!("invoice {invoice} isn't on the record")}))
+                            } else if !matches!(role, Some(Role::Owner | Role::Member)) {
+                                (403, serde_json::json!({"error": format!("only members and owners of {ts} check its payments")}))
+                            } else if let Some(sid) = sid {
+                                match self.stripe(&format!("/v1/checkout/sessions/{}", hub_core::oauth::enc(&sid)), None, acct.as_deref()).await {
+                                    Err(e) => (if e == hub_core::money::NO_KEY || e == hub_core::money::NOT_TEST { 503 } else { 502 }, serde_json::json!({"error": e})),
+                                    Ok(sess) => match hub_core::money::paid_session(&sess) {
+                                        Err(e) => (400, serde_json::json!({"error": e})),
+                                        Ok(hub_core::money::Webhook::Paid { invoice: ref got, .. }) if *got != invoice =>
+                                            (400, serde_json::json!({"error": format!("Stripe's session is for {got}, not {invoice}")})),
+                                        Ok(w) => { let o = self.record_stripe(&w, &format!("payment check ({l})"), now).await;
+                                            (if o.starts_with("failed") { 500 } else { 200 }, serde_json::json!({"outcome": o, "paid": matches!(w, hub_core::money::Webhook::Paid { .. })})) }
+                                    },
+                                }
+                            } else {
+                                (200, serde_json::json!({"outcome": "ok: nothing to check (no card link, or nothing due)", "paid": false}))
+                            };
+                            self.log(now, p, "money", &v.get("outcome").and_then(|o| o.as_str()).map(|o| o.chars().take(40).collect::<String>()).unwrap_or_else(|| "refused".into()), &l);
+                            json_status(&v, status)?
+                        }
+                    }
+                    (Method::Post, "/studio/api/money/checkout" | "/studio/api/money/record", Some(l)) => {
+                        if req.headers().get(session::CSRF_HEADER).ok().flatten().as_deref() != Some("1") {
+                            json_status(&serde_json::json!({"error": "missing x-nodach-studio header"}), 403)?
+                        } else {
+                            let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
+                            let invoice = body.get("invoice").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let m = self.hub.borrow().as_ref().unwrap().money();
+                            let teams = self.hub.borrow().as_ref().unwrap().teamspaces();
+                            let ts = m.invoices.get(&invoice).map(|i| i.teamspace.clone()).unwrap_or_default();
+                            let role = teams.role_of(&l, &ts);
+                            use hub_core::teamspaces::Role;
+                            let (status, v) = if ts.is_empty() {
+                                (404, serde_json::json!({"error": format!("invoice {invoice} isn't on the record")}))
+                            } else if p == "/studio/api/money/checkout" {
+                                if !matches!(role, Some(Role::Owner | Role::Member)) {
+                                    (403, serde_json::json!({"error": format!("only members and owners of {ts} take payments there")}))
+                                } else {
+                                    match m.checkout_form(&invoice, &cfg.issuer) {
+                                        Err(e) => (400, serde_json::json!({"error": e})),
+                                        Ok((form, q)) => { let acct = m.checkout_account(&invoice); match self.stripe("/v1/checkout/sessions", Some(&hub_core::money::form(&form)), acct.as_deref()).await {
+                                            Err(e) => (if e == hub_core::money::NO_KEY || e == hub_core::money::NOT_TEST { 503 } else { 502 }, serde_json::json!({"error": e, "stripe_ready": false})),
+                                            Ok(sess) => {
+                                                let url_s = sess.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                                let sid = sess.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                                let _ = self.money_write(vec![("invoice.checkout".into(), invoice.clone(), serde_json::json!({"invoice": invoice, "teamspace": ts,
+                                                    "provider": "stripe", "mode": "test", "session": sid, "url": url_s, "account": acct.clone().unwrap_or_default(),
+                                                    "application_fee": if acct.is_some() { q.platform_fee } else { 0 }}))], &l, now);
+                                                (200, serde_json::json!({"url": url_s, "session": sid, "quote": q}))
+                                            }
+                                        }},
+                                    }
+                                }
+                            } else if role != Some(Role::Owner) {
+                                (403, serde_json::json!({"error": format!("only an owner of {ts} records payments there")}))
+                            } else {
+                                let amount = body.get("amount").and_then(|v| v.as_i64()).unwrap_or(0);
+                                let r = body.get("ref").and_then(|v| v.as_str()).unwrap_or("").chars().take(80).collect::<String>();
+                                match hub_core::money::Method::parse(body.get("method").and_then(|v| v.as_str()).unwrap_or("")) {
+                                    Ok(meth) if !meth.through_nodach() => {
+                                        let pref = format!("recorded:{invoice}:{now}:{r}");
+                                        match m.payment_events(&invoice, amount, meth, &pref, None, Some(&l)).and_then(|e| self.money_write(e, &l, now)) {
+                                            Ok(ids) => (200, serde_json::json!({"written": ids})),
+                                            Err(e) => (400, serde_json::json!({"error": e})),
+                                        }
+                                    }
+                                    Ok(_) => (400, serde_json::json!({"error": "card and bank payments are recorded by Stripe's webhook, not by hand"})),
+                                    Err(e) => (400, serde_json::json!({"error": e})),
+                                }
+                            };
+                            self.log(now, p, "money", if status == 200 { "ok" } else { "refused" }, &l);
+                            json_status(&v, status)?
+                        }
+                    }
                     (Method::Get, "/studio/api/teamspaces", Some(l)) => {
                         // BQ-1 step 2: the teamspaces you're in (with your role) or invited to; never anyone else's.
                         // 114b a: owners get their support access log; a hub owner gets the others by id and name only.
@@ -1372,8 +1667,9 @@ impl Record {
                     }
                     (Method::Get, "/studio/api/events", Some(l)) => {
                         let q = |k: &str| url.query_pairs().find(|(a, _)| a == k).and_then(|(_, v)| v.parse::<usize>().ok());
-                        let (events, next, total, _) = self.hub.borrow().as_ref().unwrap().studio_events_for(&l, q("after").unwrap_or(0), q("limit").unwrap_or(500).clamp(1, 2000), now);
-                        json_status(&serde_json::json!({"events": events, "next": next, "total": total}), 200)?
+                        // BQ-first-visit-speed: the page is joined from events built once and verdicts kept per login
+                        let text = self.hub.borrow().as_ref().unwrap().studio_page_json(&l, q("after").unwrap_or(0), q("limit").unwrap_or(500).clamp(1, 2000), now);
+                        json_text(text, 200)?
                     }
                     (Method::Post, "/studio/api/run", Some(l)) => {
                         if !self.hub.borrow().as_ref().unwrap().access().is_owner(&l) {
@@ -1384,7 +1680,9 @@ impl Record {
                             let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
                             let board = body.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
                             let start = body.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let res = self.run_flow(&board, &start, &l, now, None, profile_hdr.as_deref(), false).await?;
+                            let b = |k: &str| body.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+                            let opts = RunOpts { rehearsal: b("rehearsal"), play_self: b("play_self"), step_by_step: b("step_by_step") };
+                            let res = self.run_flow(&board, &start, &l, now, None, profile_hdr.as_deref(), false, opts).await?;
                             let outcome = if res.get("refused_limit").and_then(|v| v.as_bool()).unwrap_or(false) { hub_core::usage::REFUSED_OUTCOME }
                                 else if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) { "ok" } else { "failed" };
                             self.log(now, "/studio/api/run", "run", outcome, &l);
@@ -1578,18 +1876,22 @@ impl Record {
                         self.log(now, "/mcp", &tool, "ok", &login);
                         let v = self.read_log(limit)?;
                         Some(serde_json::json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": v.to_string()}], "structuredContent": v, "isError": false}}))
-                    } else if tool == "run_flow" && m.get("id").is_some() {
-                        // BQ-connector-flows (442a a): an agent runs a flow the way Studio's Run button does, owners only
+                    } else if (tool == "run_flow" || tool == "rehearse_flow") && m.get("id").is_some() {
+                        // BQ-connector-flows (442a a): an agent runs a flow the way Studio's Run button does, owners only.
+                        // F-wh-261223-rehearsal-arg-dropped: rehearse_flow can only rehearse, whatever arguments arrive
                         let args = m.pointer("/params/arguments").cloned().unwrap_or_default();
                         let board = args.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
                         let start = args.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let ab = |k: &str| args.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+                        let opts = if tool == "rehearse_flow" { RunOpts { rehearsal: true, play_self: ab("play_self"), step_by_step: false } }
+                                   else { RunOpts { rehearsal: ab("rehearsal"), play_self: ab("play_self"), step_by_step: ab("step_by_step") } };
                         let owner = self.hub.borrow().as_ref().unwrap().access().is_owner(&login);
                         let v = if !owner {
                             mcp::tool_result(serde_json::json!({"error": "running flows is for owners for now", "refused": true}), true)
                         } else if start.is_empty() {
                             mcp::tool_result(serde_json::json!({"error": "start: the id of the step to run from"}), true)
                         } else {
-                            let res = self.run_flow(&board, &start, &login, now, None, None, true).await?;
+                            let res = self.run_flow(&board, &start, &login, now, None, None, true, opts).await?;
                             let failed = !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                             mcp::tool_result(res, failed)
                         };
@@ -1811,13 +2113,25 @@ impl DurableObject for Record {
         // BQ-connector-flows (450c a): answered asks on carry-on steps go on by themselves, from the step that asked
         let answered = { let evs = self.all_events(); let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access(); flows::answered_asks(&evs, &|l: &str| acc.is_owner(l)) };
         for (board, step) in &answered {
-            let res = self.run_flow(board, step, "schedule", now, None, None, false).await?;
+            let res = self.run_flow(board, step, "schedule", now, None, None, false, RunOpts::default()).await?;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
             self.log(now, "/alarm", "carry-on", if ok { "ok" } else { "failed" }, step);
         }
+        // BQ-rehearsal-mode slice 2: played pretend asks go on as their player; agreed go-asks go on for real, step by step
+        let more = { let evs = self.all_events(); let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access(); flows::answered_rehearsal_asks(&evs, &|l: &str| acc.is_owner(l)) };
+        for (board, step, kind) in &more {
+            let (who, opts) = match kind {
+                flows::AskKind::Rehearsal { player } if !player.is_empty() => (player.as_str(), RunOpts { rehearsal: true, play_self: true, step_by_step: false }),
+                flows::AskKind::Go { .. } => ("schedule", RunOpts { rehearsal: false, play_self: false, step_by_step: true }),
+                _ => continue,
+            };
+            let res = self.run_flow(board, step, who, now, None, None, false, opts).await?;
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            self.log(now, "/alarm", if opts.rehearsal { "carry-on rehearsal" } else { "carry-on go" }, if ok { "ok" } else { "failed" }, step);
+        }
         let due = flows::due(&self.all_events(), now);
         for (board, start, slot) in &due {
-            let res = self.run_flow(board, start, "schedule", now, Some(slot), None, false).await?;
+            let res = self.run_flow(board, start, "schedule", now, Some(slot), None, false, RunOpts::default()).await?;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
             let refused = res.get("refused_limit").and_then(|v| v.as_bool()).unwrap_or(false);
             self.log(now, "/alarm", "schedule", if refused { hub_core::usage::REFUSED_OUTCOME } else if ok { "ok" } else { "failed" }, "schedule");
@@ -1838,7 +2152,7 @@ impl DurableObject for Record {
         let method = req.method().to_string();
         if let Some((r, who)) = self.studio(&mut req, &url).await? {
             // writes log themselves (with the tool name); everything else here gets one line with the login
-            if !((path == "/studio/api/events" || path == "/studio/api/run") && method == "POST") {
+            if !((path == "/studio/api/events" || path == "/studio/api/run" || path.starts_with("/studio/api/money/")) && method == "POST") {
                 self.log(started, &path, &method, &format!("{}", r.status_code()), &who);
             }
             return Ok(r);
@@ -1882,6 +2196,7 @@ impl DurableObject for Record {
                 let docs: Vec<serde_json::Value> = docs.into_iter().map(|(d, e)| serde_json::json!({"doc_id": d, "event": e})).collect();
                 Response::from_json(&serde_json::json!({"docs": docs, "next": next}))
             }
+            (Method::Post, "/stripe/webhook") => self.stripe_webhook(&mut req, started).await,
             (Method::Post, "/push") => {
                 if !self.authorised(&req) { return Response::error("unauthorised", 401); }
                 let evs: Vec<Event> = req.json().await?;

@@ -293,33 +293,33 @@ body.side main.nopanel{grid-template-columns:minmax(0,1fr)}
 #sendWarn[hidden]{display:none}
 @media (max-width:860px){ body.side main{grid-template-columns:1fr} }
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
-/* K1 (BQ-k1-host): the dock where code nodes from the record draw, each in its own sealed box */
-#k1Dock{position:fixed;right:16px;bottom:16px;z-index:60;width:min(360px,calc(100vw - 32px));max-height:70vh;overflow:auto;background:var(--raise);
-  border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.18);padding:8px 10px;display:flex;flex-direction:column;gap:8px}
-#k1Dock[hidden],#k1Dock.k1-folded .k1-card{display:none}
-#k1Dock .k1-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-#k1Dock .k1-card{border-top:1px solid var(--line);padding-top:6px;display:flex;flex-direction:column;gap:6px}
-:is(#k1Dock,.k1-place) .k1-title{font-weight:600}
-:is(#k1Dock,.k1-place) .k1-mute{color:var(--mute);font-size:12px}
-:is(#k1Dock,.k1-place) .k1-mono,:is(#k1Dock,.k1-place) .k1-src{font-family:var(--mono,ui-monospace,monospace);font-size:12px}
-:is(#k1Dock,.k1-place) .k1-src{white-space:pre-wrap;max-height:200px;overflow:auto;background:var(--surface);padding:6px;border-radius:6px;margin:4px 0}
-:is(#k1Dock,.k1-place) .k1-warn{color:var(--warn,#a4461a);font-size:13px}
-:is(#k1Dock,.k1-place) .k1-ask{font-size:13px;background:var(--surface);border-radius:8px;padding:6px 8px}
-:is(#k1Dock,.k1-place) .k1-row{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
-:is(#k1Dock,.k1-place) .k1-box{width:100%;border:1px solid var(--line);border-radius:8px;background:#fff;display:block}
+/* K1 (BQ-k1-host): code nodes from the record draw in their own node and its open card, each in its own sealed box.
+   BQ-k1-map (23 Dec): no floating dock. A box kept running while its node is off screen lives in #k1Keep, which takes
+   no space and no clicks; device-wide controls are the "Code nodes on this device" control node on the Code planet. */
+#k1Keep{position:absolute;left:0;top:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none}
+#k1Keep .k1-box{width:320px;height:120px;border:0}
+.k1-place .k1-title{font-weight:600}
+.k1-place .k1-mute{color:var(--mute);font-size:12px}
+.k1-place .k1-mono,.k1-place .k1-src{font-family:var(--mono,ui-monospace,monospace);font-size:12px}
+.k1-place .k1-src{white-space:pre-wrap;max-height:200px;overflow:auto;background:var(--surface);padding:6px;border-radius:6px;margin:4px 0}
+.k1-place .k1-warn{color:var(--warn,#a4461a);font-size:13px}
+.k1-place .k1-ask{font-size:13px;background:var(--surface);border-radius:8px;padding:6px 8px}
+.k1-place .k1-row{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
+.k1-place .k1-box{width:100%;border:1px solid var(--line);border-radius:8px;background:#fff;display:block}
 /* BQ-k1-map: a code node draws in its own node on the map and in its open card; the approval reads in plain words */
-#k1Dock .k1-box{height:120px}
+.k1-list{margin:4px 0;padding-left:18px;display:grid;gap:4px}
+.nd-badge{display:inline-block;margin-top:4px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;background:var(--warn,#a4461a);color:var(--surface)}
 .nd-k1{margin-top:6px;min-height:20px}
 .nd-k1 .k1-box{height:60px;border-radius:6px}
 .k1-cardslot{display:grid;gap:6px;margin:8px 0}
 .k1-cardslot .k1-box{height:160px}
-:is(#k1Dock,.k1-place) .k1-kv{display:grid;grid-template-columns:max-content 1fr;gap:3px 10px;margin:4px 0;font-size:13px}
-:is(#k1Dock,.k1-place) .k1-kv dt{color:var(--mute)}
-:is(#k1Dock,.k1-place) .k1-kv dd{margin:0}
-:is(#k1Dock,.k1-place) .k1-kv p{margin:0}
-:is(#k1Dock,.k1-place) .k1-tests{margin:2px 0 0;padding-left:16px;font-size:12px}
-:is(#k1Dock,.k1-place) [data-k1test=fail] b{color:var(--bad,#b3261e)}
-:is(#k1Dock,.k1-place) [data-k1test=pass] b{color:var(--ok,#1e7a46)}
+.k1-place .k1-kv{display:grid;grid-template-columns:max-content 1fr;gap:3px 10px;margin:4px 0;font-size:13px}
+.k1-place .k1-kv dt{color:var(--mute)}
+.k1-place .k1-kv dd{margin:0}
+.k1-place .k1-kv p{margin:0}
+.k1-place .k1-tests{margin:2px 0 0;padding-left:16px;font-size:12px}
+.k1-place [data-k1test=fail] b{color:var(--bad,#b3261e)}
+.k1-place [data-k1test=pass] b{color:var(--ok,#1e7a46)}
 </style>
 
 <header data-nodach-part="studio.header" id="hdr" data-open="false">
@@ -536,8 +536,13 @@ body.side main.nopanel{grid-template-columns:minmax(0,1fr)}
   </section>
 
   <section class="view" id="v-money" hidden>
-    <div class="stack" style="max-width:860px">
-      <h2>Money rules</h2>
+    <div class="stack" style="max-width:960px">
+      <h2>Money</h2>
+      <p class="mute" style="margin:0">Each teamspace's ledger: invoices, payments, Nodach's fee and Stripe's cost as their own lines, and Nodach's net. Every line is an event on the record, never an overwritten balance. Stripe runs in <b>test mode only</b>.</p>
+      <div class="row"><label for="monTs">Teamspace</label><select id="monTs" aria-label="Teamspace"></select><span class="mute" id="monNote" role="status"></span></div>
+      <div id="monStripe" class="mute" style="font-size:13px"></div>
+      <div id="monBody"></div>
+      <h3 style="margin-top:18px">Older rules: Nodach's own cut and split (D-078)</h3>
       <p class="mute" style="margin:0">Clanstack's cut and the default split, as versioned settings. Every change is kept on the tree; only editors can change them (charter). The calculator uses the same arithmetic as the engine.</p>
       <div class="card">
         <h3>Calculator</h3>
@@ -692,16 +697,17 @@ body.side main.nopanel{grid-template-columns:minmax(0,1fr)}
      the old one moves to previous.
    - Health: the box must answer the host's hello within HELLO_MS and not throw for HEALTH_MS. Otherwise this device
      marks that version bad, goes back to the previous slot by itself, and writes a finding (F-k1-<module>-<sha8>).
-   - Off switch per device: "Pause on this device" in the dock, or ?k1=off in the address.
+   - Off switch per device: "Pause on this device" on the "Code nodes on this device" control node (Code planet), or
+     ?k1=off in the address.
    Message API v1 (box → host): {t:"read", q:{ids?, type?}} → the nodes the viewer may read (id, type, title, status,
    body; never private or code nodes); {t:"propose", write:{kind, item, body}} → shown to the person, written only if
    they confirm (comment, answer, or a new idea, question, finding, lead or story); {t:"size", h}. Inside the box the
    module runs in a Worker and calls nodach.ready(ctx => ...), nodach.draw(html), nodach.on(act, fn), nodach.read(q)
    and nodach.propose(write).
    Slice 2 (BQ-k1-map), still API 1 (only additions):
-   - Places: besides the dock's panel, a code node draws inside its own node on the map (surface "node") and in its
-     open card (surface "card"). The page marks a place with an empty element [data-k1slot=<id>][data-k1surface=node|card];
-     the host finds it and puts a sealed box of its own there, the same box as the panel's. ctx.surface tells the module
+   - Places: besides its panel box (kept running, unseen, in #k1Keep; 23 Dec: no floating dock), a code node draws
+     inside its own node on the map (surface "node") and in its open card (surface "card"). The page marks a place
+     with an empty element [data-k1slot=<id>][data-k1surface=node|card]; the host finds it and puts a sealed box of its own there, the same box as the panel's. ctx.surface tells the module
      which place it draws in, so it can draw small on the node and fuller in the card. Each box is checked like the panel.
    - meta.code.planet: the planet its node sits on (a node type such as "term", or "definitions"); otherwise Code.
    - meta.code.reads: the node types it reads, e.g. ["term"]. The host enforces it (read() returns nothing else), and an
@@ -718,7 +724,7 @@ window.NodachK1 = (() => {
   const API = 1, KEY = "nodach.k1.", TIMING = window.__k1Timing || {};
   const HELLO_MS = TIMING.hello || 3000, HEALTH_MS = TIMING.health || 30000, LOAD_MS = TIMING.load || Math.max(4 * HELLO_MS, 12000);
   const PROPOSE_KINDS = ["comment", "answer", "item.create"], PROPOSE_TYPES = ["idea", "question", "finding", "lead", "story"];
-  let A = null, dock = null;
+  let A = null, lastSig = "";
   const run = new Map();     // module id → {sha, slot, frame, card, started, hello, health, state, why}
   const pending = new Map(); // module id → [{rid, write}] proposals waiting for the person
   const ls = {
@@ -834,7 +840,8 @@ window.NodachK1 = (() => {
   }
 
   function slotsOf(id){ const s = ls.get("slots." + id) || {}; return {current:s.current || null, previous:s.previous || null, bad:Array.isArray(s.bad) ? s.bad : []}; }
-  /* A box is one sealed frame of a running module in one place: the dock's panel, its node on the map, or its open
+  /* A box is one sealed frame of a running module in one place: its panel (unseen, so it keeps running when its node
+     isn't on screen), its node on the map, or its open
      card (BQ-k1-map). Each must answer the hello; any box that throws or stays silent before the version has proved
      itself sends the device back to the previous slot. */
   const boxes = new Map();   // frame → {r, surface, frame, slot, acked, hello}
@@ -863,11 +870,15 @@ window.NodachK1 = (() => {
     return h;
   }
   const unfair = h => { if (h && typeof h === "object") clearTimeout(h.id); else clearTimeout(h); };
+  // BQ-k1-map (23 Dec): the panel box's home. It takes no space and no clicks, so nothing floats over the page.
+  function keeper(){ let k = document.getElementById("k1Keep");
+    if (!k){ k = document.createElement("div"); k.id = "k1Keep"; k.setAttribute("aria-hidden", "true"); k.inert = true; document.body.append(k); }
+    return k; }
   function killBox(b){ unfair(b.hello); b.frame.remove(); boxes.delete(b.frame); }
   function start(m, slot){
     stop(m.id);
     const r = {id:m.id, sha:slot.sha, slot, reads:readsOf(slot.reads), started:Date.now(), state:"starting", why:""};
-    r.frame = newBox(r, "panel").frame;
+    r.frame = newBox(r, "panel").frame; r.frame.tabIndex = -1; keeper().append(r.frame);
     run.set(m.id, r); return r;
   }
   function stop(id){ const r = run.get(id); if (!r) return; clearTimeout(r.health);
@@ -912,7 +923,7 @@ window.NodachK1 = (() => {
     else if (d.t === "propose" && (kw = A.kindWrite ? A.kindWrite(d.write || {}) : null)){
       if (!kw.ok) return reply(d.rid, {ok:false, why:kw.why});
       const list = pending.get(r.id) || []; if (list.length >= 3) return reply(d.rid, {ok:false, why:"three proposals are already waiting"});
-      list.push({rid:d.rid, frame:b.frame, write:kw.write, say:kw.say}); pending.set(r.id, list); ls.set("open", true); render(); }
+      list.push({rid:d.rid, frame:b.frame, write:kw.write, say:kw.say}); pending.set(r.id, list); render(); }
     else if (d.t === "propose"){ const w = d.write || {}, ok = PROPOSE_KINDS.includes(w.kind) && (w.kind === "item.create" ? PROPOSE_TYPES.includes(w.body?.type) && /^[A-Za-z]+-[A-Za-z0-9_.-]{1,80}$/.test(w.body?.id || "") : typeof w.item === "string" && typeof w.body?.text === "string");
       if (!ok) return reply(d.rid, {ok:false, why:"the host only takes a comment, an answer, or a new idea, question, finding, lead or story"});
       const list = pending.get(r.id) || []; if (list.length >= 3) return reply(d.rid, {ok:false, why:"three proposals are already waiting"});
@@ -921,7 +932,7 @@ window.NodachK1 = (() => {
         ? {id:w.body.id, type:w.body.type, title:str(w.body.title, 200), body:str(w.body.body, 4000), status:"open"}
         : w.kind === "answer" ? {text:str(w.body.text, 4000), ...(w.body.code ? {code:str(w.body.code, 40)} : {})} : {text:str(w.body.text, 4000)};
       list.push({rid:d.rid, frame:b.frame, write:{kind:w.kind, item:w.kind === "item.create" ? null : w.item, body}}); pending.set(r.id, list);
-      ls.set("open", true); render(); }
+      render(); }
   });
 
   /* Pick each module's slot and keep its box running; called after every change to the record. */
@@ -984,18 +995,20 @@ window.NodachK1 = (() => {
         if (!el._k1card){ el._k1card = true; el.innerHTML = `<div class="k1-cinfo"></div><div class="k1-frame"></div><div class="k1-asks"></div>`; el.addEventListener("click", onClick); }
         holder = el.querySelector(".k1-frame");
         const s = slotsOf(id), fell = ls.get("fell." + id), info = [];
-        if (!m) info.push(`<p class="k1-mute">This code node can't run here${off() ? ": code nodes are paused on this device" : " (only Home code nodes run for now)"}.</p>`);
+        if (!m) info.push(off() ? `<p class="k1-mute" data-k1paused>Code nodes are paused on this device.</p><div class="k1-row"><button data-k1="pause">Turn on here</button></div>`
+          : `<p class="k1-mute">This code node can't run here (only Home code nodes run for now).</p>`);
         else {
-          if (r) info.push(`<p class="k1-mute" data-k1run>Running here, sealed · version <span class="k1-mono">${r.sha.slice(0, 8)}</span> · ${r.state === "good" ? "healthy" : r.state === "trial" ? "on trial" : "starting"}</p>`);
+          const sha8 = x => String(x || "").slice(0, 8);
+          if (r) info.push(`<p class="k1-mute" data-k1run>Running here, sealed · version <span class="k1-mono">${sha8(r.sha)}</span> · ${s.current?.sha === r.sha ? "current slot" : "previous slot"} · ${r.state === "good" ? "healthy" : r.state === "trial" ? "on trial" : "starting"}</p>`);
           else if (!waiting(m)) info.push(`<p class="k1-mute">Not running on this device${m.stopped ? ": it's turned off" : m.problem ? ": " + m.problem : s.bad.includes(m.sha) ? ": its newest version failed here" : m.approved ? "" : ": its newest version isn't approved yet"}.</p>`);
-          if (fell) info.push(`<p class="k1-warn">Version <span class="k1-mono">${String(fell.sha).slice(0, 8)}</span> failed here (${esc(fell.why)}).</p>`);
+          if (fell) info.push(`<p class="k1-warn" data-k1fell>Version <span class="k1-mono">${sha8(fell.sha)}</span> failed on this device (${esc(fell.why)}), so it ${fell.back ? `went back to <span class="k1-mono">${sha8(fell.back)}</span>` : "has no working version to go back to"}. A finding is on the record: ${esc(findingId(m.id, fell.sha))}.</p>`);
           if (waiting(m)) info.push(approvalHtml(m));
         }
         setHtml(el.querySelector(".k1-cinfo"), info.join(""));
         setHtml(el.querySelector(".k1-asks"), m ? asksHtml(m) : "");
       }
       if (r && !b){ b = newBox(r, surface); b.slot = el; holder.replaceChildren(b.frame); }
-      else if (!r){ const t = !m ? "" : waiting(m) ? "Waiting for your approval" : "Not running here";
+      else if (!r){ const t = !m || waiting(m) ? "" : "Not running here";   // waiting: the node's own badge says so
         if (surface === "node") setHtml(holder, t ? `<span class="k1-mute">${t}</span>` : ""); else if (holder.firstChild) holder.replaceChildren(); }
     }
     for (const b of [...boxes.values()]) if (b.surface !== "panel" && !b.slot?.isConnected) killBox(b);
@@ -1005,48 +1018,27 @@ window.NodachK1 = (() => {
   try { new MutationObserver(placeSoon).observe(document.documentElement, {childList:true, subtree:true}); } catch {}
 
   let lastMods = new Map();
+  /* What this device runs and what waits on this person, for Studio's "Code nodes on this device" control node, the
+     badge on a code node and My queue (BQ-k1-map, 23 Dec: these replace the floating dock). */
+  function device(){
+    const pend = id => (pending.get(id) || []).length;
+    return {paused:off(),
+      running:[...run.values()].map(r => ({id:r.id, title:lastMods.get(r.id)?.title || r.slot.title || r.id, sha:r.sha, state:r.state})),
+      attention:!A ? [] : [...lastMods.values()].filter(m => waiting(m) || pend(m.id)).map(m => ({id:m.id, title:m.title, approve:waiting(m), asks:pend(m.id)})),
+      fell:[...lastMods.keys()].filter(id => ls.get("fell." + id)),
+      modules:[...lastMods.values()].map(m => ({id:m.id, title:m.title, from:m.from}))};
+  }
   function render(mods){
-    if (mods) lastMods = mods; mods = lastMods;
-    if (!dock){ dock = document.createElement("aside"); dock.id = "k1Dock"; dock.setAttribute("aria-label", "Code nodes running here"); document.body.append(dock);
-      dock.addEventListener("click", onClick); }
-    const shown = [...mods.values()].filter(m => run.has(m.id) || waiting(m) || ls.get("fell." + m.id) || (m.problem && mine(m)));
-    const paused = off();
-    dock.hidden = !shown.length && !paused;
-    const open = ls.get("open") !== false;
-    let head = dock.querySelector(".k1-head");
-    if (!head){ head = document.createElement("div"); head.className = "k1-head"; dock.prepend(head); }
-    head.innerHTML = `<b>Code nodes</b><span class="k1-mute">${paused ? "paused on this device" : `${run.size} running`}</span><span style="flex:1"></span>
-      <button data-k1="pause">${paused ? "Turn on here" : "Pause on this device"}</button><button data-k1="fold" aria-expanded="${open}">${open ? "Hide" : "Show"}</button>`;
-    dock.classList.toggle("k1-folded", !open);
-    const keep = new Set(shown.map(m => m.id));
-    for (const c of dock.querySelectorAll(".k1-card")) if (!keep.has(c.dataset.k1id)) c.remove();
-    for (const m of shown){
-      let card = dock.querySelector(`.k1-card[data-k1id="${CSS.escape(m.id)}"]`);
-      if (!card){ card = document.createElement("section"); card.className = "k1-card"; card.dataset.k1id = m.id;
-        card.innerHTML = `<div class="k1-info"></div><div class="k1-frame"></div><div class="k1-asks"></div>`; dock.append(card); }
-      const r = run.get(m.id), s = slotsOf(m.id), fell = ls.get("fell." + m.id), sha8 = x => String(x || "").slice(0, 8);
-      const where = m.onSwitch ? `your switch ${esc(m.onSwitch.id)}: only you see it` : "main";
-      const slot = r ? (s.current?.sha === r.sha ? "current slot" : "previous slot") : "";
-      const lines = [`<div class="k1-title">${esc(m.title)} <span class="k1-mute">${esc(m.id)}</span></div>`];
-      if (r) lines.push(`<div class="k1-mute">running <span class="k1-mono">${sha8(r.sha)}</span> · ${slot} · ${r.state === "good" ? "healthy" : r.state === "trial" ? "on trial" : "starting"} · from ${esc(s.current?.from === "main" || !s.current?.from ? "main" : "a switch")}</div>`);
-      if (fell) lines.push(`<div class="k1-warn" data-k1fell>Version <span class="k1-mono">${sha8(fell.sha)}</span> failed on this device (${esc(fell.why)}), so it ${fell.back ? `went back to <span class="k1-mono">${sha8(fell.back)}</span>` : "has no working version to go back to"}. A finding is on the record: ${esc(findingId(m.id, fell.sha))}.</div>`);
-      if (m.problem && m.approver === A.me()) lines.push(`<div class="k1-warn">The newest version can't run: ${m.problem}.</div>`);
-      else if (waiting(m)) lines.push(approvalHtml(m));
-      else if (s.bad.includes(m.sha) && !fell) lines.push(`<div class="k1-mute">Its newest version failed here before, so this device keeps the previous one.</div>`);
-      card.querySelector(".k1-info").innerHTML = lines.join("");
-      const holder = card.querySelector(".k1-frame");
-      if (r && r.frame.parentNode !== holder){ holder.innerHTML = ""; holder.append(r.frame); }
-      if (!r) holder.innerHTML = "";
-      card.querySelector(".k1-asks").innerHTML = asksHtml(m);
-    }
+    if (mods) lastMods = mods;
     placeSlots();
+    const sig = JSON.stringify(device());   // tell the page only when something it shows changed
+    if (sig !== lastSig){ lastSig = sig; try { A?.changed?.(); } catch (e) { console.error(e); } }
   }
   const findingId = (id, sha) => `F-k1-${id.slice(5).toLowerCase()}-${String(sha).slice(0, 8)}`;
   async function onClick(e){
     const b = e.target.closest("[data-k1]"); if (!b) return;
     const act = b.dataset.k1, id = b.dataset.k1id;
-    if (act === "pause"){ ls.set("off", !off()); sync(); return; }
-    if (act === "fold"){ ls.set("open", ls.get("open") === false); render(); return; }
+    if (act === "pause"){ pause(!off()); return; }
     if (act === "approve"){ b.disabled = true; try { localStorage.removeItem(KEY + "fell." + id); } catch {}
       const m = lastMods.get(id), body = {status:"approved", sha256:b.dataset.k1sha};
       if (m?.reads) body.reads = m.reads;   // the approval names the reads it was shown
@@ -1056,9 +1048,10 @@ window.NodachK1 = (() => {
       let ok = false; if (act === "yes") ok = !!(await A.write(p.write.kind, p.write.item, p.write.body, p.write.branch || "main"));
       p.frame?.contentWindow?.postMessage({rid:p.rid, value:{ok, why:act === "no" ? "dismissed by the person" : ok ? "" : (A.lastWhy && A.lastWhy()) || "couldn't write"}}, "*"); render(); }
   }
+  function pause(on){ ls.set("off", !!on); sync(); }
   return {
     attach(adapter){ A = adapter; sync(); },
-    sync, sha256, findingId, place:placeSlots,
+    sync, sha256, findingId, place:placeSlots, device, pause, paused:off,
     state: () => ({running:[...run.values()].map(r => ({id:r.id, sha:r.sha, state:r.state, reads:r.reads})),
                    boxes:[...boxes.values()].map(b => ({id:b.r.id, surface:b.surface, acked:b.acked})), slots:Object.fromEntries([...lastMods.keys()].map(id => [id, slotsOf(id)])),
                    pending:Object.fromEntries([...pending].map(([k, v]) => [k, v.length]))}),
@@ -1548,10 +1541,12 @@ function flowState(board = BOARD){
     if (e.kind==="flow.run") runs.push({...b, ts:e.ts});
   }
   // BQ-canvas-boards: a step a run only passed over (skipped, or waiting behind an earlier ask) keeps what it last did
-  const lastRun = {}; for (const r of runs) for (const st of r.steps||[]) if (!(st.waiting && !st.ask) && !st.skipped || !lastRun[st.id]) lastRun[st.id] = {...st, ts:r.ts};
+  const lastRun = {}; for (const r of runs) if (!r.rehearsal) for (const st of r.steps||[]) if (!(st.waiting && !st.ask) && !st.skipped || !lastRun[st.id]) lastRun[st.id] = {...st, ts:r.ts};
+  // BQ-rehearsal-mode: a rehearsal (pretend run) never counts as a step's last run; it is kept apart
+  const lastRehearsal = {}; for (const r of runs) if (r.rehearsal) for (const st of r.steps||[]) lastRehearsal[st.id] = {...st, ts:r.ts};
   const live = [...nodes.values()].filter(n => !n.deleted);
   const ids = new Set(live.map(n => n.id));
-  return {nodes: live, wires: [...wires.values()].filter(w => !w.deleted && ids.has(w.from) && ids.has(w.to)), lastRun, runs};
+  return {nodes: live, wires: [...wires.values()].filter(w => !w.deleted && ids.has(w.from) && ids.has(w.to)), lastRun, lastRehearsal, runs};
 }
 /* BQ-canvas-boards (512a c): every board that has flow steps, for the Flows planet. A board's steps come in run order
    (each after the steps wired into it), numbered, each with the one step model and what its last run did with it. */
@@ -1575,12 +1570,14 @@ function flowBoards(){
     let loose = 0; for (const i of ids) if (!linked.has(i) && ids.length > 1) rank.set(i, last + 1 + loose++);
     const steps = fs.nodes.map(n => ({id:n.id, step:n.step, title:n.title || n.step, config:n.config || {}, rank:rank.get(n.id), model:stepModel(n),
         // a run's first ask leaves out whom it waits for (hub: Hold::Ask); the step itself names them
-        run:fs.lastRun[n.id] ? {...fs.lastRun[n.id], who:fs.lastRun[n.id].who || String(n.config?.who || "").trim() || undefined} : null}))
+        run:fs.lastRun[n.id] ? {...fs.lastRun[n.id], who:fs.lastRun[n.id].who || String(n.config?.who || "").trim() || undefined} : null,
+        rehearsal:fs.lastRehearsal[n.id] || null}))
       .sort((a, b) => a.rank - b.rank || ids.indexOf(a.id) - ids.indexOf(b.id));
     steps.forEach((st, k) => st.n = String(k + 1).padStart(2, "0"));
-    const doneN = steps.filter(st => stepRunWords(st.run).state === "done").length, latest = fs.runs.slice(-1)[0];
+    const real = fs.runs.filter(r => !r.rehearsal), doneN = steps.filter(st => stepRunWords(st.run).state === "done").length, latest = real.slice(-1)[0];
+    const rehearsed = fs.runs.filter(r => r.rehearsal).slice(-1)[0];
     out.push({board, steps, wires:fs.wires, lastOk: !!latest && doneN === steps.length,
-      note:`${steps.length} step${steps.length === 1 ? "" : "s"} · ` + (latest ? `last run ${String(latest.ts || "").slice(0, 10)} · ${doneN} of ${steps.length} done` + (latest.waiting_on ? ` · waiting on ${latest.waiting_on}` : "") : "not run yet")});
+      note:`${steps.length} step${steps.length === 1 ? "" : "s"} · ` + (latest ? `last run ${String(latest.ts || "").slice(0, 10)} · ${doneN} of ${steps.length} done` + (latest.waiting_on ? ` · waiting on ${latest.waiting_on}` : "") : "not run yet") + (rehearsed ? ` · last rehearsal ${String(rehearsed.ts || "").slice(0, 10)}` : "")});
   }
   flowBoardsMemo = {evs:F.evs, n:F.evs.length, v:out};
   return out;
@@ -1622,6 +1619,11 @@ function stepBody(board, st){
     <p style="margin:0 0 6px">Hands on: ${esc(STEP_HANDOFF[st.step] || "the items it holds, once answered")}</p>
     ${c.ask ? `<p style="margin:0 0 6px">Asks: “${esc(c.ask)}”</p>` : ""}
     <p data-step-run style="margin:0 0 6px">Last run: ${esc(w.icon)} ${esc(w.text)}</p>
+    ${st.rehearsal?.waiting && st.rehearsal?.ask ? `<p data-step-rehearsal style="margin:0 0 6px"><span class="pill" style="color:var(--accent)">pretend</span> Last rehearsal is waiting for you to play this step on ${esc(st.rehearsal.ask)}</p>${F.items.has(st.rehearsal.ask) ? `<div class="row"><button data-act="openask" data-ask="${esc(st.rehearsal.ask)}">Play it: open ${esc(st.rehearsal.ask)}</button></div>` : ""}`
+      : st.rehearsal?.played ? `<p data-step-rehearsal style="margin:0 0 6px"><span class="pill" style="color:var(--accent)">pretend</span> Last rehearsal: you played this step (${esc(st.rehearsal.by || "")})</p>`
+      : st.rehearsal?.stand_in ? `<p data-step-rehearsal style="margin:0 0 6px"><span class="pill" style="color:var(--accent)">pretend</span> Last rehearsal (${esc(String(st.rehearsal.ts || "").slice(0, 16).replace("T", " "))}): would ${esc(st.rehearsal.stand_in.would)} · who: ${esc(st.rehearsal.stand_in.who)} · tool: ${esc(st.rehearsal.stand_in.tool)}</p>`
+      : st.rehearsal ? `<p data-step-rehearsal class="mute" style="margin:0 0 6px"><span class="pill" style="color:var(--accent)">pretend</span> Last rehearsal: ran as usual (inside Nodach)${st.rehearsal.count != null ? ", " + esc(st.rehearsal.count) + " item(s)" : ""}</p>` : ""}
+    ${S.owner && window.__nodach?.standalone ? `<div class="row" style="flex-wrap:wrap;gap:6px"><button data-act="rehearse" data-board="${esc(board)}" data-step="${esc(st.id)}" title="A pretend run on production: nothing is fetched, posted, asked or sent to an AI service">Rehearse from here</button><button data-act="rehearse" data-play="1" data-board="${esc(board)}" data-step="${esc(st.id)}" title="A pretend run where the person steps meant for you wait for you to play them (in My queue)">Rehearse, playing my steps</button><button data-act="gofor" data-board="${esc(board)}" data-step="${esc(st.id)}" title="A real run that stops before each step acting outside Nodach until you agree, quoting what the last rehearsal said">Go for real, step by step</button></div><p class="mute" data-rehearse-note style="margin:4px 0 0">${esc(S.rehearseNote?.[board + ":" + st.id] || "")}</p>` : ""}
     ${ask ? (readable ? `<div class="row"><button class="primary" data-act="openask" data-ask="${esc(ask)}">Open the ask ${esc(ask)}</button></div>`
                       : `<p class="mute">Its ask, ${esc(ask)}, isn't readable here.</p>`) : ""}
     ${replaysFor(board).map(rp => { const r = replayModel(rp).rows.find(x => x.step === st.id); return r ? `<p data-step-replay style="margin:0 0 6px">In ${esc(rp.id)}: ${esc(replaySpan(r))}${r.waitBefore != null ? ` · waited ${esc(fmtDur(r.waitBefore))} before it` : ""}</p>` : ""; }).join("")}`;
@@ -1824,11 +1826,13 @@ function renderStepInspector(){
     <div class="row" style="margin-top:10px;gap:6px;display:flex;flex-wrap:wrap">
       <button id="stSave" ${dis}>Save step</button>
       <button id="stRun" ${can && standalone ? "" : "disabled"} title="${standalone ? "Run this step and everything wired after it" : "Runs from the Studio served by your hub"}">Run from here</button>
+      <button id="stRehearse" ${can && standalone ? "" : "disabled"} title="A pretend run on production: nothing is fetched, posted, asked or sent to an AI service">Rehearse from here</button>
       <button id="stDel" class="link" ${dis}>Remove step</button></div>
     <div id="stOut">${runs ? runSummary(runs) : '<p class="mute">Not run yet.</p>'}</div></div>`;
   $("#stSave").onclick = () => saveStep(n);
   $("#stDel").onclick = async () => { await write("flow.node", null, {board:BOARD, id:n.id, deleted:true}); S.selStep = null; box.innerHTML = '<p class="mute">Step removed. Its history stays.</p>'; };
   $("#stRun").onclick = () => runFrom(n.id);
+  $("#stRehearse").onclick = () => runFrom(n.id, true);
   $("#stClose").onclick = () => { $("#inspector").classList.add("closed"); S.selStep = null; if (S.view==="map") renderMap(false); };
 }
 async function saveStep(n){
@@ -1847,17 +1851,41 @@ async function saveStep(n){
   const id = await write("flow.node", null, {board:BOARD, id:n.id, title:v("stTitle").trim()||n.title, config:cfg});
   if (id) toast("Step saved.");
 }
+/* BQ-rehearsal-mode: a pretend run from a board step on the map; returns a sentence saying how it went */
+async function rehearse(board, start, btn, opts = {}){
+  if (btn) btn.disabled = true;
+  const real = !!opts.step_by_step;
+  try {
+    const r = await fetch("/studio/api/run", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", "x-nodach-studio":"1", ...NodachProfile.headers()}, body:JSON.stringify({board, start, ...(real ? {} : {rehearsal:true}), ...opts})});
+    const res = await r.json();
+    window.__nodach?.pull?.();
+    if (res.error && !(res.steps || []).length) return (real ? "The run didn't start: " : "Rehearsal didn't run: ") + res.error;
+    const steps = res.steps || [], wait = steps.find(x => x.waiting && x.ask);
+    if (real) return wait ? `Running for real, step by step: ${steps.filter(x => x.ok && !x.waiting && !x.skipped).length} step(s) done, now waiting for your go on ${wait.ask}.` : `Ran for real, step by step: ${res.ok ? "every step went through" : "it stopped" + (res.error ? ": " + res.error : "")}.`;
+    const n = steps.filter(x => !x.waiting && !x.skipped).length, si = steps.filter(x => x.stand_in).length;
+    const head = n ? `Rehearsed ${n} step${n === 1 ? "" : "s"} from ${start} (pretend): ${si} played by stand-ins, nothing left Nodach.` : `Rehearsal started from ${start} (pretend), nothing left Nodach.`;
+    return head + (wait ? ` Waiting for you to play ${wait.id} on ${wait.ask} (in My queue).` : "");
+  } catch { return "Couldn't reach the hub. Nothing ran."; }
+  finally { if (btn) btn.disabled = false; }
+}
 function runSummary(r){
+  if (r.rehearsal){
+    const rows = (r.steps||[]).map(x => x.stand_in ? `◇ ${x.step} ${x.id}: would ${x.stand_in.would} (who: ${x.stand_in.who}; tool: ${x.stand_in.tool})`
+      : x.waiting ? (x.ask ? `⏸ ${x.step} ${x.id}: waiting for you to play it on ${x.ask} (pretend)` : `· ${x.step} ${x.id}: waiting`)
+      : `${x.ok ? "✓" : x.skipped ? "·" : "✗"} ${x.step} ${x.id}: ${x.skipped ? "skipped" : x.ok ? x.count + " item(s), ran as usual" : x.error}`);
+    return `<p style="margin:10px 0 4px"><span class="pill" style="color:var(--accent)">pretend</span> Rehearsal${r.ok ? "" : " stopped" + (r.error ? ": " + esc(r.error) : "")}. Nothing was fetched, posted, asked or sent to an AI service.</p>
+      <div class="run-out" data-rehearsal-out>${esc(rows.join("\n"))}</div>`;
+  }
   const rows = (r.steps||[]).map(x => x.waiting ? (x.ask ? `⏸ ${x.step} ${x.id}: waiting for ${x.who || "an answer"} on ${x.ask}` : `· ${x.step} ${x.id}: waiting`)
     : `${x.ok ? "✓" : x.skipped ? "·" : "✗"} ${x.step} ${x.id}: ${x.skipped ? "skipped" : x.ok ? x.count+" item(s)" + (x.by ? " (answered by " + x.by + ")" : "") : x.error}`);
   const last = [...(r.steps||[])].reverse().find(x => x.ok && x.sample);
   return `<p class="${r.ok ? "" : "bad"}" style="margin:10px 0 4px">${r.waiting_on ? "Last run is waiting on " + esc(r.waiting_on) + "." : r.ok ? "Last run worked." : "Last run stopped" + (r.error ? ": "+esc(r.error) : ".")}</p>
     <div class="run-out">${esc(rows.join("\n"))}${last ? "\n\nFirst items from the last step that ran:\n" + esc(JSON.stringify(last.sample, null, 1)) : ""}</div>`;
 }
-async function runFrom(id){
-  $("#stOut").innerHTML = '<p class="mute">Running…</p>';
+async function runFrom(id, rehearsal){
+  $("#stOut").innerHTML = `<p class="mute">${rehearsal ? "Rehearsing (pretend)…" : "Running…"}</p>`;
   try {
-    const r = await fetch("/studio/api/run", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", "x-nodach-studio":"1", ...NodachProfile.headers()}, body:JSON.stringify({board:BOARD, start:id})});
+    const r = await fetch("/studio/api/run", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", "x-nodach-studio":"1", ...NodachProfile.headers()}, body:JSON.stringify({board:BOARD, start:id, ...(rehearsal ? {rehearsal:true} : {})})});
     const res = await r.json();
     $("#stOut").innerHTML = runSummary(res);
     window.__nodach?.pull?.();
@@ -1907,7 +1935,7 @@ function describe(h){
     h.kind==="link" ? `linked ${esc((b.refs||[]).join(", "))}${b.rel && REL_LABEL[b.rel] ? " ("+esc(REL_LABEL[b.rel])+")" : ""}` :
     h.kind==="flow.node" ? (b.deleted ? `removed step ${esc(b.id)}` : `step ${esc(b.title||b.id)} ${b.step ? "added" : "changed"}`) :
     h.kind==="flow.wire" ? (b.deleted ? `unwired ${esc(b.from||"")} → ${esc(b.to||"")}` : `wired ${esc(b.from)} → ${esc(b.to)}`) :
-    h.kind==="flow.run" ? `${b.slot ? "ran on schedule (" + esc(b.slot.replace("T"," ")) + ":00 UK)" : "ran a flow"} from ${esc(b.start)}: ${b.ok ? "worked" : "stopped"}` :
+    h.kind==="flow.run" ? (b.rehearsal ? `rehearsed a flow (pretend) from ${esc(b.start)}: ${b.ok ? "went through" : "stopped"}` : `${b.slot ? "ran on schedule (" + esc(b.slot.replace("T"," ")) + ":00 UK)" : "ran a flow"} from ${esc(b.start)}: ${b.ok ? "worked" : "stopped"}`) :
     h.kind==="live.line" ? (b.text ? `said “${esc(b.text)}”` : "pointed") + (b.point ? " " + esc(livePointWords(b.point)) : "") :
     h.kind==="canvas.layout" ? `arranged ${Object.keys(b.moves||{}).length} item(s) on the canvas` :
     h.kind==="canvas.frame" ? (b.deleted ? `removed group “${esc(b.title||b.id)}”` : `group “${esc(b.title||b.id)}” placed or resized`) : h.kind==="genesis" ? "recorded from the chats (genesis)" : esc(h.kind);
@@ -1995,6 +2023,14 @@ function renderInspector(){
   $("#inspEmpty").hidden = !!it; $("#insp").hidden = !it;
   document.querySelector("main").classList.toggle("nopanel", !!S.world && S.view === "map" && !S.selStep && (!it || !!S.worldShown?.has(it.id)));   // W1b/W1c: no side panel on the map; controls and detail are nodes
   if (!it) $("#inspEmpty").textContent = "Select anything on the map or in the list to see its history, links and answers.";
+  // BQ-k1-map (23 Dec): where the map doesn't show a code node's own card (classic map, list, the sheet on a phone), its
+  // card (its box, run state, approval, asks) heads the inspector. It sits outside #insp so a redraw of the details
+  // doesn't restart its box or lose an answer it is waiting for.
+  const k1Id = it && it.type === "code" && !(S.world && S.view === "map" && S.worldShown?.has(it.id)) ? it.id : "";
+  let k1 = document.getElementById("inspK1");
+  if (k1 && k1.dataset.k1slot !== k1Id){ k1.remove(); k1 = null; }
+  if (k1Id && !k1){ k1 = document.createElement("div"); k1.id = "inspK1"; k1.className = "k1-place k1-cardslot";
+    k1.dataset.k1slot = k1Id; k1.dataset.k1surface = "card"; $("#insp").before(k1); }
   if (!it) return;
   const back = [...F.items.values()].filter(x => (x.refs||[]).includes(it.id)).map(x=>x.id);
   const code = codeOf(it.id), isQ = it.type==="question";
@@ -2294,7 +2330,9 @@ const QUEUE_DONE = ["answered","done","decided","agreed","closed","withdrawn","s
 function laneOf(i){ return i.meta?.lane || i.history?.[0]?.body?.lane || null; }
 function lastTs(i, kinds){ return i.history.filter(h => kinds.includes(h.kind) && !h.gone && !h.reverted).reduce((m,h) => h.ts > m ? h.ts : m, ""); }
 function myQueue(){
+  const k1 = k1Attention();
   return [...F.items.values()].filter(i => {
+    if (i.type === "code") return k1.has(i.id);   // BQ-k1-map (23 Dec): a code node version waiting for this person's approval, or asking them
     if (QUEUE_DONE.includes(i.status)) return false;
     // BQ-1 step 3: items raised for named accounts (usage notices: meta.queue) wait on exactly those accounts
     if (Array.isArray(i.meta?.queue)) return i.meta.queue.map(x => String(x).toLowerCase()).includes(myLogin()) && !lastTs(i, ["answer","status"]);
@@ -2303,19 +2341,21 @@ function myQueue(){
     if (!(lane === "nowed" || i.type === "question" || i.type === "decision-pack" || /^Q-/.test(i.id))) return false;
     const asked = lastTs(i, ["item.create","item.edit","genesis"]), answered = lastTs(i, ["answer"]);
     return !answered || asked > answered;
-  }).map(i => ({i, since: lastTs(i, ["item.create","item.edit","genesis"])})).sort((a,b) => (!!b.i.meta?.urgent - !!a.i.meta?.urgent) || (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
+  }).concat(k1SwitchOnly().filter(m => k1.has(m.id)).map(m => ({id:m.id, type:"code", title:m.title, body:`On your switch's branch ${m.from}.`, history:[], k1only:true})))
+    .map(i => ({i, since: lastTs(i, ["item.create","item.edit","genesis"])})).sort((a,b) => (!!b.i.meta?.urgent - !!a.i.meta?.urgent) || (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
 }
 function renderQueue(){
   const q = myQueue();
   $("#queueList").innerHTML = q.length ? q.map(({i, since}, k) => { const c = codeOf(i.id) || i.id; return `
     <li class="card${S.sel===i.id?" sel":""}" data-q="${esc(i.id)}">
-      <div class="row"><span class="mono" style="font-weight:600">${k+1}. ${esc(c)}</span><span class="eyebrow">${esc(TYPES[i.type] || i.type || "item")} · ${esc(i.id)}</span>${i.meta?.urgent ? `<span class="pill" style="color:var(--bad)" data-urgent>urgent</span>` : ""}<span class="spacer"></span><span class="mute mono" title="asked">${esc((since||"").slice(0,10))}</span></div>
+      <div class="row"><span class="mono" style="font-weight:600">${k+1}. ${esc(c)}</span><span class="eyebrow">${esc(TYPES[i.type] || i.type || "item")} · ${esc(i.id)}</span>${i.meta?.urgent ? `<span class="pill" style="color:var(--bad)" data-urgent>urgent</span>` : ""}${i.meta?.pretend ? `<span class="pill" style="color:var(--accent)" data-pretend>pretend</span>` : ""}<span class="spacer"></span><span class="mute mono" title="asked">${esc((since||"").slice(0,10))}</span></div>
       <h3>${esc(i.title)}</h3>
       <div class="body" style="font-size:13px">${esc((i.body||"").slice(0,280))}${(i.body||"").length>280?"…":""}</div>
+      ${i.type === "code" ? `<p data-qk1 style="margin:6px 0 0"><b>What to do:</b> ${k1Attention().get(i.id)?.approve ? "A new version of this code node waits for your approval. Open it to read what it does, what it may read and how it tested, then approve." : "This code node proposes a write. Open it to write it or dismiss it."}</p>` : ""}
       ${i.meta?.route_health?.what_to_do ? `<p data-qtodo style="margin:6px 0 0"><b>What to do:</b> ${esc(i.meta.route_health.what_to_do)}</p>` : ""}
       <div class="row"><span class="spacer"></span>${i.meta?.usage ? `<button data-qusage>Usage</button><button data-qdone="${esc(i.id)}">Mark seen</button>` : ""}${i.meta?.route_health && F.items.has("SET-ai-routing") ? `<button data-qopen="SET-ai-routing">Open SET-ai-routing</button>` : ""}<button data-qopen="${esc(i.id)}">Open</button></div>
     </li>`; }).join("") : '<li class="empty">Nothing waits on you. Claude carries on with its own lane.</li>';
-  $("#queueList").querySelectorAll("[data-qopen]").forEach(b => b.onclick = () => select(b.dataset.qopen));
+  $("#queueList").querySelectorAll("[data-qopen]").forEach(b => b.onclick = () => /^CODE-/.test(b.dataset.qopen) ? k1Reveal(b.dataset.qopen) : select(b.dataset.qopen));
   $("#queueList").querySelectorAll("[data-qusage]").forEach(b => b.onclick = () => show("usage"));
   $("#queueList").querySelectorAll("[data-qdone]").forEach(b => b.onclick = async () => { const id = await write("status", b.dataset.qdone, {status:"done"}); if (id){ toast("Notice marked seen.", [id]); refreshView(); } });
 }
@@ -3348,6 +3388,7 @@ function split(net){
 }
 const gbp = p => "£" + (p/100).toLocaleString("en-GB",{minimumFractionDigits:2, maximumFractionDigits:2});
 function renderMoney(){
+  renderMoneyLedger();
   const amt = Math.round(+$("#calcAmt").value*100)||0, sales = Math.round(+$("#calcSales").value*100)||0, cls = $("#calcClass").value;
   const {bps, cut} = cutPence(amt, cls, sales), sp = split(cut);
   $("#calcOut").innerHTML = `Buyer pays ${gbp(amt)} (one all-in price).<br>Seller sees: ${gbp(amt)} − cut ${(bps/100).toFixed(2)}% ${gbp(cut)} = <b>${gbp(amt-cut)}</b>.<br>`+
@@ -3364,6 +3405,163 @@ function renderMoney(){
     const id = await write("item.edit", k, {value: v}); if (id) toast(`${k} → ${v}`, [id]); });
 }
 for (const id of ["calcAmt","calcSales","calcClass"]) $("#"+id).oninput = renderMoney;
+
+/* ---------------------------------------------------------------- money v1 (FUN-1 v2, BQ-1 step 4)
+   The hub keeps each teamspace's ledger (hub_core::money) and works out every fee; this page only draws it and writes
+   the two things a person decides: an invoice (members) and the teamspace's money settings (owners: charging started,
+   Stripe connected account). Payments and fee lines are written by the hub alone, from Stripe's signed webhook or
+   from Record a payment. Fee rules are the node FEE-rules ("fee.rules"), changed as versioned proposals.
+   TODO(BQ-1 later step): machine-capacity top-ups are not here yet. */
+const FEE_RULES_ID = "FEE-rules";
+const FEE_DEFAULT = {nodach_bps:450, co_vendor_bps:0, own_provider_bps:100, plans:{free:0}, default_plan:"free", stripe_estimate_bps:150, stripe_estimate_fixed:20, overrides:{}, placeholders:["own_provider_bps","plans"]};
+let MONEY = null;
+S.monTs = null;
+// bug 122: invoices already asked about at Stripe in this page load (and card links made in it, which can't be paid yet)
+const MON_CHECKED = new Set();
+const pctTxt = bps => (bps / 100).toLocaleString("en-GB", {minimumFractionDigits:bps % 100 ? 1 : 0, maximumFractionDigits:2}) + "%";
+const LEDGER_WORDS = {"invoice.create":"Invoice", "invoice.checkout":"Card link", "payment.received":"Payment", "fee.charged":"Fee", "refund":"Refund", "money.charging":"Charging", "money.account":"Stripe account"};
+function moneyLedgerLine(l, i){
+  const b = l.body || {}, k = l.kind;
+  const what = k === "invoice.create" ? `${esc(b.id)} to ${esc(b.client)} · ${gbp(b.total)}${b.co_vendor ? " · co-vendor sale" : ""}`
+    : k === "payment.received" ? `${gbp(b.amount)} for ${esc(b.invoice)} · ${esc(String(b.method || "").replace(/_/g, " "))}${b.recorded_by ? ` · recorded by ${esc(b.recorded_by)}` : ""}`
+    : k === "fee.charged" ? (b.line === "provider_cost" ? `Stripe's fee ${gbp(b.amount)}, paid by ${b.payer === "vendor" ? "the seller (passed through)" : "Nodach"}${b.estimated ? " (estimate)" : ""}` : `Nodach's fee ${gbp(b.amount)} (${pctTxt(b.rate_bps || 0)}) · ${esc(b.basis || "")}${b.waived ? ` · waived: ${esc(b.waived)}` : ""}`)
+    : k === "refund" ? `${gbp(b.amount)} refunded on ${esc(b.invoice)}`
+    : k === "invoice.checkout" ? `test card link made for ${esc(b.invoice)}`
+    : k === "money.charging" ? (b.on ? "charging started: first test passed" : "charging paused")
+    : k === "money.account" ? `connected account ${esc(b.account)}` : esc(k);
+  return `<li data-ledger="${esc(l.doc_id)}" data-kind="${esc(k)}"><span class="n">${i + 1}</span><span><b>${esc(LEDGER_WORDS[k] || k)}</b> ${what} <span class="mute mono">${esc(String(l.ts || "").slice(0, 16).replace("T", " "))}</span></span></li>`;
+}
+function invoiceLine(inv, i, M){
+  const due = inv.total - (inv.paid - inv.refunded), can = writable() && tsHere();
+  return `<li data-invoice="${esc(inv.id)}"><span class="n">${i + 1}</span><span><b>${esc(inv.id)}</b> ${esc(inv.client)} · ${gbp(inv.total)} · <b data-status>${esc(inv.status)}</b>${inv.paid ? ` · paid ${gbp(inv.paid)}` : ""}${inv.refunded ? ` · refunded ${gbp(inv.refunded)}` : ""}${inv.co_vendor ? ` <span class="pill">co-vendor: no fee</span>` : ""}
+    ${due > 0 && can ? `<span class="row" style="margin-top:4px;flex-wrap:wrap"><button data-invpay="${esc(inv.id)}" ${M.stripe?.ready ? "" : "disabled"} title="${M.stripe?.ready ? "A Stripe Checkout link in test mode: pay with 4242 4242 4242 4242" : esc(M.stripe?.note || "")}">Card link (test)</button>
+      ${M.owner ? `<input data-recamt="${esc(inv.id)}" type="number" min="0.01" step="0.01" value="${(due / 100).toFixed(2)}" style="width:100px" aria-label="Amount received £">
+      <select data-recmeth="${esc(inv.id)}" aria-label="How it was paid"><option value="recorded_bank_transfer">bank transfer (recorded)</option><option value="own_provider">own payment provider</option></select>
+      <button data-invrec="${esc(inv.id)}">Record a payment</button>` : ""}</span>` : ""}
+    ${inv.checkout_url ? `<br><a data-paylink="${esc(inv.id)}" href="${esc(inv.checkout_url)}" target="_blank" rel="noopener">Open the test card link ↗</a>${due > 0 && can ? ` <button data-invcheck="${esc(inv.id)}" title="Ask Stripe whether this card link was paid, in case its webhook didn't reach the hub">Check payment</button>` : ""}` : ""}</span></li>`;
+}
+async function moneyFetch(path, body){
+  const r = await fetch(path, {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", "x-nodach-studio":"1", ...NodachProfile.headers()}, body:JSON.stringify(body)});
+  let v = {}; try { v = await r.json(); } catch {}
+  return r.ok ? v : {error: v.error || `the hub answered ${r.status}`};
+}
+async function renderMoneyLedger(){
+  const T = TEAMS || foldTeams(S.events), me = myLogin(), here = tsHere();
+  const mine = [...T.spaces.values()].filter(t => ["owner","member"].includes(T.roleOf(me, t.id)));
+  if (S.monTs && !mine.some(t => t.id === S.monTs)) S.monTs = null;
+  if (!S.monTs && mine.length) S.monTs = (S.ts && mine.some(t => t.id === S.ts)) ? S.ts : mine[mine.length - 1].id;
+  const sel = $("#monTs");
+  sel.innerHTML = mine.length ? mine.map(t => `<option value="${esc(t.id)}"${t.id === S.monTs ? " selected" : ""}>${esc(t.label)}</option>`).join("") : `<option value="">No teamspaces</option>`;
+  sel.disabled = !mine.length;
+  sel.onchange = () => { S.monTs = sel.value; renderMoneyLedger(); };
+  const B = $("#monBody"), St = $("#monStripe");
+  if (!here){ St.textContent = ""; B.innerHTML = `<div class="card"><p class="mute" style="margin:0" id="monAway">Money is kept by the hub: open Studio at staging.nodach.com/studio to see a teamspace's ledger and create invoices.</p></div>`; return; }
+  if (!S.monTs){ St.textContent = ""; B.innerHTML = `<div class="card"><p class="mute" style="margin:0">You're not a member of any teamspace yet. Create one under Teamspaces; its money lives here.</p></div>`; return; }
+  const ts = S.monTs;
+  try { const r = await fetch("/studio/api/money?teamspace=" + encodeURIComponent(ts), {credentials:"same-origin", cache:"no-store", headers:{...NodachProfile.headers()}}); MONEY = r.ok ? await r.json() : null; } catch { MONEY = null; }
+  if (S.view !== "money" || S.monTs !== ts) return;
+  const M = MONEY;
+  if (!M){ St.textContent = ""; B.innerHTML = `<div class="card"><p class="bad" style="margin:0">Couldn't read this teamspace's money from the hub. Nothing was changed.</p></div>`; return; }
+  St.innerHTML = M.stripe?.ready ? `<span class="ok" id="monStripeLine">Stripe test mode is set up${M.stripe.webhook_ready ? "" : " (the webhook signing secret isn't, so payments won't be recorded yet)"}. Pay with the test card 4242 4242 4242 4242.</span>`
+    : `<span id="monStripeLine">${esc(M.stripe?.note || "Stripe test mode isn't set up yet.")}</span>`;
+  // 307a a: the hub checks the set-up itself (Stripe's webhook list, its own secrets, this teamspace's account)
+  if (M.setup?.steps) St.innerHTML += `<details id="monSetup" style="margin-top:6px"${M.setup.done < M.setup.of ? " open" : ""}><summary>Set-up: ${M.setup.done} of ${M.setup.of} done (checked by the hub just now)</summary>
+    <ul class="log" style="font-size:13px">${M.setup.steps.map(x => `<li data-setup="${esc(x.id)}" data-state="${esc(x.state)}"><span class="n" style="color:${x.state === "done" ? "var(--ok)" : x.state === "missing" ? "var(--bad)" : "var(--warn)"}">${x.state === "done" ? "✓" : x.state === "missing" ? "✗" : "?"}</span><span>${esc(x.label)}${x.note ? ` <span class="mute">· ${esc(x.note)}</span>` : ""}</span></li>`).join("")}</ul></details>`;
+  const t = M.totals, R = M.rules, can = writable(), ex = M.example_100;
+  const ph = k => (R.placeholders || []).includes(k) ? ` <span class="pill" style="color:var(--warn)">placeholder</span>` : "";
+  const ov = M.override ? ` · this teamspace: <b>${M.override.rate_bps != null ? pctTxt(M.override.rate_bps) : "default rate"}</b>${M.override.plan ? `, plan ${esc(M.override.plan)}` : ""}${M.override.note ? ` (${esc(M.override.note)})` : ""}` : "";
+  const inv = M.invoices.slice().reverse();
+  B.innerHTML = `
+    <div class="card" id="monTotals"><h3>${esc(M.label)} <span class="mute mono" style="font-size:12px">${esc(ts)} · you are ${esc(M.role || "hub owner")}</span></h3>
+      <div class="mono" style="font-size:13px;line-height:1.8">Invoiced <b data-t="invoiced">${gbp(t.invoiced)}</b> · received <b data-t="received">${gbp(t.received)}</b> · outstanding <b data-t="outstanding">${gbp(t.outstanding)}</b> · refunded <b data-t="refunded">${gbp(t.refunded)}</b><br>
+      Nodach's fees <b data-t="platform_fees">${gbp(t.platform_fees)}</b> − Stripe's fees paid by Nodach <b data-t="provider_costs">${gbp(t.provider_costs)}</b> = Nodach's net <b data-t="nodach_net" class="${t.nodach_net < 0 ? "bad" : ""}">${gbp(t.nodach_net)}</b>${t.seller_provider_costs ? ` · Stripe's fees paid by the seller <b data-t="seller_provider_costs">${gbp(t.seller_provider_costs)}</b>` : ""}<br>
+      Yours after Nodach's fee${t.seller_provider_costs ? ", Stripe's fee" : ""} and refunds <b data-t="vendor_net">${gbp(t.vendor_net)}</b></div></div>
+    <div class="card" id="monCharging"><h3>Charging</h3>
+      ${M.charging?.on ? `<p style="margin:0" id="monChargeState">Charging started ${esc(String(M.charging.since || "").slice(0, 10))}${M.charging.by ? ` by ${esc(M.charging.by)}` : ""}: Nodach's fee is taken on each payment.</p>`
+        : `<p style="margin:0" id="monChargeState">Not charging yet: fees are shown on the ledger at £0.00 (waived) until this teamspace's first test has passed.</p>${M.owner && can ? `<div class="row" style="margin-top:6px"><button class="primary" id="monCharge">First test passed: start charging</button></div>` : ""}`}
+      <p class="mute" style="margin:6px 0 0;font-size:13px">Stripe connected account: <span class="mono" id="monAcct">${esc(M.account || "none yet (test: the payment stays on Nodach's test account)")}</span></p>
+      ${M.owner && can ? `<div class="row" style="margin-top:4px"><label for="monAcctIn">Account</label><input id="monAcctIn" class="mono" placeholder="acct_…" style="width:200px"><button id="monAcctSave">Save</button></div>` : ""}</div>
+    <div class="card" id="monRules"><h3>Fee rules <span class="mute mono" style="font-size:12px">fee.rules · ${esc(M.rules_node)}${R.version ? ` v${R.version}` : " · defaults"}</span></h3>
+      <ul class="log" style="font-size:13px">
+        <li><span class="n">1</span><span>Through Nodach (card, bank): <b id="monRate">${pctTxt(R.nodach_bps)}</b> of each payment, at least ${gbp(R.min_fee ?? 30)}, no cap, all in${ov}: Nodach pays Stripe's fee out of it. The seller is the merchant, so refunds and chargebacks are theirs. On £100.00: fee ${gbp(ex.platform_fee)} − Stripe about ${gbp(ex.provider_cost)} = ${gbp(ex.nodach_net)} to Nodach.</span></li>
+        <li><span class="n">2</span><span>Co-vendor sales: ${pctTxt(R.co_vendor_bps)} (no processing fee).</span></li>
+        <li><span class="n">3</span><span>Own payment provider: ${pctTxt(R.own_provider_bps)} surcharge${ph("own_provider_bps")}</span></li>
+        <li><span class="n">4</span><span>Recorded bank transfers: by plan, ${Object.entries(R.plans).map(([k, v]) => `${esc(k)} ${pctTxt(v)}`).join(", ")}${ph("plans")}</span></li></ul>
+      <div class="row">${F.items.get(FEE_RULES_ID) ? `<button id="monOpenRules">Open ${esc(FEE_RULES_ID)}</button>` : S.owner ? `<button id="monMakeRules">Create the fee rules node</button>` : `<span class="mute">Default rules: no node yet.</span>`}
+        ${S.owner ? `<label for="monRateIn">Nodach %</label><input id="monRateIn" type="number" min="0" max="100" step="0.05" value="${R.nodach_bps / 100}" style="width:80px"><button id="monPropose">Propose new rate</button>` : ""}</div></div>
+    ${can ? `<div class="card" id="monNew"><h3>Create invoice</h3>
+      <div class="row"><label for="invClient">Client</label><input id="invClient" maxlength="200" placeholder="Who pays" style="min-width:220px">
+        <label><input type="checkbox" id="invCoVendor"> co-vendor sale (no fee)</label></div>
+      <div id="invLines"></div>
+      <div class="row"><button id="invAddLine">Add line</button><span>Total <b id="invTotal" class="mono">£0.00</b> (GBP)</span><button class="primary" id="invCreate">Create invoice</button></div></div>` : ""}
+    <div class="card"><h3>Invoices</h3><ul class="log" id="monInvoices">${inv.length ? inv.map((x, i) => invoiceLine(x, i, M)).join("") : `<li><span class="n"></span><span class="mute">No invoices yet.</span></li>`}</ul></div>
+    <div class="card"><h3>Ledger <span class="mute" style="font-size:12px">every line, oldest first</span></h3><ul class="log" id="monLedger">${M.ledger.length ? M.ledger.map(moneyLedgerLine).join("") : `<li><span class="n"></span><span class="mute">Nothing on the ledger yet.</span></li>`}</ul></div>`;
+  const note = m => { $("#monNote").textContent = m; };
+  const again = () => renderMoneyLedger();
+  // invoice lines
+  const lines = [{desc:"", qty:1, unit:""}];
+  const drawLines = () => { const L = $("#invLines"); if (!L) return;
+    L.innerHTML = lines.map((l, i) => `<div class="row" data-line="${i}"><input data-ldesc="${i}" placeholder="What" value="${esc(l.desc)}" style="min-width:220px" aria-label="Line ${i + 1} description">
+      <label>qty <input data-lqty="${i}" type="number" min="1" step="1" value="${l.qty}" style="width:60px" aria-label="Line ${i + 1} quantity"></label>
+      <label>£ <input data-lunit="${i}" type="number" min="0" step="0.01" value="${l.unit}" style="width:100px" aria-label="Line ${i + 1} unit price £"></label></div>`).join("");
+    const sum = () => lines.reduce((a, l) => a + (Math.round(+l.qty) || 0) * Math.round((+l.unit || 0) * 100), 0);
+    $("#invTotal").textContent = gbp(sum());
+    L.querySelectorAll("input").forEach(inp => inp.oninput = () => { const i = +(inp.dataset.ldesc ?? inp.dataset.lqty ?? inp.dataset.lunit);
+      if (inp.dataset.ldesc != null) lines[i].desc = inp.value; else if (inp.dataset.lqty != null) lines[i].qty = inp.value; else lines[i].unit = inp.value;
+      $("#invTotal").textContent = gbp(sum()); }); };
+  drawLines();
+  const al = $("#invAddLine"); if (al) al.onclick = () => { lines.push({desc:"", qty:1, unit:""}); drawLines(); };
+  const ic = $("#invCreate"); if (ic) ic.onclick = async () => {
+    const client = $("#invClient").value.trim();
+    const ls = lines.map(l => ({desc:String(l.desc).trim(), qty:Math.round(+l.qty), unit:Math.round((+l.unit || 0) * 100)})).filter(l => l.desc);
+    if (!client){ note("Name the client the invoice is for."); return; }
+    if (!ls.length || ls.some(l => !(l.qty >= 1) || !(l.unit >= 0))){ note("Each line needs a description, a quantity of 1 or more and a price."); return; }
+    const total = ls.reduce((a, l) => a + l.qty * l.unit, 0); if (total <= 0){ note("The invoice total must be more than £0."); return; }
+    const id = "INV-" + Date.now().toString(36);
+    const w = await write("invoice.create", id, {id, teamspace:ts, client, lines:ls, total, currency:"GBP", co_vendor:$("#invCoVendor").checked});
+    if (w){ note(`Invoice ${id} created for ${gbp(total)}.`); toast(`Invoice ${id} created`, [w]); again(); } };
+  const ch = $("#monCharge"); if (ch) ch.onclick = async () => { const w = await write("money.charging", ts, {teamspace:ts, on:true, note:"first test passed"}); if (w){ toast("Charging started for this teamspace.", [w]); again(); } };
+  const as = $("#monAcctSave"); if (as) as.onclick = async () => { const a = $("#monAcctIn").value.trim();
+    if (!/^acct_[A-Za-z0-9]{1,59}$/.test(a)){ note("A Stripe connected account looks like acct_ followed by letters and digits."); return; }
+    const w = await write("money.account", ts, {teamspace:ts, provider:"stripe", account:a}); if (w){ toast("Connected account saved.", [w]); again(); } };
+  const check = async id => { MON_CHECKED.add(id); const r = await moneyFetch("/studio/api/money/check", {invoice:id}); return r; };
+  document.querySelectorAll("[data-invcheck]").forEach(b => b.onclick = async () => { b.disabled = true; note("Asking Stripe whether it was paid…");
+    const r = await check(b.dataset.invcheck);
+    if (r.error){ note(r.error); b.disabled = false; return; }
+    note(r.paid ? (/written/.test(r.outcome || "") ? `Payment found at Stripe and recorded on ${b.dataset.invcheck}.` : `${b.dataset.invcheck} was already recorded.`) : "Stripe says this card link hasn't been paid yet.");
+    if (r.paid) again(); else b.disabled = false; });
+  // bug 122: once per page load, ask Stripe about every unpaid card link, so a payment whose webhook got lost still lands
+  const unchecked = M.invoices.filter(x => x.checkout_url && x.total - (x.paid - x.refunded) > 0 && !MON_CHECKED.has(x.id));
+  if (unchecked.length && M.stripe?.ready && can) (async () => {
+    let found = 0;
+    for (const x of unchecked){ const r = await check(x.id); if (r.paid && /written/.test(r.outcome || "")) found++; }
+    if (found && S.view === "money" && S.monTs === ts){ note(`${found} card payment${found > 1 ? "s" : ""} found at Stripe and recorded.`); again(); }
+  })();
+  document.querySelectorAll("[data-invpay]").forEach(b => b.onclick = async () => { b.disabled = true; MON_CHECKED.add(b.dataset.invpay); note("Asking Stripe (test mode) for a card link…");
+    const r = await moneyFetch("/studio/api/money/checkout", {invoice:b.dataset.invpay});
+    if (r.error){ note(r.error); b.disabled = false; return; }
+    note("Card link ready: pay with 4242 4242 4242 4242, any future date, any CVC. The ledger updates when Stripe's webhook arrives."); toast("Test card link ready"); await again();
+    const a = document.querySelector(`[data-paylink="${CSS.escape(b.dataset.invpay)}"]`); if (!a && r.url){ const li = document.querySelector(`[data-invoice="${CSS.escape(b.dataset.invpay)}"] > span:last-child`); li?.insertAdjacentHTML("beforeend", `<br><a data-paylink="${esc(b.dataset.invpay)}" href="${esc(r.url)}" target="_blank" rel="noopener">Open the test card link ↗</a>`); } });
+  document.querySelectorAll("[data-invrec]").forEach(b => b.onclick = async () => { const id = b.dataset.invrec;
+    const amount = Math.round((+document.querySelector(`[data-recamt="${CSS.escape(id)}"]`).value || 0) * 100), method = document.querySelector(`[data-recmeth="${CSS.escape(id)}"]`).value;
+    if (!(amount > 0)){ note("Type the amount received."); return; }
+    const r = await moneyFetch("/studio/api/money/record", {invoice:id, amount, method, ref:""});
+    if (r.error){ note(r.error); return; }
+    note(`Recorded ${gbp(amount)} on ${id}.`); toast(`Payment recorded on ${id}`); again(); });
+  const op = $("#monOpenRules"); if (op) op.onclick = () => { show("map"); select(FEE_RULES_ID); };
+  const mk = $("#monMakeRules"); if (mk) mk.onclick = async () => {
+    const id = await write("item.create", null, {id:FEE_RULES_ID, type:"setting", title:"fee.rules · Nodach's fees", status:"agreed", refs:["FUN-1","Q-take-rate"],
+      body:"Nodach's processing fees: 4.5% through Nodach (Nodach pays Stripe's fee out of it), no cap; co-vendor sales free; teamspace overrides; own-provider surcharge and recorded bank transfers per plan are PLACEHOLDERS for Nowed. A change is a versioned proposal (Money view).",
+      value:JSON.stringify(FEE_DEFAULT), meta:{fee_rules:true}});
+    if (id){ toast("Fee rules node created with the defaults.", [id]); again(); } };
+  const pr = $("#monPropose"); if (pr) pr.onclick = async () => {
+    const bps = Math.round(+$("#monRateIn").value * 100); if (!(bps >= 0 && bps <= 10000)){ note("A percentage from 0 to 100."); return; }
+    const cur = jsonValue(FEE_RULES_ID, FEE_DEFAULT), v = {...FEE_DEFAULT, ...cur, nodach_bps:bps};
+    const {id, proposed} = await proposeSelf(FEE_RULES_ID, "fee.rules · Nodach's fees", "Nodach's processing fees. Changed from the Money view.", v, "fees", `Fee rules: Nodach ${pctTxt(bps)} through Nodach`);
+    if (id){ note(proposed ? `Proposed as ${proposed}. It applies only on staging.` : "Saved as a new version of the fee rules."); toast(proposed ? "Fee rules proposed" : "Fee rules saved", [id]); if (!proposed) again(); } };
+}
+if (/^#money-(paid|cancelled)-/.test(location.hash)) setTimeout(() => { const paid = location.hash.includes("-paid-"); show("money");
+  toast(paid ? "Stripe took the test payment. It shows on the ledger once Stripe's webhook reaches the hub (usually seconds)." : "Payment cancelled: nothing was charged."); }, 1500);
 
 /* ---------------------------------------------------------------- usage (FUN-1 v2, BQ-1 step 3)
    One meter per profile and per teamspace, counted by the hub (hub_core::usage) from the record and the private store;
@@ -3502,7 +3700,7 @@ async function renderApprovals(force){
 
 /* ---------------------------------------------------------------- teamspaces view (FUN-1 v2, BQ-1 step 2)
    Your teamspaces; inside one: members and roles (owners invite and change roles), its nodes and the nodes shared
-   into it, its Money rules node (a placeholder: no payments yet), and, for owners, Export teamspace.
+   into it, a link to its Money view (BQ-1 step 4: ledger, invoices, fees), and, for owners, Export teamspace.
    Teamspace events are signed in as you, so they are written only where the hub serves Studio. */
 S.ts = null;          // the teamspace that is open (its own page), or null: the list of teamspaces
 S.tsDir = null;       // 114b a: for the hub owner, the other teamspaces on this hub (id and name only, from the hub)
@@ -3542,9 +3740,9 @@ function renderOneSpace(T, t, me, can, panel){
     ${owner && can ? `<div class="row" style="margin-top:6px"><label for="tsInvProf">Invite profile</label><input id="tsInvProf" class="mono" placeholder="P-their-login" style="width:180px">
       <label for="tsInvRole">as</label><select id="tsInvRole">${opt(["member","guest","owner"], "member")}</select><button id="tsInvite">Invite</button></div>
       <p class="mute" style="margin:4px 0 0;font-size:12px">Everyone has a Personal profile named P- and their GitHub login (P-nassar). They see the invitation in Teamspaces and click Join. Someone new signs in first through Invite on the Hub page.</p>` : ""}
-    <h4 style="margin:12px 0 4px">Money rules</h4>
-    <div id="tsMoney" class="mute" style="font-size:13px">${money ? `<b>${esc(money.title)}</b> <span class="mono">${esc(money.id)}</span> · placeholder: this teamspace's own money rules live in this node, as versions. No payments are taken yet. <button data-tsgo="${esc(money.id)}">Open</button>`
-      : reading ? `No money rules node yet.${owner && can ? ` <button id="tsAddMoney">Add the Money rules node</button>` : ""}` : "The money rules node isn't shared with you."}</div>
+    <h4 style="margin:12px 0 4px">Money</h4>
+    <div id="tsMoney" class="mute" style="font-size:13px">${reading ? `<span id="tsMoneyTotals" data-tsfor="${esc(t.id)}">Invoices, payments, Nodach's fee and its net for this teamspace are in its Money view.</span> <button id="tsOpenMoney" data-tsmoney="${esc(t.id)}">Open Money</button>`
+      + (money ? ` · its notes on money: <b>${esc(money.title)}</b> <button data-tsgo="${esc(money.id)}">Open</button>` : owner && can ? ` <button id="tsAddMoney">Add a money notes node</button>` : "") : "This teamspace's money isn't shared with you."}</div>
     <h4 style="margin:12px 0 4px">Nodes in this teamspace</h4>
     <ul class="log" id="tsNodes">${nodes.length ? nodes.map((it, i) => row(it, i, lvl(it.id) ? ` <span class="mute">shared with ${esc(lvl(it.id))}</span>` : "")).join("") : `<li><span class="n"></span><span class="mute">${reading ? "No nodes yet." : "Nothing here is shared with you yet."}</span></li>`}</ul>
     ${member && can ? `<div class="row" style="margin-top:6px"><label for="tsNodeTitle">New node</label><input id="tsNodeTitle" maxlength="200" placeholder="Title" style="min-width:240px"><button id="tsAddNode">Add to teamspace</button></div>` : ""}
@@ -3652,6 +3850,14 @@ function bindOneSpace(ts, T, me, onLeft){
     const title = $("#tsNodeTitle").value.trim(); if (!title){ note("Give the node a title."); return; }
     const id = "TN-" + Date.now().toString(36);
     if (after(await write("item.create", null, {id, type:"idea", title, body:"", status:"open", teamspace:ts}))) toast(`Added ${title} to the teamspace.`); };
+  document.querySelectorAll("[data-tsmoney]").forEach(b => b.onclick = () => { S.monTs = b.dataset.tsmoney; show("money"); });
+  // the Money tile (bug 122): this teamspace's totals, read from the hub each time the card opens
+  const mt = $("#tsMoneyTotals");
+  if (mt && tsHere()) (async () => { const id = mt.dataset.tsfor;
+    try { const r = await fetch("/studio/api/money?teamspace=" + encodeURIComponent(id), {credentials:"same-origin", cache:"no-store", headers:{...NodachProfile.headers()}});
+      if (!r.ok) return; const t = (await r.json()).totals; const el = document.querySelector(`#tsMoneyTotals[data-tsfor="${CSS.escape(id)}"]`); if (!el || !t) return;
+      el.innerHTML = `Received <b data-tt="received">${gbp(t.received)}</b> · Nodach's fees <b data-tt="platform_fees">${gbp(t.platform_fees)}</b> · outstanding <b data-tt="outstanding">${gbp(t.outstanding)}</b>.`;
+    } catch {} })();
   const money = $("#tsAddMoney"); if (money) money.onclick = async () => { if (after(await addMoneyNode(ts, T.spaces.get(ts)?.label))) toast("Money rules node added."); };
   const sh = $("#tsShare"); if (sh) sh.onclick = async () => {
     const node = $("#tsShareNode").value, to = $("#tsShareTo").value.trim(), level = $("#tsShareLevel").value;
@@ -3665,7 +3871,7 @@ function bindOneSpace(ts, T, me, onLeft){
 }
 function addMoneyNode(ts, label){
   return write("item.create", null, {id:"MR-" + Date.now().toString(36), type:"setting", title:`Money rules · ${label || ts}`, status:"open", teamspace:ts, meta:{money_rules:true},
-    body:"This teamspace's own money rules, kept as versions. Placeholder: no payments are taken yet."});
+    body:"This teamspace's own notes on money, kept as versions. Its ledger, invoices and fees are in the Money view (hub_core::money)."});
 }
 function bindJoins(T){ document.querySelectorAll("[data-tsjoin]").forEach(b => b.onclick = () => joinSpace(b.dataset.tsjoin, b.dataset.prof, T)); }
 async function joinSpace(ts, prof, T){
@@ -3846,7 +4052,13 @@ function worldRoleControls(ctl, s, x, y){
      <p class="mute">e.g. Everyone · Planet Questions · Allow · Add and change nodes: anyone signed in can post there and read nothing else.</p>${ctlNoteHtml("ctl:override")}`});
 }
 async function worldAct(act, card, b){
+  // BQ-k1-map (23 Dec): the "Code nodes on this device" control node; a local setting, nothing is written
+  if (act === "k1pause"){ const k = window.NodachK1; if (!k) return; const was = k.paused(); k.pause(!was);
+    toast(was ? "Code nodes are on again on this device." : "Code nodes are paused on this device."); renderMap(false); return; }
+  if (act === "k1open") return k1Reveal(b.dataset.id);
   if (act === "openask"){ const ask = b.dataset.ask; if (F.items.has(ask)) { S.worldOpen = null; select(ask); } else toast(`${ask} isn't readable here.`); return; }   // BQ-canvas-boards
+  if (act === "rehearse" || act === "gofor"){ const res = await rehearse(b.dataset.board, b.dataset.step, b, act === "gofor" ? {step_by_step:true} : b.dataset.play ? {play_self:true} : {});
+    (S.rehearseNote ||= {})[b.dataset.board + ":" + b.dataset.step] = res; toast(res); return; }   // BQ-rehearsal-mode
   const id = card.dataset.ctl, ts = b.dataset.ts || S.world?.sys, T = TEAMS || foldTeams(S.events), me = myLogin();
   const val = k => (card.querySelector("#" + CSS.escape(k))?.value || "").trim();
   const note = m => { S.ctlNote[id] = m; const n = card.querySelector("[data-note]"); if (n) n.textContent = m; return null; };
@@ -4069,6 +4281,33 @@ function swNewBody(){
     <div class="row"><label>Ends <input id="wcSwEnds" type="date" aria-label="End date" value="${esc(ends)}"${can ? "" : " disabled"}></label>
     <button class="primary" data-act="swnew" ${can ? "" : "disabled"}>Create and turn on</button></div>${ctlNoteHtml("ctl:switch")}`;
 }
+/* BQ-k1-map (23 Dec): no floating dock. What K1 runs on this device and what waits on this person reach them through
+   the map (the control node below, a badge on the code node) and My queue. */
+const k1Device = () => window.NodachK1?.device?.() || {paused:false, running:[], attention:[], fell:[]};
+const k1Attention = () => new Map(k1Device().attention.map(a => [a.id, a]));
+function k1Badge(id){ const a = k1Attention().get(id); return !a ? "" : a.approve ? "Needs your approval" : a.asks ? `Asks you (${a.asks})` : ""; }
+const k1SwitchOnly = () => k1Device().modules.filter(m => !F.items.has(m.id));
+// the body never changes while the node is open, so a redraw keeps its box (and any answer the box waits for)
+const k1SwitchOnlyBody = m => `<p>${esc(m.title)}</p><p class="mute">Only on your switch's branch <span class="mono">${esc(m.from)}</span>: it runs only for you until you merge the switch.</p>
+  <div class="k1-place k1-cardslot" data-k1slot="${esc(m.id)}" data-k1surface="card"></div>`;
+// open a code node wherever it lives: its node on the record, or (switch only) its node on the Code planet
+function k1Reveal(id){
+  if (F.items.has(id)){ S.worldOpen = null; return select(id); }
+  if (S.view !== "map") show("map");
+  if (!S.world) return toast(`${id} is on your switch: open the map's Code planet to see it.`);
+  worldGo("home", "code"); worldOpen("k1:" + id);
+}
+function k1DeviceBody(){
+  const d = k1Device(), word = st => st === "good" ? "healthy" : st === "trial" ? "on trial" : "starting";
+  const go = (id, title) => `<button class="link" data-act="k1open" data-id="${esc(id)}">${esc(title)}</button>`;
+  const run = d.running.map(r => `<li data-k1running="${esc(r.id)}">${go(r.id, r.title)} <span class="mute">${esc(r.id)} · ${word(r.state)}</span></li>`).join("");
+  const wait = d.attention.map(a => `<li data-k1waiting="${esc(a.id)}">${go(a.id, a.title)} <span class="mute">${a.approve ? "a new version needs your approval" : `asks you (${a.asks})`}</span></li>`).join("");
+  return `<p data-k1count>${d.paused ? "Paused on this device: no code node runs here until you turn them back on." : `${d.running.length} code node${d.running.length === 1 ? "" : "s"} running on this device, each sealed in its own box.`}</p>
+    ${run ? `<ul class="k1-list">${run}</ul>` : ""}
+    ${wait ? `<div class="eyebrow">Waiting on you</div><ul class="k1-list">${wait}</ul>` : ""}
+    <div class="row"><button ${d.paused ? 'class="primary" ' : ""}data-act="k1pause" data-k1switch="${d.paused ? "off" : "on"}">${d.paused ? "Turn on here" : "Pause on this device"}</button></div>
+    <p class="mute">Only this device (this browser) is affected. Nothing is written to the record.</p>`;
+}
 const WORLD_ORDER = ["decision","question","finding","lead","story","term","asset","idea","setting","change"];
 function worldModel(){
   const T = TEAMS || foldTeams(S.events), me = myLogin(), spaces = new Set(T.spaces.keys()), out = [];
@@ -4124,7 +4363,8 @@ function worldPlanets(s){
   for (const c of codes){ const want = String(c.meta?.code?.planet || "").toLowerCase();
     const p = want && pl.find(p => p.items && (p.key === want || p.key === "t:" + want || (want === "term" && p.key === "definitions")));
     if (p) p.items = [...p.items, c]; else left.push(c); }
-  if (left.length) pl.push({key:"code", label:"Code", type:"change", items:left});
+  // BQ-k1-map (23 Dec): the Code planet also holds "Code nodes on this device", so it stays while any code node exists
+  if (codes.length || (s.kind === "home" && k1SwitchOnly().length)) pl.push({key:"code", label:"Code", type:"change", items:left});
   if (steps.length) pl.push({key:"steps", label:"Automation", type:"change", items:steps});
   if (s.kind === "home" && (sws.length || S.owner)) pl.push({key:"switches", label:"Switches", type:"setting", switches:sws});
   if (s.shared.length) pl.push({key:"shared", label:"Shared in", type:"asset", items:s.shared});
@@ -4140,7 +4380,7 @@ function worldPlanets(s){
 const worldNodes = s => s.items.length + s.shared.length;
 const planetCount = p => `${p.count} ${p.profiles ? "profile" : p.roles ? "role" : p.boards ? "flow" : p.steps ? "step" : "node"}${p.count === 1 ? "" : "s"}`;
 const ringOf = s => worldPlanets(s).filter(p => !p.hidden);   // a flow board is reached from Flows, not from the star
-const openable = id => /^(sys|ctl|prof|role|dl|sw|fs|rp):/.test(id || "");
+const openable = id => /^(sys|ctl|prof|role|dl|sw|fs|rp|k1):/.test(id || "");
 function enterWorld(){ S.world = {sys:null, planet:null, node:null}; S.sel = null; S.worldFly = false; if (S.view !== "map") show("map"); renderMap(true); }
 function worldGo(sys, planet){ S.world = {sys, planet:planet || null, node:null}; S.worldOpen = null; S.sel = null; S.worldFly = true; renderMap(true); }
 /* W0: every place has an address, #/<system>/<planet>/<node> (#/ alone is the Galaxy), so Back, reload and pasted links
@@ -4335,11 +4575,18 @@ function renderWorld(relayout){
             data:{type:d.type, label:(it.private ? "🔒 " : "") + d.label, title:d.title, open:true, wide:true,
               html:(k1 ? `<div class="k1-place k1-cardslot" data-k1slot="${esc(k1)}" data-k1surface="card"></div>` : "") + '<div class="nd-host" data-host></div>'}});
         else mk(it.id, x, y, d.type, (it.private ? "🔒 " : "") + d.label, d.title, it.answers.length + it.comments.length > 0,
-          {open:OPEN.has(it.status), closed:["withdrawn","closed","superseded"].includes(it.status), k1}); });
+          {open:OPEN.has(it.status), closed:["withdrawn","closed","superseded"].includes(it.status), k1, k1wait:k1 ? k1Badge(it.id) : ""}); });
       // on Definitions a superseded term keeps its link in its card, not as a line across the planet
       for (const it of pl.items) for (const r of it.refs || []) if (ids.has(r) && !(pl.key === "definitions" && it.status === "superseded")){ const rel = rels[it.id + ">" + r];
         edges.push({id:it.id + ">" + r, source:it.id, target:r, label:rel ? REL_LABEL[rel] : undefined, markerEnd:{type:"arrowclosed"},
           style:{stroke:rel ? "var(--accent)" : "var(--mute)", strokeWidth:rel ? 1.5 : 1}, labelStyle:{fontSize:10, fill:"var(--ink)"}, labelBgStyle:{fill:"var(--surface)"}}); }
+      if (pl.key === "code"){ const d = k1Device();   // BQ-k1-map (23 Dec): the device-wide controls the floating dock had, as a node
+        ctl("ctl:k1device", -700, 0, "change", "CODE NODES · ON THIS DEVICE", d.paused ? "Paused on this device" : `${d.running.length} running here`,
+          {filled:!d.paused && d.running.length > 0, dim:d.paused, body:k1DeviceBody});
+        // a code node only on your own switch's branch has no node on main: it gets one here, its card in the node
+        k1SwitchOnly().forEach((m, i) => { const on = d.running.some(r => r.id === m.id);
+          ctl("k1:" + m.id, -320, (ci + i) * 200, "change", "CODE NODE · on your switch · " + m.id, k1Badge(m.id) || (on ? "Running here · " : "") + m.title,
+            {filled:on, wide:true, body:() => k1SwitchOnlyBody(m)}); }); }
       if (pl.key === "definitions") hint = "One node per term · an arrow points to the terms it builds on · engine/GLOSSARY.md is generated from these";
       if (s.kind === "teamspace"){
         hint = (pl.count ? "Click a node to open it · drag from a node's right dot to another's left dot to link them" : "Nothing here yet") + " · a dashed node adds something";
@@ -4509,7 +4756,11 @@ function kindWrite(w){
     return {ok:false, why:`a ${d.op} action runs through the hub (run_action) for now`}; }
   return null; }
 const k1Switch = () => { const sw = swActive(), r = sw?.meta.rswitch; return r && String(r.touches || "").split(/[ ,]+/).includes("code") ? {id:sw.id, branch:r.branch, owner:r.owner} : null; };
+let k1Changed = 0;
 window.NodachK1?.attach({
+  // BQ-k1-map (23 Dec): what runs here or waits on this person changed: redraw the badges, the control node, My queue
+  changed: () => { if (!k1Changed) k1Changed = setTimeout(() => { k1Changed = 0; badge();
+    if (S.view === "map" && S.world) renderMap(false); else if (S.view === "queue") renderQueue(); }, 0); },
   codeSwitch: k1Switch,
   branchOwner: br => swAll().find(i => i.meta.rswitch.branch === br)?.meta.rswitch.owner || null,
   events(){ const bs = branches(), sw = k1Switch(), isCode = e => /^CODE-/.test(e.kind === "item.create" ? e.body?.id || "" : e.item || "");
@@ -5506,6 +5757,7 @@ function ItemNode({ data, selected }) {
     h(Handle, { type: "target", position: Position.Left }),
     h("div", { className: "nd-code" }, (data.priv ? "🔒 " : "") + data.label),
     h("div", { className: "nd-title" }, data.title),
+    data.k1wait ? h("div", { className: "nd-badge", "data-k1badge": data.k1 }, data.k1wait) : null,
     data.k1 ? h("div", { className: "nd-k1 k1-place nodrag nopan nowheel", "data-k1slot": data.k1, "data-k1surface": "node" }) : null,
     h(Handle, { type: "source", position: Position.Right }));
 }

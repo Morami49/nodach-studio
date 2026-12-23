@@ -1830,9 +1830,15 @@ async def open_teams_hub(browser, H, login, owner):
         if path == "/studio/api/usage" and "usage" in H:   # BQ-1 step 3: the hub's meters for this login
             H.setdefault("usage_hdr", []).append(req.headers.get("x-nodach-profile"))
             return await js(H["usage"](login) if callable(H["usage"]) else H["usage"])
+        if path == "/studio/api/money" and "money" in H:   # BQ-1 step 4: the hub's ledger view for one teamspace
+            return await js(H["money"](H, login, q.get("teamspace", [""])[0]))
+        if path in ("/studio/api/money/checkout", "/studio/api/money/record", "/studio/api/money/check") and req.method == "POST" and "money" in H:
+            b = json.loads(req.post_data or "{}")
+            H.setdefault("money_posts", []).append({"path": path, "body": b, "hdr": req.headers.get("x-nodach-studio")})
+            return await js(*money_post(H, login, path, b))
         if path == "/studio/api/run" and req.method == "POST" and "run" in H:
             H.setdefault("runs", []).append(json.loads(req.post_data or "{}"))
-            return await js(H["run"])
+            return await js(H["run"](H["runs"][-1]) if callable(H["run"]) else H["run"])
         return await route.fulfill(status=404, body="")
     ctx = await browser.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True)
     await ctx.add_init_script(nav_init(False))
@@ -1953,7 +1959,7 @@ async def s64_teamspace_create(b):
     money = next((x["event"] for x in H["posts"] if x["event"]["kind"] == "item.create"), {})
     listed = "Insydr pilot" in await p.inner_text("#tsList")
     members = await p.inner_text("#tsMembers")
-    money_shown = "placeholder" in await p.inner_text("#tsMoney") and "No payments" in await p.inner_text("#tsMoney")
+    money_shown = "Money view" in await p.inner_text("#tsMoney") and await p.locator("#tsOpenMoney").count() == 1   # BQ-1 step 4: no longer a placeholder
     st = Store(); c = await open_page(b, st, {"classic": False})
     await c.evaluate("show('spaces')"); await c.wait_for_timeout(150)
     off = await c.evaluate("document.querySelector('#tsCreate').disabled") and "staging.nodach.com/studio" in await c.inner_text("#tsNote")
@@ -2267,6 +2273,225 @@ async def s73_run_refused_at_limit(b):
     return ok, f"panel says={out.strip()[:90]!r}, runs asked={len(H.get('runs', []))}, writes by the page={len(H['posts']) - before}, writable={still}, errors={p.errors[:1]}"
 
 
+# ---------------------------------------------------------------- BQ-1 step 4: money v1
+NO_KEY = "Stripe test mode isn't set up yet (NODE_SECRET_STRIPE_TEST): invoices, recorded payments and the ledger still work; card links don't."
+FEE_DEFAULT = {"nodach_bps": 450, "min_fee": 30, "co_vendor_bps": 0, "own_provider_bps": 100, "plans": {"free": 0}, "default_plan": "free", "stripe_estimate_bps": 150,
+               "stripe_estimate_fixed": 20, "overrides": {}, "placeholders": ["own_provider_bps", "plans"], "node": None, "version": 0}
+MONEY_KINDS = ("invoice.create", "invoice.checkout", "payment.received", "fee.charged", "refund", "money.charging", "money.account")
+
+
+def tev(author, kind, item, body, n):
+    return {"ts": f"2026-11-22T12:00:{n:02d}.000Z", "kind": kind, "item": item, "branch": "main", "body": body,
+            "author": {"id": f"github:{author}", "label": author, "role": "owner" if author == "Morami49" else "member", "profile": f"P-{author.lower()}"}}
+
+
+def runner_doc(kind, item, body, n):
+    return {"doc_id": f"hub-{kind}-{n}", "event": {"ts": f"2026-11-22T12:10:{n:02d}.000Z", "kind": kind, "item": item, "branch": "main", "body": body,
+            "author": {"id": "flow:runner", "label": "Flow runner (for stripe webhook)", "role": "agent"}, "via": "flow-runner"}}
+
+
+def money_hub():
+    """Nowed's teamspace TS-pilot (Insydr pilot) with Nassar as a member who has joined; the stand-in hub's money view
+    is folded from H's docs the way hub_core::money does (amounts in pence; fee lines are the hub's, never the page's)."""
+    H = team_hub()
+    for i, (a, k, b) in enumerate([("Morami49", "teamspace.create", {"id": "TS-pilot", "label": "Insydr pilot"}),
+                                   ("Morami49", "member.invite", {"teamspace": "TS-pilot", "profile": "P-nassar", "role": "member"}),
+                                   ("nassar", "member.join", {"teamspace": "TS-pilot", "profile": "P-nassar"})]):
+        H["docs"].append({"doc_id": f"t{i}", "event": tev(a, k, "TS-pilot", b, i)})
+    H["money"] = money_view
+    return H
+
+
+def money_view(H, login, ts):
+    evs = [d for d in H["docs"] if d["event"]["kind"] in MONEY_KINDS and (d["event"]["body"].get("teamspace") or d["event"].get("item")) == ts]
+    inv, pays, fees, refunds, charging, acct = {}, [], [], [], {"on": False}, None
+    for d in evs:
+        e = d["event"]; b = e["body"]; k = e["kind"]
+        if k == "invoice.create":
+            inv[b["id"]] = {"id": b["id"], "teamspace": ts, "client": b["client"], "lines": b["lines"], "total": b["total"], "co_vendor": b.get("co_vendor", False),
+                            "paid": 0, "refunded": 0, "status": "open", "checkout_url": None}
+        elif k == "invoice.checkout": inv[b["invoice"]]["checkout_url"] = b["url"]
+        elif k == "payment.received": pays.append(b); inv[b["invoice"]]["paid"] += b["amount"]
+        elif k == "fee.charged": fees.append(b)
+        elif k == "refund": refunds.append(b); inv[b["invoice"]]["refunded"] += b["amount"]
+        elif k == "money.charging": charging = {"on": b["on"], "since": e["ts"], "by": e["author"]["id"].split(":")[1].lower()}
+        elif k == "money.account": acct = b["account"]
+    for i in inv.values():
+        net = i["paid"] - i["refunded"]; i["status"] = "paid" if net >= i["total"] else "part paid" if net > 0 else "open"
+    pf = sum(f["amount"] for f in fees if f["line"] == "platform_fee"); pc = sum(f["amount"] for f in fees if f["line"] == "provider_cost" and f.get("payer") != "vendor")
+    spc = sum(f["amount"] for f in fees if f["line"] == "provider_cost" and f.get("payer") == "vendor")
+    rec = sum(x["amount"] for x in pays); rf = sum(x["amount"] for x in refunds)
+    owner = login.lower() == "morami49"
+    return {"teamspace": ts, "label": "Insydr pilot", "role": "owner" if owner else "member", "owner": owner, "charging": charging, "account": acct,
+            "rules": FEE_DEFAULT, "rules_node": "FEE-rules", "override": None, "example_100": {"platform_fee": 450, "provider_cost": 170, "nodach_net": 280},
+            "invoices": list(inv.values()), "ledger": [{"doc_id": d["doc_id"], "ts": d["event"]["ts"], "kind": d["event"]["kind"], "body": d["event"]["body"]} for d in evs],
+            "totals": {"invoiced": sum(i["total"] for i in inv.values()), "received": rec, "refunded": rf, "platform_fees": pf, "provider_costs": pc, "seller_provider_costs": spc,
+                       "nodach_net": pf - pc, "vendor_net": rec - rf - pf - spc, "outstanding": sum(max(0, i["total"] - i["paid"] + i["refunded"]) for i in inv.values())},
+            "stripe": {"ready": bool(H.get("stripe_ready")), "note": None if H.get("stripe_ready") else NO_KEY, "mode": "test", "webhook_ready": bool(H.get("stripe_ready"))}}
+
+
+def money_post(H, login, path, b):
+    if path.endswith("/check"):   # bug 122: the hub asks Stripe about the invoice's session; H["stripe_paid"] = what Stripe says was paid
+        paid = H.get("stripe_paid", {}).get(b["invoice"])
+        if not paid:
+            return {"outcome": "ok: nothing new", "paid": False}, 200
+        if any(d["event"]["kind"] == "payment.received" and d["event"]["body"].get("invoice") == b["invoice"] for d in H["docs"]):
+            return {"outcome": "ok: nothing new", "paid": True}, 200
+        n = len(H["docs"]); fee = (paid * 450 + 5000) // 10000
+        H["docs"].append(runner_doc("payment.received", b["invoice"], {"id": f"PAY-{n}", "invoice": b["invoice"], "teamspace": "TS-pilot", "amount": paid, "method": "card", "provider_ref": f"pi_test_{n}"}, n))
+        H["docs"].append(runner_doc("fee.charged", b["invoice"], {"payment": f"PAY-{n}", "invoice": b["invoice"], "teamspace": "TS-pilot", "line": "platform_fee", "rate_bps": 450, "amount": fee, "payer": "vendor", "basis": "through Nodach"}, n + 1))
+        H["docs"].append(runner_doc("fee.charged", b["invoice"], {"payment": f"PAY-{n}", "invoice": b["invoice"], "teamspace": "TS-pilot", "line": "provider_cost", "rate_bps": 0, "amount": 170, "payer": "nodach", "basis": "Stripe's processing fee"}, n + 2))
+        return {"outcome": "ok: 3 written", "paid": True}, 200
+    if path.endswith("/checkout"):
+        if not H.get("stripe_ready"):
+            return {"error": NO_KEY, "stripe_ready": False}, 503
+        url = f"https://checkout.stripe.com/c/pay/cs_test_{b['invoice']}"
+        H["docs"].append(runner_doc("invoice.checkout", b["invoice"], {"invoice": b["invoice"], "teamspace": "TS-pilot", "provider": "stripe", "mode": "test", "url": url}, len(H["docs"])))
+        return {"url": url, "session": "cs_test_1"}, 200
+    if login.lower() != "morami49":
+        return {"error": "only an owner of TS-pilot records payments there"}, 403
+    n = len(H["docs"])
+    H["docs"].append(runner_doc("payment.received", b["invoice"], {"id": f"PAY-{n}", "invoice": b["invoice"], "teamspace": "TS-pilot", "amount": b["amount"], "method": b["method"], "provider_ref": "recorded", "recorded_by": login}, n))
+    H["docs"].append(runner_doc("fee.charged", b["invoice"], {"payment": f"PAY-{n}", "invoice": b["invoice"], "teamspace": "TS-pilot", "line": "platform_fee", "rate_bps": 0, "amount": 0, "payer": "vendor", "basis": "recorded bank transfer, plan free (placeholder rate)"}, n + 1))
+    return {"written": [f"PAY-{n}"]}, 200
+
+
+async def to_money(p):
+    await nav_open(p); await p.click("#sections [data-s=teams]"); await p.wait_for_timeout(120)
+    await p.click("#subnav [data-sv=money]"); await p.wait_for_timeout(600)
+
+
+async def s74_money_create_invoice(b):
+    """BQ-1 step 4: Nassar (a member) opens Teams → Money for the Insydr pilot, types a client and two lines (4 chairs
+    at £25.00, fitting £19.99) and clicks Create invoice. One invoice.create is written as his window's profile, in the
+    teamspace, in GBP, with the total in pence equal to its lines (£119.99). Stripe's test key isn't set up, so the page
+    says so in one line, the card-link button is off, and the invoice is still listed as open."""
+    H = money_hub(); p = await open_teams_hub(b, H, "nassar", False)
+    await to_money(p)
+    stripe_line = await p.inner_text("#monStripe")
+    await p.fill("#invClient", "Acme Offices")
+    await p.fill('[data-ldesc="0"]', "Desk chairs"); await p.fill('[data-lqty="0"]', "4"); await p.fill('[data-lunit="0"]', "25")
+    await p.click("#invAddLine"); await p.fill('[data-ldesc="1"]', "Fitting"); await p.fill('[data-lunit="1"]', "19.99")
+    total_shown = await p.inner_text("#invTotal")
+    await p.click("#invCreate"); await p.wait_for_timeout(700)
+    made = [x["event"] for x in H["posts"] if x["event"]["kind"] == "invoice.create"]
+    e = made[0] if made else {"body": {}, "author": {}}
+    listed = await p.inner_text("#monInvoices")
+    pay_off = await p.evaluate("document.querySelector('[data-invpay]')?.disabled")
+    no_owner_controls = await p.locator("#monCharge, [data-invrec], #monAcctSave").count() == 0
+    ok = (NO_KEY in stripe_line and total_shown == "£119.99" and len(made) == 1 and e["item"] == e["body"].get("id") and e["body"].get("teamspace") == "TS-pilot"
+          and e["body"].get("currency") == "GBP" and e["body"].get("total") == 11999 and e["body"].get("lines") == [{"desc": "Desk chairs", "qty": 4, "unit": 2500}, {"desc": "Fitting", "qty": 1, "unit": 1999}]
+          and e["author"].get("profile") == "P-nassar" and "Acme Offices" in listed and "open" in listed and pay_off and no_owner_controls and not p.errors)
+    return ok, (f"stripe line={stripe_line.strip()[:50]!r}, total shown={total_shown}, writes={len(made)} body={ {k: e['body'].get(k) for k in ('teamspace', 'total', 'currency')} }, "
+                f"profile={e['author'].get('profile')}, listed={'Acme Offices' in listed}, card link off={pay_off}, no owner controls={no_owner_controls}, errors={p.errors[:1]}")
+
+
+async def s75_money_ledger_and_nodach_net(b):
+    """BQ-1 step 4: a £100.00 invoice was paid by test card; the hub wrote the payment, Nodach's 4.5% (£4.50) and
+    Stripe's fee (£1.70, paid by Nodach) as separate lines. Nowed sees, in order: invoice, charging, payment, both fee
+    lines, and totals that make Nodach's net visible: £4.50 − £1.70 = £2.80; the vendor keeps £95.50; nothing is
+    outstanding. Someone who isn't in the teamspace gets no teamspace to choose."""
+    H = money_hub()
+    H["docs"].append({"doc_id": "d-inv", "event": tev("nassar", "invoice.create", "INV-1", {"id": "INV-1", "teamspace": "TS-pilot", "client": "Acme Offices", "currency": "GBP",
+                      "lines": [{"desc": "Desk chairs", "qty": 4, "unit": 2500}], "total": 10000}, 10)})
+    H["docs"].append({"doc_id": "d-ch", "event": tev("Morami49", "money.charging", "TS-pilot", {"teamspace": "TS-pilot", "on": True, "note": "first test passed"}, 11)})
+    H["docs"].append(runner_doc("payment.received", "INV-1", {"id": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "amount": 10000, "method": "card", "provider_ref": "pi_test_1"}, 20))
+    H["docs"].append(runner_doc("fee.charged", "INV-1", {"payment": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "line": "platform_fee", "rate_bps": 450, "amount": 450, "payer": "vendor", "basis": "through Nodach (Nodach pays Stripe's fee out of it)"}, 21))
+    H["docs"].append(runner_doc("fee.charged", "INV-1", {"payment": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "line": "provider_cost", "rate_bps": 0, "amount": 170, "payer": "nodach", "basis": "Stripe's processing fee", "estimated": False}, 22))
+    H["stripe_ready"] = True
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await to_money(p)
+    kinds = await p.evaluate("[...document.querySelectorAll('#monLedger [data-kind]')].map(l => l.dataset.kind)")
+    led = await p.inner_text("#monLedger")
+    t = await p.evaluate("Object.fromEntries([...document.querySelectorAll('#monTotals [data-t]')].map(x => [x.dataset.t, x.textContent]))")
+    paid = await p.inner_text("[data-invoice=INV-1] [data-status]")
+    charging = await p.inner_text("#monChargeState")
+    rate = await p.inner_text("#monRate")
+    ready = "4242 4242 4242 4242" in await p.inner_text("#monStripe")
+    s = await open_teams_hub(b, H, "stranger", False)
+    await to_money(s)
+    stranger_none = await s.evaluate("document.querySelector('#monTs').disabled") and "not a member of any teamspace" in await s.inner_text("#monBody")
+    ok = (kinds == ["invoice.create", "money.charging", "payment.received", "fee.charged", "fee.charged"] and "Stripe's fee £1.70, paid by Nodach" in led and "Nodach's fee £4.50 (4.5%)" in led
+          and t.get("received") == "£100.00" and t.get("platform_fees") == "£4.50" and t.get("provider_costs") == "£1.70" and t.get("nodach_net") == "£2.80"
+          and t.get("vendor_net") == "£95.50" and t.get("outstanding") == "£0.00" and paid == "paid" and "Charging started" in charging and rate == "4.5%" and ready
+          and stranger_none and not (p.errors + s.errors))
+    return ok, (f"ledger={kinds}, totals={t}, invoice={paid}, charging={charging.strip()[:30]!r}, rate={rate}, test card shown={ready}, stranger has none={stranger_none}, "
+                f"errors={(p.errors + s.errors)[:1]}")
+
+
+async def s76_money_card_link_test_mode(b):
+    """BQ-1 step 4: with Stripe test mode set up, Nassar clicks Card link (test) on an open invoice. Studio asks the hub
+    (POST /studio/api/money/checkout with the x-nodach-studio header and nothing but the invoice id: the page never
+    sends an amount or a key), and shows the test card link and how to pay with 4242 4242 4242 4242."""
+    H = money_hub(); H["stripe_ready"] = True
+    H["docs"].append({"doc_id": "d-inv", "event": tev("nassar", "invoice.create", "INV-2", {"id": "INV-2", "teamspace": "TS-pilot", "client": "Acme Offices", "currency": "GBP",
+                      "lines": [{"desc": "Survey", "qty": 1, "unit": 5000}], "total": 5000}, 10)})
+    p = await open_teams_hub(b, H, "nassar", False)
+    await to_money(p)
+    on = await p.evaluate("!document.querySelector('[data-invpay=INV-2]').disabled")
+    await p.click("[data-invpay=INV-2]"); await p.wait_for_timeout(900)
+    posts = H.get("money_posts", [])
+    href = await p.evaluate("document.querySelector('[data-paylink=INV-2]')?.href || ''")
+    note = await p.inner_text("#monNote")
+    ok = (on and len(posts) == 1 and posts[0]["path"] == "/studio/api/money/checkout" and posts[0]["body"] == {"invoice": "INV-2"} and posts[0]["hdr"] == "1"
+          and href == "https://checkout.stripe.com/c/pay/cs_test_INV-2" and "4242 4242 4242 4242" in note and not p.errors)
+    return ok, f"button on={on}, asked the hub={[(x['path'], x['body']) for x in posts]}, link={href[-30:]!r}, note={note.strip()[:60]!r}, errors={p.errors[:1]}"
+
+
+async def s78_money_lost_webhook_found(b):
+    """Bug 122 (BQ-thin-slice-insydr): Nowed paid £100 by test card on 23 Nov; Stripe took it but its webhook never
+    reached the hub, so the ledger showed the invoice and card link while every total stayed £0. Opening Money now asks
+    the hub to check the unpaid card link at Stripe once (POST /studio/api/money/check, the invoice id only); the hub
+    records the payment and both fee lines, and the totals and the teamspace's Money tile move from £0 to £4.50."""
+    H = money_hub(); H["stripe_ready"] = True
+    H["docs"].append({"doc_id": "d-ch", "event": tev("Morami49", "money.charging", "TS-pilot", {"teamspace": "TS-pilot", "on": True, "note": "first test passed"}, 9)})
+    H["docs"].append({"doc_id": "d-inv", "event": tev("Morami49", "invoice.create", "INV-122", {"id": "INV-122", "teamspace": "TS-pilot", "client": "Dummy", "currency": "GBP",
+                      "lines": [{"desc": "test", "qty": 1, "unit": 10000}], "total": 10000}, 10)})
+    H["docs"].append(runner_doc("invoice.checkout", "INV-122", {"invoice": "INV-122", "teamspace": "TS-pilot", "provider": "stripe", "mode": "test", "session": "cs_test_122",
+                      "url": "https://checkout.stripe.com/c/pay/cs_test_122"}, 11))
+    H["stripe_paid"] = {"INV-122": 10000}
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await to_money(p); await p.wait_for_timeout(900)
+    checks = [x for x in H.get("money_posts", []) if x["path"].endswith("/check")]
+    fees = await p.inner_text('#monTotals [data-t="platform_fees"]'); rec = await p.inner_text('#monTotals [data-t="received"]')
+    status = await p.inner_text("[data-invoice=INV-122] [data-status]")
+    await to_money(p); await p.wait_for_timeout(700)
+    again = len([x for x in H.get("money_posts", []) if x["path"].endswith("/check")])
+    await to_spaces(p); await p.click("#tsList [data-tsopen='TS-pilot']"); await p.wait_for_timeout(700)
+    tile = await p.inner_text("#tsMoneyTotals")
+    ok = (len(checks) == 1 and checks[0]["body"] == {"invoice": "INV-122"} and checks[0]["hdr"] == "1" and again == 1 and rec == "£100.00" and fees == "£4.50"
+          and status == "paid" and "£4.50" in tile and "£100.00" in tile and not p.errors)
+    return ok, f"checks={[c['body'] for c in checks]} (after reopening: {again}), received={rec}, fees={fees}, invoice={status}, tile={tile.strip()[:70]!r}, errors={p.errors[:1]}"
+
+
+async def s77_money_charging_and_recorded_payment(b):
+    """BQ-1 step 4: Nowed (the teamspace's owner) clicks First test passed: start charging, which writes one
+    money.charging {on: true}; then records a £60.00 bank transfer on the invoice with Record a payment, which goes to
+    the hub (the hub writes the payment and its fee line, the page writes no ledger lines itself). The invoice shows
+    part paid. Nassar, a member, gets neither control."""
+    H = money_hub()
+    H["docs"].append({"doc_id": "d-inv", "event": tev("nassar", "invoice.create", "INV-3", {"id": "INV-3", "teamspace": "TS-pilot", "client": "Acme Offices", "currency": "GBP",
+                      "lines": [{"desc": "Survey", "qty": 1, "unit": 12000}], "total": 12000}, 10)})
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await to_money(p)
+    await p.click("#monCharge"); await p.wait_for_timeout(700)
+    ch = [x["event"] for x in H["posts"] if x["event"]["kind"] == "money.charging"]
+    state = await p.inner_text("#monChargeState")
+    await p.fill("[data-recamt=INV-3]", "60"); await p.select_option("[data-recmeth=INV-3]", "recorded_bank_transfer")
+    await p.click("[data-invrec=INV-3]"); await p.wait_for_timeout(900)
+    rec = [x for x in H.get("money_posts", []) if x["path"].endswith("/record")]
+    status = await p.inner_text("[data-invoice=INV-3] [data-status]")
+    page_ledger_writes = [x["event"]["kind"] for x in H["posts"] if x["event"]["kind"] in ("payment.received", "fee.charged", "refund")]
+    n = await open_teams_hub(b, H, "nassar", False)
+    await to_money(n)
+    no_controls = await n.locator("#monCharge, [data-invrec], #monAcctSave").count() == 0
+    ok = (len(ch) == 1 and ch[0]["item"] == "TS-pilot" and ch[0]["body"] == {"teamspace": "TS-pilot", "on": True, "note": "first test passed"} and "Charging started" in state
+          and len(rec) == 1 and rec[0]["body"] == {"invoice": "INV-3", "amount": 6000, "method": "recorded_bank_transfer", "ref": ""} and status == "part paid"
+          and not page_ledger_writes and no_controls and not (p.errors + n.errors))
+    return ok, (f"charging writes={[c['body'] for c in ch]}, state={state.strip()[:30]!r}, record asked={[r['body'] for r in rec]}, invoice={status}, "
+                f"ledger lines written by the page={page_ledger_writes}, no controls for Nassar={no_controls}, errors={(p.errors + n.errors)[:1]}")
+
+
 SCENARIOS = [s01_tired_misclick, s02_undo, s03_stable_codes, s04_past_view_lock, s05_branch_awareness, s06_view_only_client,
              s07_names, s08_long_history, s09_ai_relay, s10_keyboard_list, s11_offline_capture, s12_member_rights,
              s13_two_people_at_once, s14_phone, s15_undo_old_status, s16_overwhelm, s17_disagreement, s18_clock_skew, s19_private_area,
@@ -2280,7 +2505,9 @@ SCENARIOS = [s01_tired_misclick, s02_undo, s03_stable_codes, s04_past_view_lock,
              s59_dev_mode_proposes, s60_profile_new_window, s61_profile_strip_shown, s62_write_carries_profile, s63_refused_write_shows_message,
              s64_teamspace_create, s65_teamspace_invite, s66_guest_cant_see_unshared, s67_teamspace_export,
              s68_owner_opens_created_teamspace, s69_support_access,
-             s70_usage_bars, s71_usage_notice_in_queue, s72_limits_change_is_a_proposal, s73_run_refused_at_limit]
+             s70_usage_bars, s71_usage_notice_in_queue, s72_limits_change_is_a_proposal, s73_run_refused_at_limit,
+             s74_money_create_invoice, s75_money_ledger_and_nodach_net, s76_money_card_link_test_mode, s77_money_charging_and_recorded_payment,
+             s78_money_lost_webhook_found]
 
 # ---------------------------------------------------------------- B-teamspace-graph: Open teamspace → its area of the graph
 async def open_teams_canvas(b, H, login, owner):
@@ -2874,6 +3101,57 @@ async def s100_brief_in_flight_pause_redirect(b):
 SCENARIOS += [s100_brief_in_flight_pause_redirect]
 
 
+async def s101_money_all_in_fee(b):
+    """288a a and 288b a: Insydr pilot has its own Stripe account and the seller is the merchant, but Nodach's fee is
+    all in: on a £100.00 card payment Nodach's £4.50 pays Stripe's £1.70 (Nodach's own ledger line), so Nodach keeps
+    £2.80 and the seller keeps £95.50. The fee rules say 'at least £0.30' and 'the seller is the merchant'."""
+    H = money_hub()
+    H["docs"].append({"doc_id": "d-acct", "event": tev("Morami49", "money.account", "TS-pilot", {"teamspace": "TS-pilot", "provider": "stripe", "account": "acct_1TestPilot"}, 9)})
+    H["docs"].append({"doc_id": "d-inv", "event": tev("nassar", "invoice.create", "INV-1", {"id": "INV-1", "teamspace": "TS-pilot", "client": "Acme Offices", "currency": "GBP",
+                      "lines": [{"desc": "Desk chairs", "qty": 4, "unit": 2500}], "total": 10000}, 10)})
+    H["docs"].append({"doc_id": "d-ch", "event": tev("Morami49", "money.charging", "TS-pilot", {"teamspace": "TS-pilot", "on": True, "note": "first test passed"}, 11)})
+    H["docs"].append(runner_doc("payment.received", "INV-1", {"id": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "amount": 10000, "method": "card", "provider_ref": "pi_test_1"}, 20))
+    H["docs"].append(runner_doc("fee.charged", "INV-1", {"payment": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "line": "platform_fee", "rate_bps": 450, "amount": 450, "payer": "vendor", "basis": "through Nodach, all in (Nodach pays Stripe's fee out of it)"}, 21))
+    H["docs"].append(runner_doc("fee.charged", "INV-1", {"payment": "PAY-1", "invoice": "INV-1", "teamspace": "TS-pilot", "line": "provider_cost", "rate_bps": 0, "amount": 170, "payer": "nodach", "basis": "Stripe's processing fee, paid by Nodach out of its fee", "estimated": False}, 22))
+    H["stripe_ready"] = True
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await to_money(p)
+    led = await p.inner_text("#monLedger")
+    t = await p.evaluate("Object.fromEntries([...document.querySelectorAll('#monTotals [data-t]')].map(x => [x.dataset.t, x.textContent]))")
+    rules = await p.inner_text("#monRules")
+    await shot(p, "s101-1-all-in-fee")
+    ok = ("Stripe's fee £1.70, paid by Nodach" in led and t.get("nodach_net") == "£2.80" and t.get("vendor_net") == "£95.50"
+          and "seller_provider_costs" not in t and "at least £0.30" in rules and "The seller is the merchant" in rules and not p.errors)
+    return ok, f"totals={t}, Nodach pays Stripe={'paid by Nodach' in led}, rules minimum={'at least £0.30' in rules}, merchant={'The seller is the merchant' in rules}, errors={p.errors[:1]}"
+
+
+SCENARIOS += [s101_money_all_in_fee]
+
+
+async def s102_money_setup_checked_by_the_hub(b):
+    """307a a: nobody has to remember which Stripe steps were done. Money shows a set-up list the hub checked itself:
+    here the test key, the platform webhook and its secret are done, the connected-accounts webhook can't be told apart
+    by Stripe, its secret is missing, and the teamspace has no payouts account yet; the list starts open."""
+    H = money_hub(); H["stripe_ready"] = True
+    steps = [{"id": "key", "label": "Stripe test key on the hub", "state": "done", "note": ""},
+             {"id": "endpoint", "label": "Stripe sends this account's payment events to https://staging.nodach.com/stripe/webhook", "state": "done", "note": ""},
+             {"id": "webhook_secret", "label": "Its signing secret on the hub", "state": "done", "note": ""},
+             {"id": "connect_endpoint", "label": "Stripe sends connected accounts' events there too", "state": "unknown", "note": "Stripe doesn't say which endpoint covers connected accounts; 1 endpoint(s) point at this hub"},
+             {"id": "connect_secret", "label": "That endpoint's signing secret on the hub", "state": "missing", "note": ""},
+             {"id": "account", "label": "This teamspace's payouts account", "state": "missing", "note": "no payouts account yet: Set up payouts"}]
+    base = H["money"]
+    H["money"] = lambda H2, login, ts: {**base(H2, login, ts), "setup": {"steps": steps, "done": 3, "of": 6}}
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await to_money(p)
+    states = await p.evaluate("[...document.querySelectorAll('#monSetup [data-setup]')].map(x => x.dataset.state)")
+    head = await p.inner_text("#monSetup summary")
+    is_open = await p.evaluate("document.querySelector('#monSetup').open")
+    await shot(p, "s102-1-setup-list")
+    ok = states == ["done", "done", "done", "unknown", "missing", "missing"] and "3 of 6 done" in head and is_open and not p.errors
+    return ok, f"states={states}, summary={head!r}, open={is_open}, errors={p.errors[:1]}"
+
+
+SCENARIOS += [s102_money_setup_checked_by_the_hub]
 # ---------------------------------------------------------------- BQ-resource-ledger: usage against each Brief's budget
 async def s_resource_ledger_gauge(b):
     """BQ-resource-ledger slice 1: Nowed writes a Brief with a 1-hour budget. Its agent logs model use as amounts only
@@ -3242,8 +3520,9 @@ nodach.ready(async ctx => {
 
 
 async def k1_text(p, sel):
+    """What a running code node's panel box drew. 23 Dec (BQ-k1-map): no floating dock; the panel box runs unseen in #k1Keep."""
     try:
-        return await p.frame_locator("#k1Dock iframe").first.locator(sel).inner_text(timeout=4000)
+        return await p.frame_locator("#k1Keep iframe").first.locator(sel).inner_text(timeout=4000)
     except Exception:
         return ""
 
@@ -3253,7 +3532,9 @@ async def s108_k1_code_node_under_switch(b):
     'approves' it there. Nothing runs: the connector's approval doesn't count. Nowed reads the source in the dock and
     approves; it runs sealed (no network, no page, no storage, no WebRTC; what it draws loses links, outside images,
     handlers and scripts) and draws its panel; it proposes a comment, which is written only when he confirms. Nassar
-    sees nothing of it until the switch is merged; then it runs for him too."""
+    sees nothing of it until the switch is merged; then it runs for him too. 23 Dec: no dock. Only on his switch's
+    branch, it has no node on main, so it gets a node of its own on the Code planet, badged, and he works in its card;
+    My queue lists it too."""
     H = team_hub(); H["authors"] = True
     for slug in ("alpha", "beta"):
         k1_add(H, "item.create", None, {"id": "DEF-" + slug, "type": "term", "title": slug.title(), "body": "A test term.", "status": "agreed", "refs": []})
@@ -3264,30 +3545,35 @@ async def s108_k1_code_node_under_switch(b):
     k1_add(H, "item.create", None, {"id": "CODE-hello", "type": "code", "title": "Hello panel", "status": "open", "refs": ["BQ-k1-host"],
                                     "meta": {"code": code}}, branch="sw-k1", via="claude-connector")
     k1_add(H, "status", "CODE-hello", {"status": "approved", "sha256": code["sha256"]}, branch="sw-k1", via="claude-connector")
-    o = await open_teams_hub(b, H, "Morami49", True)
+    o = await open_teams_canvas(b, H, "Morami49", True)
     asked = []
     o.ctx.on("request", lambda r: asked.append(r.url) if "/leak" in r.url or "/pic.png" in r.url or r.url.endswith("/health") else None)
     await o.wait_for_timeout(600)
-    waiting = await o.evaluate("(document.querySelector('#k1Dock') || {}).innerText || ''")
+    queued = await o.evaluate("myQueue().map(x => x.i.id)")
+    await fly_to_system(o, "home"); await click_node(o, "pl:home:code"); await o.wait_for_timeout(600)
+    face = await o.evaluate("(document.querySelector('.react-flow__node[data-id=\"k1:CODE-hello\"]') || {}).innerText || ''")
+    await click_node(o, "k1:CODE-hello"); await o.wait_for_timeout(600)
+    C = '[data-k1slot="CODE-hello"][data-k1surface="card"]'
+    waiting = await o.evaluate(f"(document.querySelector('{C}') || {{}}).innerText || ''")
     ran_before = await o.evaluate("NodachK1.state().running.length")
     await shot(o, "s108-1-waiting-for-approval")
     n0 = await open_teams_hub(b, H, "nassar", False)
-    nassar_before = await n0.evaluate("[!!document.querySelector('#k1Dock:not([hidden])'), NodachK1.state().running.length]")
-    await o.click('#k1Dock [data-k1="approve"]'); await o.wait_for_timeout(1500)
+    nassar_before = await n0.evaluate("[NodachK1.device().attention.length > 0, NodachK1.state().running.length]")
+    await o.click(f'{C} [data-k1="approve"]'); await o.wait_for_timeout(1500)
     appr = [x["event"] for x in H["posts"] if x["event"]["kind"] == "status" and x["event"].get("item") == "CODE-hello"]
     hello = await k1_text(o, "#hello"); facts = await k1_text(o, "#facts")
     state = await o.evaluate("NodachK1.state()")
-    box = o.frame_locator("#k1Dock iframe").first
+    box = o.frame_locator(f"{C} iframe").first
     stripped = await box.locator("#root").evaluate("r => [r.querySelectorAll('a,script,img[src]').length, r.querySelector('#tricky')?.getAttribute('onclick')]")
-    await box.locator("#tricky").click(); await o.wait_for_timeout(200)
+    await k1_click(o, C, "#tricky"); await o.wait_for_timeout(200)
     await shot(o, "s108-2-running-sealed")
-    await o.frame_locator("#k1Dock iframe").first.locator("#prop").click(); await o.wait_for_timeout(500)
-    ask = await o.evaluate("(document.querySelector('#k1Dock [data-k1ask]') || {}).innerText || ''")
+    await k1_click(o, C, "#prop"); await o.wait_for_timeout(500)
+    ask = await o.evaluate(f"(document.querySelector('{C} [data-k1ask]') || {{}}).innerText || ''")
     no_write_yet = not any(x["event"]["kind"] == "comment" for x in H["posts"])
     await shot(o, "s108-3-proposal-asks-first")
-    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(900)
+    await o.click(f'{C} [data-k1="yes"]'); await o.wait_for_timeout(900)
     com = [x["event"] for x in H["posts"] if x["event"]["kind"] == "comment"]
-    said = await k1_text(o, "#said")
+    said = await k1_in(o, C, "#said")
     # merge (the switch's merge button is s105's; here the record gets the same two events)
     k1_add(H, "branch.merge", None, {"name": "sw-k1", "into": "main", "switch": "SW-k1"})
     k1_add(H, "status", "SW-k1", {"status": "merged"})
@@ -3295,7 +3581,7 @@ async def s108_k1_code_node_under_switch(b):
     await n1.wait_for_timeout(1200)
     nassar_after = await k1_text(n1, "#hello")
     await shot(n1, "s108-4-merged-runs-for-nassar")
-    ok = ("waiting for your approval" in waiting and ran_before == 0 and nassar_before == [False, 0]
+    ok = ("waiting for your approval" in waiting and ran_before == 0 and "CODE-hello" in queued and "Needs your approval" in face and nassar_before == [False, 0]
           and len(appr) == 1 and appr[0].get("branch") == "sw-k1" and appr[0]["body"].get("sha256") == code["sha256"] and not appr[0].get("via")
           and hello == "Hello from the record" and facts.split(" terms")[0].isdigit() and int(facts.split(" terms")[0]) >= 2 and "network blocked" in facts and "page sealed" in facts and "storage sealed" in facts and "webrtc none" in facts
           and stripped == [0, None] and not asked
@@ -3303,7 +3589,7 @@ async def s108_k1_code_node_under_switch(b):
           and "proposes a comment on DEF-alpha" in ask and no_write_yet
           and len(com) == 1 and com[0]["item"] == "DEF-alpha" and com[0]["body"]["text"] == "Hello from CODE-hello" and com[0]["branch"] == "main" and said == "written"
           and nassar_after == "Hello from the record" and not o.errors and not n0.errors and not n1.errors)
-    return ok, (f"waiting={'waiting for your approval' in waiting}, ran before approval={ran_before}, nassar before={nassar_before}, approval={[(e.get('branch'), e.get('via')) for e in appr]}, "
+    return ok, (f"queued={queued}, face={face[:60]!r}, waiting={'waiting for your approval' in waiting}, ran before approval={ran_before}, nassar before={nassar_before}, approval={[(e.get('branch'), e.get('via')) for e in appr]}, "
                 f"hello={hello!r}, facts={facts!r}, stripped={stripped}, outside requests={asked}, running={state['running']}, ask={ask[:80]!r}, no write before confirm={no_write_yet}, comments={[(e['item'], e['body'].get('text')) for e in com]}, "
                 f"said={said!r}, nassar after merge={nassar_after!r}, errors={(o.errors + n0.errors + n1.errors)[:2]}")
 
@@ -3311,8 +3597,9 @@ async def s108_k1_code_node_under_switch(b):
 async def s109_k1_broken_version_falls_back(b):
     """BQ-k1-host: CODE-count v1 runs for Nowed on main. He approves v2, which throws soon after it starts: his device
     goes back to v1 by itself and a finding lands on the record. v3 never answers the host's hello: back to v1
-    again, a second finding. After a reload the device still runs v1 and doesn't retry the bad versions. 'Pause on this
-    device' stops every module here."""
+    again, a second finding. After a reload the device still runs v1 and doesn't retry the bad versions; the code node's
+    card says what fell and why. 'Pause on this device' stops every module here (the control node's switch, see
+    s_k1_map_device_node_pauses)."""
     H = team_hub(); H["authors"] = True
     vs = [k1_code(src) for src in (
         "nodach.ready(() => nodach.draw('<b id=\"v\">v1 works</b>'));",
@@ -3331,7 +3618,8 @@ async def s109_k1_broken_version_falls_back(b):
     await o.reload(); await o.wait_for_timeout(2500)
     after2 = await o.evaluate("NodachK1.state()")
     v_after2 = await k1_text(o, "#v")
-    fell = await o.evaluate("(document.querySelector('#k1Dock [data-k1fell]') || {}).innerText || ''")
+    await o.evaluate("select('CODE-count')"); await o.wait_for_timeout(500)
+    fell = await o.evaluate("(document.querySelector('[data-k1slot=\"CODE-count\"] [data-k1fell]') || {}).innerText || ''")
     await shot(o, "s109-1-fell-back-with-finding")
     k1_add(H, "item.edit", "CODE-count", {"meta": {"code": vs[2]}})
     k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": vs[2]["sha256"]})
@@ -3341,8 +3629,8 @@ async def s109_k1_broken_version_falls_back(b):
     after_reload = await o.evaluate("NodachK1.state()")
     v_reload = await k1_text(o, "#v")
     finds = [x["event"]["body"] for x in H["posts"] if x["event"]["kind"] == "item.create" and x["event"]["body"].get("type") == "finding"]
-    await o.click('#k1Dock [data-k1="pause"]'); await o.wait_for_timeout(500)
-    paused = await o.evaluate("[NodachK1.state().running.length, document.querySelectorAll('#k1Dock iframe').length]")
+    await o.evaluate("NodachK1.pause(true)"); await o.wait_for_timeout(500)
+    paused = await o.evaluate("[NodachK1.state().running.length, document.querySelectorAll('iframe.k1-box').length]")
     sha8 = [v["sha256"][:8] for v in vs]
     ok = (v1 == "v1 works" and slots1["current"]["sha"] == vs[0]["sha256"]
           and after2["running"] and after2["running"][0]["sha"] == vs[0]["sha256"] and vs[1]["sha256"] in after2["slots"]["CODE-count"]["bad"]
@@ -3538,11 +3826,13 @@ async def s_k1_map_approval_shows_tests(b):
     k1_add(H, "item.edit", "CODE-agenda", {"meta": {"code": wide}}, via="claude-connector")
     await o.reload(); await o.wait_for_timeout(2000)
     st_wide = await o.evaluate("NodachK1.state().running.filter(r => r.id === 'CODE-agenda')")
-    dock = await o.evaluate("(document.querySelector('#k1Dock [data-k1approve=\"CODE-agenda\"] [data-k1reads]') || {}).innerText || ''")
-    # the other two, in the dock
-    bare_t = await o.evaluate("(document.querySelector('#k1Dock [data-k1approve=\"CODE-bare\"]') || {}).innerText || ''")
-    risky_t = await o.evaluate("(document.querySelector('#k1Dock [data-k1approve=\"CODE-risky\"]') || {}).innerText || ''")
-    await shot(o, "s_k1_map-7-dock-no-tests-and-failed-test")
+    async def approval_in_card(cid, sel=""):   # 23 Dec: no dock; each approval is in its code node's card
+        await o.evaluate(f"select('{cid}')"); await o.wait_for_timeout(900)
+        return await o.evaluate(f"(document.querySelector('[data-k1slot=\"{cid}\"][data-k1surface=\"card\"] [data-k1approve=\"{cid}\"] {sel}') || {{}}).innerText || ''")
+    dock = await approval_in_card("CODE-agenda", "[data-k1reads]")
+    bare_t = await approval_in_card("CODE-bare")
+    risky_t = await approval_in_card("CODE-risky")
+    await shot(o, "s_k1_map-7-card-failed-test")
     ok = ("Counts the terms" in parts["summary"] and parts["reads"].strip() == "Terms, nothing else" and parts["tests"] == "passed"
           and "All 2 scenarios passed in BRIEF-agenda-tests" in card and "sw-agenda" in card and "s_old_broke" not in card
           and parts["rows"] == ["Passed · s_k1_agenda_draws_count", "Passed · s_k1_agenda_reads_terms_only 0 decisions seen"]
@@ -3558,6 +3848,89 @@ async def s_k1_map_approval_shows_tests(b):
 
 
 SCENARIOS += [s_k1_map_draws_in_node, s_k1_map_approval_shows_tests]
+
+
+# ---------------------------------------------------------------- BQ-k1-map (23 Dec): no floating dock; a control node instead
+def k1_device_hub(H=None):
+    """One code node running for Nowed (CODE-count) and one whose new version waits for his approval (CODE-new)."""
+    H = H or team_hub(); H["authors"] = True; H.setdefault("docs", [])
+    run = k1_code("nodach.ready(ctx => nodach.draw('<b id=\"v\">counting · ' + ctx.surface + '</b>'));")
+    k1_add(H, "item.create", None, {"id": "CODE-count", "type": "code", "title": "Counter", "status": "open", "refs": [], "meta": {"code": run}})
+    k1_add(H, "status", "CODE-count", {"status": "approved", "sha256": run["sha256"]})
+    new = k1_code("nodach.ready(() => nodach.draw('new'));"); new.update({"reads": ["term"], "summary": "Shows a word."})
+    k1_add(H, "item.create", None, {"id": "CODE-new", "type": "code", "title": "Newcomer", "status": "open", "refs": [], "meta": {"code": new}}, via="claude-connector")
+    return H
+
+
+async def s_k1_map_no_dock(b):
+    """23 Dec: on Nowed's phone the K1 dock floated over the Confirm button in Approvals. Now there is no dock: with a
+    code node running and another waiting for his approval, Approvals' Confirm is what a tap at its centre lands on.
+    The running box is kept alive unseen (it takes no space), and the waiting version reaches him through My queue,
+    whose badge counts it and whose card says what to do."""
+    H = k1_device_hub(ap_hub())
+    p = await open_ap_device(b, H, "phone", phone=True)
+    await p.wait_for_timeout(2500)
+    await p.evaluate("document.querySelector('.apConfirm')?.scrollIntoView({block: 'center'})"); await p.wait_for_timeout(200)
+    hit = await p.evaluate("""(() => { const c = document.querySelector('.apConfirm'); if (!c) return 'no confirm button';
+      const r = c.getBoundingClientRect(), e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return e && (e === c || c.contains(e)) ? 'confirm' : (e ? e.tagName + '#' + e.id + '.' + e.className : 'nothing'); })()""")
+    page = await p.evaluate("""(() => { const k = document.getElementById('k1Keep'), r = k ? k.getBoundingClientRect() : null;
+      return {dock: !!document.getElementById('k1Dock'), keep: r ? [r.width, r.height] : null, inert: !!k?.inert,
+              state: NodachK1.state(), badge: document.getElementById('queueBadge').hidden ? '' : document.getElementById('queueBadge').textContent,
+              queued: myQueue().map(x => x.i.id)}; })()""")
+    await shot(p, "s_k1_map_no_dock-1-phone-approvals-confirm-clear")
+    await p.evaluate("show('queue')"); await p.wait_for_timeout(400)
+    queue = await p.evaluate("(document.querySelector('[data-q=\"CODE-new\"]') || {}).innerText || ''")
+    await p.evaluate("document.querySelector('[data-q=\"CODE-new\"]')?.scrollIntoView({block: 'center'})"); await p.wait_for_timeout(200)
+    await shot(p, "s_k1_map_no_dock-2-phone-my-queue-asks-approval")
+    running = [r["id"] for r in page["state"]["running"]]
+    ok = (hit == "confirm" and not page["dock"] and page["keep"] is not None and page["keep"][0] <= 1 and page["keep"][1] <= 1 and page["inert"]
+          and running == ["CODE-count"] and any(x["surface"] == "panel" for x in page["state"]["boxes"])
+          and "CODE-new" in page["queued"] and "CODE-count" not in page["queued"] and page["badge"] == str(len(page["queued"]))
+          and "waits for your approval" in queue and not p.errors)
+    return ok, f"tap at Confirm's centre hits {hit!r}, dock={page['dock']}, keeper size={page['keep']} inert={page['inert']}, running={running}, queue badge={page['badge']!r}, queue card={queue[:90]!r}, errors={p.errors[:2]}"
+
+
+async def s_k1_map_device_node_pauses(b):
+    """23 Dec: the dock's device-wide controls are a control node on the Code planet, "Code nodes on this device". It
+    says how many run here and links to each; the code node waiting for his approval wears a badge on its node. Its
+    switch pauses every code node on this device (a local setting: nothing is written, and it holds after a reload),
+    and turns them back on."""
+    H = k1_device_hub()
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await fly_to_system(o, "home"); await click_node(o, "pl:home:code"); await o.wait_for_timeout(1800)
+    ids = await canvas_ids(o)
+    badge = await o.evaluate("(document.querySelector('[data-k1badge=\"CODE-new\"]') || {}).innerText || ''")
+    no_badge = await o.evaluate("!document.querySelector('[data-k1badge=\"CODE-count\"]')")
+    card = await open_ctl(o, "ctl:k1device")
+    links = await o.evaluate("[...document.querySelectorAll('[data-ctl=\"ctl:k1device\"] [data-k1running]')].map(x => x.dataset.k1running)")
+    waits = await o.evaluate("[...document.querySelectorAll('[data-ctl=\"ctl:k1device\"] [data-k1waiting]')].map(x => x.dataset.k1waiting)")
+    await shot(o, "s_k1_map_device_node-1-control-node-and-badge")
+    posts0 = len(H["posts"])
+    await act(o, "ctl:k1device", "k1pause", 900)
+    paused = await o.evaluate("[NodachK1.state().running.length, document.querySelectorAll('iframe.k1-box').length, localStorage.getItem('nodach.k1.off')]")
+    paused_card = await o.inner_text('[data-ctl="ctl:k1device"]')
+    await shot(o, "s_k1_map_device_node-2-paused")
+    await o.reload(); await o.wait_for_timeout(1500)
+    after_reload = await o.evaluate("NodachK1.state().running.length")
+    await fly_to_system(o, "home"); await click_node(o, "pl:home:code"); await o.wait_for_timeout(600)
+    await open_ctl(o, "ctl:k1device")
+    await act(o, "ctl:k1device", "k1pause", 1800)
+    resumed = await o.evaluate("NodachK1.state().running.map(r => r.id)")
+    resumed_card = await o.inner_text('[data-ctl="ctl:k1device"]')
+    await o.click('[data-ctl="ctl:k1device"] [data-act="k1open"][data-id="CODE-count"]'); await o.wait_for_timeout(900)
+    opened = await o.evaluate("S.sel")
+    await shot(o, "s_k1_map_device_node-3-on-again-link-opens-node")
+    ok = ("ctl:k1device" in ids and "CODE-count" in ids and "CODE-new" in ids and badge == "Needs your approval" and no_badge
+          and "1 code node running on this device" in card and "Pause on this device" in card and links == ["CODE-count"] and waits == ["CODE-new"]
+          and paused == [0, 0, "true"] and "Paused on this device" in paused_card and "Turn on here" in paused_card
+          and after_reload == 0 and resumed == ["CODE-count"] and "Pause on this device" in resumed_card
+          and opened == "CODE-count" and len(H["posts"]) == posts0 and not o.errors)
+    return ok, (f"ids has control={'ctl:k1device' in ids}, badge={badge!r} (none on the running one: {no_badge}), card={card[:80]!r}, links={links}, waiting={waits}, "
+                f"paused={paused}, paused card={paused_card[:60]!r}, after reload running={after_reload}, resumed={resumed}, opened={opened!r}, writes={len(H['posts']) - posts0}, errors={o.errors[:2]}")
+
+
+SCENARIOS += [s_k1_map_no_dock, s_k1_map_device_node_pauses]
 
 
 async def s106_old_words_keep_their_meaning(b):
@@ -3624,7 +3997,9 @@ async def open_ap_device(b, H, name, login="Morami49", owner=True, phone=False):
         if path == "/studio/api/me": return await js({"login": login, "id": f"github:{login}", "owner": owner})
         if path == "/studio/api/profiles": return await js({"account": {"id": f"acct:github:{login.lower()}"}, "profiles": PROFILES, "connections": []})
         if path == "/studio/api/genesis": return await js(GENESIS)
-        if path == "/studio/api/events" and req.method == "GET": return await js({"events": [], "next": 0, "total": 0})
+        if path == "/studio/api/events" and req.method == "GET":   # empty unless a scenario puts a record in H["docs"]
+            d = H.get("docs", []); after = int(urllib.parse.parse_qs(urllib.parse.urlparse(req.url).query).get("after", ["0"])[0]); page = d[after:after + 500]
+            return await js({"events": page, "next": after + len(page), "total": len(d)})
         if path == "/studio/api/approvals":
             H["gets"] = H.get("gets", 0) + 1
             return await js({"approvals": H["approvals"], "device": dev, "approver": owner, "now": "x", "now_ms": H["now"]})
@@ -3732,7 +4107,7 @@ K1_KINDS = (Path(__file__).parent / "code_kinds.js").read_text()
 
 async def s_kinds_on_record_payment_stage(b):
     """BQ-kinds-on-record: CODE-kinds (the Kinds editor, a code node approved by Nowed to read kinds only) runs in
-    the dock. Nowed's switch SW-kinds touches kinds. He defines Payment stage there: a field left without a data
+    its code node's card (23 Dec: no dock). Nowed's switch SW-kinds touches kinds. He defines Payment stage there: a field left without a data
     class is caught before anything is proposed; with every field classed, the proposal asks first and is written
     to the switch's branch only. He makes a node of it (Deposit, GBP 500.00), sees its fields and actions, and marks
     it due through its declared action, again confirmed. Nassar runs the same editor and sees no kinds: the switch's
@@ -3746,7 +4121,10 @@ async def s_kinds_on_record_payment_stage(b):
     k1_add(H, "status", "CODE-kinds", {"status": "approved", "sha256": code["sha256"], "reads": ["kinds"]})
     o = await open_teams_hub(b, H, "Morami49", True)
     await o.wait_for_timeout(1500)
-    box = o.frame_locator("#k1Dock iframe").first
+    await o.evaluate("select('CODE-kinds')"); await o.wait_for_timeout(1200)
+    C = '[data-k1slot="CODE-kinds"][data-k1surface="card"]'
+    box = o.frame_locator(f"{C} iframe").first
+    k1_text = lambda p, sel: k1_in(p, C, sel)   # what the card's box drew (the box this test works in)
     empty = await k1_text(o, "#root")
     await box.locator('button[data-act="tab"][data-value="new"]').click(); await o.wait_for_timeout(500)
     await box.locator("#nk_name").fill("payment_stage"); await box.locator("#nk_label").fill("Payment stage")
@@ -3761,10 +4139,10 @@ async def s_kinds_on_record_payment_stage(b):
     none_yet = not any(x["event"].get("body", {}).get("type") == "kind" for x in H["posts"])
     await box.locator("#f1_class").select_option("personal")
     await box.locator('button[data-act="mkkind"]').click(); await o.wait_for_timeout(600)
-    ask = await o.evaluate("(document.querySelector('#k1Dock [data-k1ask]') || {}).innerText || ''")
-    await o.evaluate("document.querySelector('#k1Dock [data-k1ask]')?.scrollIntoView({block: 'end'})")
+    ask = await o.evaluate(f"(document.querySelector('{C} [data-k1ask]') || {{}}).innerText || ''")
+    await o.evaluate(f"document.querySelector('{C} [data-k1ask]')?.scrollIntoView({{block: 'end'}})")
     await shot(o, "s_kinds_on_record-1-define-asks-first")
-    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    await o.click(f'{C} [data-k1="yes"]'); await o.wait_for_timeout(1200)
     kinds = [x["event"] for x in H["posts"] if x["event"].get("body", {}).get("type") == "kind"]
     said1 = await k1_text(o, "#said")
     await shot(o, "s_kinds_on_record-2-kind-defined")
@@ -3772,13 +4150,13 @@ async def s_kinds_on_record_payment_stage(b):
     await box.locator("#nn_id").fill("PS-1"); await box.locator("#nn_title").fill("Deposit")
     await box.locator("#nv_amount__amt").fill("500"); await box.locator("#nv_payer").fill("Acme Ltd")
     await box.locator('button[data-act="mknode"]').click(); await o.wait_for_timeout(600)
-    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    await o.click(f'{C} [data-k1="yes"]'); await o.wait_for_timeout(1200)
     made = [x["event"] for x in H["posts"] if x["event"].get("body", {}).get("type") == "payment_stage"]
     card = await k1_text(o, ".node")
     await shot(o, "s_kinds_on_record-3-node-with-its-fields-and-actions")
     await box.locator('button[data-act="do"][data-value="PS-1|mark_due"]').click(); await o.wait_for_timeout(600)
-    ask2 = await o.evaluate("(document.querySelector('#k1Dock [data-k1ask]') || {}).innerText || ''")
-    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    ask2 = await o.evaluate(f"(document.querySelector('{C} [data-k1ask]') || {{}}).innerText || ''")
+    await o.click(f'{C} [data-k1="yes"]'); await o.wait_for_timeout(1200)
     due = [x["event"] for x in H["posts"] if x["event"]["kind"] == "status" and x["event"].get("item") == "PS-1"]
     card2 = await k1_text(o, ".node")
     await shot(o, "s_kinds_on_record-4-marked-due")
@@ -3789,18 +4167,19 @@ async def s_kinds_on_record_payment_stage(b):
     await box.locator("#f2_key").fill("due_on"); await box.locator("#f2_type").select_option("date"); await box.locator("#f2_class").select_option("business")
     await shot(o, "s_kinds_on_record-5-edit-kind")
     await box.locator('button[data-act="mkkind"]').click(); await o.wait_for_timeout(600)
-    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    await o.click(f'{C} [data-k1="yes"]'); await o.wait_for_timeout(1200)
     edits = [x["event"] for x in H["posts"] if x["event"]["kind"] == "item.edit" and x["event"].get("item") == "KIND-payment_stage"]
     # the hub refuses a version (an action sets a status the kind doesn't list): the panel says the hub's reason, Studio stays writable
     H["refuse_kinds"] = lambda e: "action mark_due sets status \"due\", which isn't one of open, done, closed" if e.get("kind") == "item.edit" and e.get("item") == "KIND-payment_stage" else None
     await box.locator('button[data-act="edit"]').first.click(); await o.wait_for_timeout(500)
     await box.locator('button[data-act="mkkind"]').click(); await o.wait_for_timeout(600)
-    await o.click('#k1Dock [data-k1="yes"]'); await o.wait_for_timeout(1200)
+    await o.click(f'{C} [data-k1="yes"]'); await o.wait_for_timeout(1200)
     refused_said = await k1_text(o, "#said")
     still_writable = await o.evaluate("S.canWrite !== false")
     H["refuse_kinds"] = None
     n = await open_teams_hub(b, H, "nassar", False)
     await n.wait_for_timeout(1500)
+    await n.evaluate("select('CODE-kinds')"); await n.wait_for_timeout(1200)
     nassar = await k1_text(n, "#root")
     ok = ("No kinds yet" in empty and "needs a data class" in caught and none_yet
           and "new kind" in ask and "Payment stage" in ask and "sw-kinds" in ask
@@ -4531,6 +4910,120 @@ async def s_job_replay_compare_with_rehearsal(b):
 
 
 SCENARIOS += [s_job_replay_compare_with_rehearsal]
+
+
+# ---------------------------------------------------------------- BQ-rehearsal-mode slice 1 (441a a): a pretend run
+async def s_rehearsal_mode_board_rehearse(b):
+    """BQ-rehearsal-mode: on the free-routes board (#/home/flow-proc-free-routes) Nowed opens step 01 and clicks
+    Rehearse from here. Studio asks the hub for a rehearsal (rehearsal: true). The hub plays all 13 steps with stand-ins
+    and records a pretend flow.run. Afterwards step 09 still shows its real last run (done, answered by Morami49), and
+    under it a pretend line: would ask Morami49 to do “Get a free Groq key”, where: other. The board says when it was
+    last rehearsed. No ask is opened and nothing else is written by Studio itself."""
+    H = canvas_boards_hub()
+    P = {}
+    for d in H["docs"]:
+        e = d["event"]
+        if e["kind"] == "flow.node" and e["body"]["board"] == "proc-free-routes": P[e["body"]["id"]] = e["body"]
+    def run(req):
+        steps = []
+        for sid, nb in P.items():
+            c = nb["config"]; who = c.get("who") or ("any hub owner" if nb["step"] == "approval" else "anyone who can write here")
+            acts = c.get("acts", "person"); verb = "approve" if nb["step"] == "approval" else ("do (an agent)" if acts == "agent" else "do")
+            ask = c.get("ask") or nb["title"]
+            steps.append({"id": sid, "step": nb["step"], "ok": True, "count": 0, "sample": [],
+                          "stand_in": {"acts": acts, "who": who, "where": c.get("where", "Studio"), "tool": c.get("where", "Studio"),
+                                       "would": f"ask {who} to {verb}: \u201c{ask}\u201d; a stand-in answered yes"}})
+        res = {"board": req["board"], "start": req["start"], "ok": True, "by": "Morami49", "steps": steps, "rehearsal": True, "pretend": True}
+        H["docs"].append({"doc_id": f"rh-run{len(H['docs'])}", "event": {"ts": "2026-12-23T16:00:00.000Z", "kind": "flow.run", "item": None, "body": res,
+            "branch": "main", "author": {"id": "flow:runner", "label": "Flow runner (for Morami49)", "role": "agent"}, "via": "flow-runner"}})
+        return res
+    H["run"] = run
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await o.goto("http://hub.test/studio#/home/flow-proc-free-routes")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]').length === 13", 2800)
+    before = len([x for x in H.get("posts", [])])
+    await open_ctl(o, "fs:s01")
+    await shot(o, "s_rehearsal_mode-1-step-one")
+    await o.locator('[data-ctl="fs:s01"] [data-act="rehearse"]:not([data-play])').click(); await o.wait_for_timeout(1800)
+    toast_txt = await o.evaluate("[...document.querySelectorAll('.toast, #toast')].map(x => x.innerText).join(' ')")
+    sent = H.get("runs", [])
+    await o.goto("http://hub.test/studio#/home/flow-proc-free-routes")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]').length === 13", 2800)
+    s09 = await open_ctl(o, "fs:s09")
+    await shot(o, "s_rehearsal_mode-2-step-nine-pretend")
+    await o.goto("http://hub.test/studio#/home/flows")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fb:\"]').length === 3", 2000)
+    boards = await o.evaluate("[...document.querySelectorAll('.react-flow__node[data-id^=\"fb:\"]')].map(x => x.innerText.replace(/\\n/g, ' | '))")
+    writes = [x for x in H.get("posts", [])][before:]
+    ok = (sent == [{"board": "proc-free-routes", "start": "s01", "rehearsal": True}]
+          and "Rehearsed 13 steps from s01 (pretend): 13 played by stand-ins, nothing left Nodach." in toast_txt
+          and "Last run: ✓ done · answered by Morami49" in s09
+          and "pretend" in s09 and "would ask Morami49 to do: \u201cIs the Groq key saved?\u201d; a stand-in answered yes" in s09 and "tool: other" in s09
+          and any("13 of 13 done" in t and "last rehearsal 2026-12-23" in t for t in boards)
+          and not writes and not o.errors)
+    return ok, f"sent={sent}, toast={toast_txt!r}, s09={s09[-400:]!r}, boards={boards}, writes={writes}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_rehearsal_mode_board_rehearse]
+
+
+async def s_rehearsal_mode_play_and_go(b):
+    """BQ-rehearsal-mode slice 2: on step 01 of the free-routes board Nowed clicks Rehearse, playing my steps. The hub
+    stops the rehearsal at step 01 (his) on a pretend ask, ASK-proc-free-routes-s01-r1. The note says so; the ask sits in
+    his My queue marked pretend; step 01 says the rehearsal waits for him to play it, with a button to the ask. Then, on
+    agent-demo's post step, Go for real, step by step asks the hub for a real run (step_by_step, no rehearsal), which
+    waits on his go: ASK-agent-demo-post-go1."""
+    H = canvas_boards_hub()
+    def add(e):
+        H["docs"].append({"doc_id": f"pg{len(H['docs'])}", "event": {"ts": "2026-12-23T17:00:00.000Z", "item": None, "branch": "main",
+            "author": {"id": "flow:runner", "label": "Flow runner (for Morami49)", "role": "agent"}, "via": "flow-runner", **e}})
+    def run(req):
+        if req.get("play_self"):
+            ask = "ASK-proc-free-routes-s01-r1"
+            add({"kind": "item.create", "body": {"id": ask, "type": "question", "status": "open", "title": "Rehearsal: Start the free-routes job?",
+                 "body": "Pretend (rehearsal of flow proc-free-routes): step s01 is yours to play.",
+                 "meta": {"pretend": True, "ask": {"board": "proc-free-routes", "step": "s01", "kind": "person", "who": "Morami49", "items": [], "rehearsal": True, "player": "Morami49"}}}})
+            res = {"board": "proc-free-routes", "start": "s01", "ok": True, "rehearsal": True, "pretend": True, "play_self": True, "waiting_on": ask,
+                   "steps": [{"id": "s01", "step": "person", "ok": True, "waiting": True, "ask": ask}] + [{"id": f"s{k:02d}", "step": "person", "waiting": True} for k in range(2, 14)]}
+        else:
+            ask = "ASK-agent-demo-post-go1"
+            add({"kind": "item.create", "body": {"id": ask, "type": "question", "status": "open", "title": "Go for real? Post to the lobby",
+                 "meta": {"urgent": True, "ask": {"board": "agent-demo", "step": "post", "kind": "post", "who": "", "items": [], "go": True, "would": "post 3 line(s) to LOBBY-agent-demo"}}}})
+            res = {"board": "agent-demo", "start": "post", "ok": True, "step_by_step": True, "waiting_on": ask, "steps": [{"id": "post", "step": "post", "ok": True, "waiting": True, "ask": ask}]}
+        add({"kind": "flow.run", "body": res})
+        return res
+    H["run"] = run
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await o.goto("http://hub.test/studio#/home/flow-proc-free-routes")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]').length === 13", 2800)
+    await open_ctl(o, "fs:s01")
+    await o.locator('[data-ctl="fs:s01"] [data-act="rehearse"][data-play]').click(); await o.wait_for_timeout(1800)
+    toast1 = await o.evaluate("[...document.querySelectorAll('.toast, #toast')].map(x => x.innerText).join(' ')")
+    await o.goto("http://hub.test/studio#/home/flow-proc-free-routes")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]').length === 13", 2800)
+    s01 = await open_ctl(o, "fs:s01")
+    await shot(o, "s_rehearsal_mode-3-waiting-to-play")
+    await o.evaluate("show('queue')"); await o.wait_for_timeout(400)
+    card = "#queueList li[data-q='ASK-proc-free-routes-s01-r1']"
+    pretend_in_queue = await o.locator(f"{card} [data-pretend]").count() == 1
+    if pretend_in_queue: await o.locator(card).scroll_into_view_if_needed(); await o.wait_for_timeout(200)
+    await shot(o, "s_rehearsal_mode-4-queue-pretend")
+    await o.goto("http://hub.test/studio#/home/flow-agent-demo")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]').length === 3", 2800)
+    await open_ctl(o, "fs:post")
+    await o.locator('[data-ctl="fs:post"] [data-act="gofor"]').click(); await o.wait_for_timeout(1800)
+    toast2 = await o.evaluate("[...document.querySelectorAll('.toast, #toast')].map(x => x.innerText).join(' ')")
+    await shot(o, "s_rehearsal_mode-5-go-for-real")
+    sent = H.get("runs", [])
+    ok = (sent == [{"board": "proc-free-routes", "start": "s01", "rehearsal": True, "play_self": True}, {"board": "agent-demo", "start": "post", "step_by_step": True}]
+          and "Rehearsal started from s01 (pretend), nothing left Nodach. Waiting for you to play s01 on ASK-proc-free-routes-s01-r1 (in My queue)." in toast1
+          and "Last rehearsal is waiting for you to play this step on ASK-proc-free-routes-s01-r1" in s01 and "Play it: open ASK-proc-free-routes-s01-r1" in s01
+          and pretend_in_queue
+          and "now waiting for your go on ASK-agent-demo-post-go1" in toast2 and not o.errors)
+    return ok, f"sent={sent}, toast1={toast1!r}, s01={s01[-300:]!r}, pretend_in_queue={pretend_in_queue}, toast2={toast2!r}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_rehearsal_mode_play_and_go]
 
 if __name__ == "__main__":
     asyncio.run(main())
