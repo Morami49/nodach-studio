@@ -181,7 +181,7 @@ fn mcp_initialize_list_and_tools() {
     assert!(handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), T0).is_none());
     let tools = handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), T0).unwrap();
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["hub_status", "read_events", "read_item", "hub_log", "read_private", "write_private", "write_private_batch", "send_invite", "link_sign_in", "read_profiles", "begin_answer", "end_answer", "resume", "read_claims", "in_flight", "ai_routing", "run_flow", "import_studio_events", "write_event", "what_can_i_do", "run_action"]);
+    assert_eq!(names, ["hub_status", "read_events", "read_item", "hub_log", "read_private", "write_private", "write_private_batch", "send_invite", "link_sign_in", "read_profiles", "begin_answer", "end_answer", "resume", "read_claims", "in_flight", "ai_routing", "run_flow", "rehearse_flow", "import_studio_events", "write_event", "what_can_i_do", "run_action"]);
 
     let call = |hub: &mut Hub, name: &str, args: Value| handle(hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}}), T0 + 60_000).unwrap()["result"].clone();
     // BQ-ai-model-port: the routing table anyone can read; Claude off until SET-ai-routing turns it on
@@ -651,4 +651,24 @@ fn connector_flows_refuse_bad_shapes_and_non_owners() {
     // running needs the hub Worker (network); this copy says so instead of pretending
     let r = flow_call(&mut hub, "Morami49", "run_flow", json!({"board": "agent-demo", "start": "items"}));
     assert!(r["structuredContent"]["error"].as_str().unwrap().contains("hub Worker"), "{r}");
+}
+
+/// F-wh-261223-rehearsal-arg-dropped (540b a): rehearsing has a tool of its own that can only rehearse, so a chat
+/// whose tool list predates it fails loudly ("no such tool") instead of quietly running for real.
+#[test]
+fn rehearsal_mode_rehearse_flow_tool_can_only_rehearse() {
+    let mut hub = Hub::new();
+    let key = KeyPair::from_seed([7; 32]);
+    let tools = handle(&mut hub, "Morami49", &key, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), T0).unwrap();
+    let list = tools["result"]["tools"].as_array().unwrap();
+    let t = |n: &str| list.iter().find(|t| t["name"] == n).unwrap().clone();
+    let rf = t("rehearse_flow");
+    let props: Vec<&str> = rf["inputSchema"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+    assert!(props.contains(&"start") && props.contains(&"play_self"));
+    assert!(!props.contains(&"rehearsal") && !props.contains(&"step_by_step"), "nothing in it can turn a rehearsal into a real run: {props:?}");
+    assert!(rf["description"].as_str().unwrap().contains("can only ever rehearse"));
+    assert!(t("run_flow")["description"].as_str().unwrap().contains("To rehearse, use rehearse_flow"));
+    // this copy of the hub can't run flows, and says so for both
+    let r = flow_call(&mut hub, "Morami49", "rehearse_flow", json!({"board": "b", "start": "s"}));
+    assert!(r["structuredContent"]["error"].as_str().unwrap().contains("rehearse_flow runs on the hub Worker"), "{r}");
 }

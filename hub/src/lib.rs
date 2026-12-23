@@ -1018,6 +1018,8 @@ impl Record {
         if let Some(sl) = slot { summary["slot"] = serde_json::json!(sl); }
         if rehearsal { summary["rehearsal"] = serde_json::json!(true); summary["pretend"] = serde_json::json!(true); }
         if rehearsal && play_self { summary["play_self"] = serde_json::json!(true); }
+        // F-wh-261223-rehearsal-arg-dropped: every run says which options it ran with, so a caller can see a dropped one
+        summary["options"] = serde_json::json!({"rehearsal": rehearsal, "play_self": rehearsal && play_self, "step_by_step": step_by_step});
         if step_by_step { summary["step_by_step"] = serde_json::json!(true); }
         let _ = self.runner_write("flow.run", None, summary.clone(), login, now);
         self.usage_notices(now);
@@ -1874,13 +1876,15 @@ impl Record {
                         self.log(now, "/mcp", &tool, "ok", &login);
                         let v = self.read_log(limit)?;
                         Some(serde_json::json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": v.to_string()}], "structuredContent": v, "isError": false}}))
-                    } else if tool == "run_flow" && m.get("id").is_some() {
-                        // BQ-connector-flows (442a a): an agent runs a flow the way Studio's Run button does, owners only
+                    } else if (tool == "run_flow" || tool == "rehearse_flow") && m.get("id").is_some() {
+                        // BQ-connector-flows (442a a): an agent runs a flow the way Studio's Run button does, owners only.
+                        // F-wh-261223-rehearsal-arg-dropped: rehearse_flow can only rehearse, whatever arguments arrive
                         let args = m.pointer("/params/arguments").cloned().unwrap_or_default();
                         let board = args.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
                         let start = args.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let ab = |k: &str| args.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
-                        let opts = RunOpts { rehearsal: ab("rehearsal"), play_self: ab("play_self"), step_by_step: ab("step_by_step") };
+                        let opts = if tool == "rehearse_flow" { RunOpts { rehearsal: true, play_self: ab("play_self"), step_by_step: false } }
+                                   else { RunOpts { rehearsal: ab("rehearsal"), play_self: ab("play_self"), step_by_step: ab("step_by_step") } };
                         let owner = self.hub.borrow().as_ref().unwrap().access().is_owner(&login);
                         let v = if !owner {
                             mcp::tool_result(serde_json::json!({"error": "running flows is for owners for now", "refused": true}), true)
