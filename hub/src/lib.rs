@@ -147,6 +147,14 @@ fn json_status(v: &serde_json::Value, status: u16) -> Result<Response> {
     Ok(Response::ok(v.to_string())?.with_status(status).with_headers(h))
 }
 
+/// A JSON answer whose text is already made (BQ-first-visit-speed: Studio's event pages).
+fn json_text(text: String, status: u16) -> Result<Response> {
+    let h = Headers::new();
+    h.set("content-type", "application/json")?;
+    h.set("cache-control", "no-store")?;
+    Ok(Response::ok(text)?.with_status(status).with_headers(h))
+}
+
 fn page(title: &str, msg: &str, status: u16) -> Result<Response> {
     let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     Ok(Response::from_html(format!(
@@ -1657,8 +1665,9 @@ impl Record {
                     }
                     (Method::Get, "/studio/api/events", Some(l)) => {
                         let q = |k: &str| url.query_pairs().find(|(a, _)| a == k).and_then(|(_, v)| v.parse::<usize>().ok());
-                        let (events, next, total, _) = self.hub.borrow().as_ref().unwrap().studio_events_for(&l, q("after").unwrap_or(0), q("limit").unwrap_or(500).clamp(1, 2000), now);
-                        json_status(&serde_json::json!({"events": events, "next": next, "total": total}), 200)?
+                        // BQ-first-visit-speed: the page is joined from events built once and verdicts kept per login
+                        let text = self.hub.borrow().as_ref().unwrap().studio_page_json(&l, q("after").unwrap_or(0), q("limit").unwrap_or(500).clamp(1, 2000), now);
+                        json_text(text, 200)?
                     }
                     (Method::Post, "/studio/api/run", Some(l)) => {
                         if !self.hub.borrow().as_ref().unwrap().access().is_owner(&l) {

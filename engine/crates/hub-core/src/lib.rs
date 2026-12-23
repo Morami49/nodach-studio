@@ -96,7 +96,46 @@ pub struct Hub {
     /// BQ-load-comb: the approvals fold, kept the same way (keyed by the record's length and the confirm key), so
     /// Studio's approvals reads no longer refold the whole record in front of its event pages.
     approvals_cache: std::cell::RefCell<Option<(usize, [u8; 32], approvals::State)>>,
+    /// BQ-first-visit-speed: every Studio-shaped event built once (see Built), instead of once per page.
+    built: std::cell::RefCell<Built>,
+    /// BQ-first-visit-speed: each login's read verdicts over `built`, kept between requests (see Seen).
+    seen: std::cell::RefCell<HashMap<String, Seen>>,
 }
+
+/// BQ-first-visit-speed: the record's Studio-shaped events as `{doc_id, event}`, built once each, in record order,
+/// with each one's place in the record and its JSON text. The record only grows (facts are only ever appended), so a
+/// new fact is built and appended; nothing built before changes.
+#[derive(Default)]
+struct Built {
+    /// how many facts of the record have been looked at
+    facts: usize,
+    /// for each doc, its fact's place in the record (ascending)
+    pos: Vec<usize>,
+    docs: Vec<Value>,
+    /// each doc as JSON text, so a page is joined, not serialised again
+    text: Vec<String>,
+}
+
+impl Built {
+    /// The docs whose facts sit in [start, end) of the record.
+    fn range(&self, start: usize, end: usize) -> (usize, usize) {
+        (self.pos.partition_point(|&p| p < start), self.pos.partition_point(|&p| p < end))
+    }
+}
+
+/// BQ-first-visit-speed: one login's verdict on every built doc. Kept only while the answer can't have changed: the
+/// same record length (a new event, e.g. a grant, can change who sees older ones), the same owners, and a clock inside
+/// [from, to), the span where no support access opens or closes (114b a), so the clock is still judged per request.
+struct Seen {
+    facts: usize,
+    owners: Vec<String>,
+    from: i64,
+    to: i64,
+    visible: Vec<bool>,
+}
+
+/// How many logins' verdicts are kept at once; past this the kept verdicts are dropped and rebuilt as needed.
+const SEEN_LOGINS: usize = 256;
 
 impl Hub {
     pub fn new() -> Self {
@@ -200,14 +239,77 @@ impl Hub {
     /// Studio events, e.g. a key's identity fact). Serves the connector's `read_events` and Studio served
     /// by the hub (D-171), so both see exactly the same record.
     pub fn studio_events(&self, after: usize, limit: usize) -> (Vec<Value>, usize, usize, usize) {
-        let page = self.pull(after, limit);
-        let docs: Vec<Value> = page.events.iter().filter_map(|e| match e.u.kind.as_str() {
-            k if k == IMPORT_KIND => Some(json!({"doc_id": e.u.body.get("doc_id"), "event": e.u.body.get("event")})),
-            k if k == WRITE_KIND => Some(json!({"doc_id": studio_doc_id(&e.id), "event": e.u.body})),
-            _ => None,
-        }).collect();
-        let skipped = page.events.len() - docs.len();
-        (docs, page.next, page.total, skipped)
+        let (lo, hi, next, total, skipped) = self.page(after, limit);
+        (self.built.borrow().docs[lo..hi].to_vec(), next, total, skipped)
+    }
+
+    /// BQ-first-visit-speed: build any facts added since the last call (see Built).
+    fn build(&self) {
+        let total = self.store.order.len();
+        let mut b = self.built.borrow_mut();
+        if b.facts > total { *b = Built::default(); } // never happens (the record only grows); rebuild if it ever did
+        for i in b.facts..total {
+            let e = &self.store.events[&self.store.order[i]];
+            let d = match e.u.kind.as_str() {
+                k if k == IMPORT_KIND => json!({"doc_id": e.u.body.get("doc_id"), "event": e.u.body.get("event")}),
+                k if k == WRITE_KIND => json!({"doc_id": studio_doc_id(&e.id), "event": e.u.body}),
+                _ => continue,
+            };
+            b.text.push(d.to_string());
+            b.pos.push(i);
+            b.docs.push(d);
+        }
+        b.facts = total;
+    }
+
+    /// The built docs of one page, as (first doc, end doc, next cursor, total, facts skipped as not Studio events).
+    fn page(&self, after: usize, limit: usize) -> (usize, usize, usize, usize, usize) {
+        self.build();
+        let total = self.store.order.len();
+        let start = after.min(total);
+        let end = start.saturating_add(limit.max(1)).min(total); // F-46: never overflow, whatever limit is asked
+        let (lo, hi) = self.built.borrow().range(start, end);
+        (lo, hi, end, total, (end - start) - (hi - lo))
+    }
+
+    /// BQ-first-visit-speed: make sure `login`'s verdicts are kept for this record, these owners and this clock.
+    fn ensure_seen(&self, login: &str, now: i64) {
+        self.build();
+        let facts = self.store.order.len();
+        if let Some(s) = self.seen.borrow().get(login) {
+            if s.facts == facts && s.owners == self.owners && s.from <= now && now < s.to { return; }
+        }
+        let acc = self.access_at(Some(now));
+        let (from, to) = acc.clock_window(now);
+        let visible = self.built.borrow().docs.iter().map(|d| d.get("event").is_some_and(|e| acc.visible(login, e))).collect();
+        let mut seen = self.seen.borrow_mut();
+        if seen.len() >= SEEN_LOGINS && !seen.contains_key(login) { seen.clear(); }
+        seen.insert(login.to_string(), Seen { facts, owners: self.owners.clone(), from, to, visible });
+    }
+
+    /// The built docs of one page that `login` may see at `now`, as indexes into `built`, with (next, total, skipped).
+    fn visible_page(&self, login: &str, after: usize, limit: usize, now: i64) -> (Vec<usize>, usize, usize, usize) {
+        let (lo, hi, next, total, skipped) = self.page(after, limit);
+        self.ensure_seen(login, now);
+        let seen = self.seen.borrow();
+        let v = &seen[login].visible;
+        ((lo..hi).filter(|&i| v[i]).collect(), next, total, skipped)
+    }
+
+    /// BQ-first-visit-speed: one page as Studio's /studio/api/events answers it, `{"events":[...],"next":N,"total":T}`,
+    /// joined from each doc's kept JSON text. Exactly the text of `json!({"events", "next", "total"})` over
+    /// studio_events_for, without building or serialising any event again.
+    pub fn studio_page_json(&self, login: &str, after: usize, limit: usize, now: i64) -> String {
+        let (idx, next, total, _) = self.visible_page(login, after, limit, now);
+        let b = self.built.borrow();
+        let mut out = String::with_capacity(32 + idx.iter().map(|&i| b.text[i].len() + 1).sum::<usize>());
+        out.push_str("{\"events\":[");
+        for (n, &i) in idx.iter().enumerate() {
+            if n > 0 { out.push(','); }
+            out.push_str(&b.text[i]);
+        }
+        out.push_str(&format!("],\"next\":{next},\"total\":{total}}}"));
+        out
     }
 
     /// Accounts, profiles, item ownership and connections (I2), folded from every Studio-shaped event in order.
@@ -296,11 +398,12 @@ impl Hub {
 
     /// One page of the shared record as `login` may see it: same cursor and total, members get only what's theirs.
     /// 114b a: the hub owner too is filtered inside teamspaces (membership, shares, or a support access open at `now`).
+    /// BQ-first-visit-speed: the events are built once and each login's verdicts kept (see Built and Seen), with the
+    /// clock still judged on every call.
     pub fn studio_events_for(&self, login: &str, after: usize, limit: usize, now: i64) -> (Vec<Value>, usize, usize, usize) {
-        let (docs, next, total, skipped) = self.studio_events(after, limit);
-        let acc = self.access_at(Some(now));
-        let mine: Vec<Value> = docs.into_iter().filter(|d| d.get("event").map(|e| acc.visible(login, e)).unwrap_or(false)).collect();
-        (mine, next, total, skipped)
+        let (idx, next, total, skipped) = self.visible_page(login, after, limit, now);
+        let b = self.built.borrow();
+        (idx.into_iter().map(|i| b.docs[i].clone()).collect(), next, total, skipped)
     }
 
     /// The resume digest for `login`: active rules, open questions, latest replies (see digest.rs).
