@@ -53,3 +53,76 @@ fn rehearsal_mode_samples_come_from_real_runs_only() {
     assert!(s.get("x").is_none(), "a failed step's sample isn't used");
     assert!(flows::last_samples(evs.iter(), "other").is_empty());
 }
+
+// ------------------------------------------------------------------ slice 2: play your own steps; go for real step by step
+fn ev(kind: &str, item: Option<&str>, body: Value, who: &str) -> Value {
+    json!({"ts": "2026-12-23T16:00:00.000Z", "kind": kind, "item": item, "body": body, "branch": "main", "author": {"id": format!("github:{who}")}})
+}
+fn flow_node(id: &str, step: &str, config: Value) -> Value {
+    ev("flow.node", None, json!({"board": "b", "id": id, "step": step, "title": format!("{id} title"), "config": config}), "Morami49")
+}
+fn owner(l: &str) -> bool { l.eq_ignore_ascii_case("Morami49") }
+
+#[test]
+fn rehearsal_mode_pretend_asks_never_cross_real_ones() {
+    use flows::{AskKind, Hold};
+    let mut evs = vec![flow_node("s9", "person", json!({"who": "Morami49", "ask": "Get a free Groq key", "carry_on": "manual"}))];
+    let node = flows::fold(evs.iter(), "b").nodes["s9"].clone();
+    let me = AskKind::Rehearsal { player: "Morami49".into() };
+    // a rehearsal opens its own pretend ask, marked so everywhere
+    let Hold::Ask { id, body } = flows::hold_as(evs.iter(), &owner, "b", &node, &[json!({"a": 1})], &me) else { panic!() };
+    assert_eq!(id, "ASK-b-s9-r1");
+    assert!(body["title"].as_str().unwrap().starts_with("Rehearsal: Get a free Groq key"));
+    assert_eq!((body["meta"]["pretend"].as_bool(), body["meta"]["ask"]["rehearsal"].as_bool(), body["meta"]["ask"]["player"].as_str()), (Some(true), Some(true), Some("Morami49")));
+    evs.push(ev("item.create", None, body, "flow:runner"));
+    // agreed: the rehearsal goes on; a real run at the same step still asks for real
+    evs.push(ev("status", Some("ASK-b-s9-r1"), json!({"status": "agreed"}), "Morami49"));
+    assert!(matches!(flows::hold_as(evs.iter(), &owner, "b", &node, &[], &me), Hold::Pass { .. }));
+    let Hold::Ask { id, .. } = flows::hold(evs.iter(), &owner, "b", &node, &[]) else { panic!("a pretend yes must not let a real run through") };
+    assert_eq!(id, "ASK-b-s9-1");
+    assert!(flows::answered_asks(evs.iter(), &owner).is_empty(), "the real carry-on ignores pretend asks");
+    // the hourly carry-on goes on with the rehearsal as its player, even though the step is carry_on manual
+    let more = flows::answered_rehearsal_asks(evs.iter(), &owner);
+    assert_eq!(more, vec![("b".to_string(), "s9".to_string(), AskKind::Rehearsal { player: "Morami49".into() })]);
+    // and a real yes never answers a rehearsal
+    let mut evs2 = vec![evs[0].clone(), ev("item.create", None, json!({"id": "ASK-b-s9-1", "type": "question", "meta": {"ask": {"board": "b", "step": "s9"}}}), "flow:runner"),
+                        ev("status", Some("ASK-b-s9-1"), json!({"status": "agreed"}), "Morami49")];
+    assert!(matches!(flows::hold_as(evs2.iter(), &owner, "b", &node, &[], &me), Hold::Ask { .. }));
+    evs2.clear();
+}
+
+#[test]
+fn rehearsal_mode_who_plays_and_what_go_quotes() {
+    let node = |step: &str, c: Value| Node { id: "x".into(), step: step.into(), title: "t".into(), config: c };
+    assert!(flows::plays_self(&node("person", json!({"who": "morami49"})), "Morami49"));
+    assert!(flows::plays_self(&node("approval", json!({})), "Morami49"));
+    assert!(!flows::plays_self(&node("person", json!({"who": "nassar"})), "Morami49"));
+    assert!(!flows::plays_self(&node("person", json!({"acts": "agent"})), "Morami49"), "an agent's step is never played by a person");
+    assert!(!flows::plays_self(&node("post", json!({})), "Morami49"));
+    let evs = vec![
+        ev("flow.run", None, json!({"board": "b", "rehearsal": true, "steps": [{"id": "p", "stand_in": {"would": "post 4 line(s) to LOBBY-income"}}]}), "flow:runner"),
+        ev("flow.run", None, json!({"board": "b", "steps": [{"id": "p", "stand_in": {"would": "a real run never says this"}}]}), "flow:runner"),
+    ];
+    assert_eq!(flows::last_would(evs.iter(), "b").get("p").map(String::as_str), Some("post 4 line(s) to LOBBY-income"));
+}
+
+#[test]
+fn rehearsal_mode_go_for_real_needs_an_owner() {
+    use flows::{AskKind, Hold};
+    let mut evs = vec![flow_node("p", "post", json!({"item": "LOBBY-income", "text": "{{t}}"}))];
+    let node = flows::fold(evs.iter(), "b").nodes["p"].clone();
+    let go = AskKind::Go { would: "post 4 line(s) to LOBBY-income".into() };
+    let Hold::Ask { id, body } = flows::hold_as(evs.iter(), &owner, "b", &node, &[json!({"t": "x"})], &go) else { panic!() };
+    assert_eq!(id, "ASK-b-p-go1");
+    assert!(body["title"].as_str().unwrap().starts_with("Go for real?"));
+    assert!(body["body"].as_str().unwrap().contains("would post 4 line(s) to LOBBY-income"), "{body}");
+    evs.push(ev("item.create", None, body, "flow:runner"));
+    // a non-owner's yes doesn't count; an owner's does, and the carry-on picks it up
+    evs.push(ev("status", Some("ASK-b-p-go1"), json!({"status": "agreed"}), "nassar"));
+    assert!(matches!(flows::hold_as(evs.iter(), &owner, "b", &node, &[], &go), Hold::Wait { .. }));
+    assert!(flows::answered_rehearsal_asks(evs.iter(), &owner).is_empty());
+    evs.push(ev("status", Some("ASK-b-p-go1"), json!({"status": "agreed"}), "Morami49"));
+    let Hold::Pass { items, .. } = flows::hold_as(evs.iter(), &owner, "b", &node, &[], &go) else { panic!() };
+    assert_eq!(items, vec![json!({"t": "x"})], "the step runs on the items the go-ask held");
+    assert!(matches!(flows::answered_rehearsal_asks(evs.iter(), &owner)[0].2, AskKind::Go { .. }));
+}
