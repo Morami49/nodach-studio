@@ -4970,6 +4970,32 @@ async def s_rehearsal_mode_play_and_go(b):
 
 SCENARIOS += [s_rehearsal_mode_play_and_go]
 
+
+async def s_rehearsal_mode_pretend_ask_on_top(b):
+    """BQ-rehearsal-mode (543a, 23 Dec): Nowed clicked Rehearse, playing my steps and opened My queue, but it lists
+    oldest first, so the pretend ask for step 01 sat below every open question back to November. A pretend ask now
+    comes first, under anything urgent, and the older questions keep their order after it."""
+    H = canvas_boards_hub()
+    def add(ts, body):
+        H["docs"].append({"doc_id": f"pa{len(H['docs'])}", "event": {"ts": ts, "item": None, "branch": "main", "kind": "item.create",
+            "author": {"id": "github:Morami49", "label": "Morami49", "role": "owner"}, "body": body}})
+    add("2026-11-04T10:00:00.000Z", {"id": "Q-old-one", "type": "question", "status": "open", "title": "An old question", "refs": []})
+    add("2026-11-05T10:00:00.000Z", {"id": "Q-old-two", "type": "question", "status": "open", "title": "Another old question", "refs": []})
+    add("2026-12-23T17:03:25.000Z", {"id": "ASK-proc-free-routes-s01-r1", "type": "question", "status": "open", "title": "Rehearsal: Start the free-routes job?",
+        "body": "Pretend (rehearsal of flow proc-free-routes): step s01 is yours to play.",
+        "meta": {"pretend": True, "ask": {"board": "proc-free-routes", "step": "s01", "kind": "person", "who": "Morami49", "items": [], "rehearsal": True, "player": "Morami49"}}})
+    add("2026-12-23T17:04:00.000Z", {"id": "Q-urgent-now", "type": "question", "status": "open", "title": "Something urgent", "refs": [], "meta": {"urgent": True}})
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await o.evaluate("show('queue')"); await o.wait_for_timeout(500)
+    order = await o.evaluate("[...document.querySelectorAll('#queueList li[data-q]')].map(li => li.dataset.q)")
+    await shot(o, "s_rehearsal_mode-6-pretend-ask-on-top")
+    pick = [q for q in order if q in ("Q-urgent-now", "ASK-proc-free-routes-s01-r1", "Q-old-one", "Q-old-two")]
+    ok = pick == ["Q-urgent-now", "ASK-proc-free-routes-s01-r1", "Q-old-one", "Q-old-two"] and order[:2] == pick[:2] and not o.errors
+    return ok, f"order={order[:6]}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_rehearsal_mode_pretend_ask_on_top]
+
 if __name__ == "__main__":
     asyncio.run(main())
 
