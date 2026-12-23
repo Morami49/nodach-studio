@@ -1,0 +1,24 @@
+{
+  "job": "PROC-build-free-routes",
+  "run": 1,
+  "source": "record only",
+  "board": "proc-free-routes",
+  "start": "2026-12-11T16:47Z",
+  "end": "2026-12-13T07:25Z",
+  "elapsed_h": 38.6,
+  "steps": [
+    {"step": "s01", "node": "PROC-build-free-routes-01", "start": {"item": "R-261211-427", "ts": "2026-12-11T16:47:02.106Z"}, "end": {"item": "R-261211-427", "ts": "2026-12-11T17:12:43.590Z"}},
+    {"step": "s02", "node": "PROC-build-free-routes-02", "start": {"item": "BRIEF-261211-free-routes", "ts": "2026-12-11T17:12:52.768Z"}},
+    {"step": "s03", "node": "PROC-build-free-routes-03", "start": {"item": "BRIEF-261211-free-routes", "ts": "2026-12-12T01:47:24.956Z"}},
+    {"step": "s04", "node": "PROC-build-free-routes-04", "start": {"item": "BRIEF-261211-free-routes", "ts": "2026-12-12T01:51:40.983Z"}},
+    {"step": "s05", "node": "PROC-build-free-routes-05", "start": {"item": "BRIEF-261211-free-routes", "ts": "2026-12-12T01:51:40.983Z"}, "end": {"item": "BRIEF-261211-free-routes", "ts": "2026-12-12T02:29:45.515Z"}},
+    {"step": "s06", "node": "PROC-build-free-routes-06", "start": {"item": "BRIEF-261211-free-routes", "ts": "2026-12-12T02:29:45.515Z"}},
+    {"step": "s07", "node": "PROC-build-free-routes-07", "start": {"item": "BQ-ai-free-routes", "ts": "2026-12-12T02:29:51.064Z"}},
+    {"step": "s08", "node": "PROC-build-free-routes-08", "start": {"item": "R-261212-435", "ts": "2026-12-12T02:29:54.097Z"}},
+    {"step": "s09", "node": "PROC-build-free-routes-09", "start": {"item": "PROC-build-free-routes-09", "ts": "2026-12-12T16:59:52.319Z"}},
+    {"step": "s10", "node": "PROC-build-free-routes-10", "start": {"item": "PROC-build-free-routes-10", "ts": "2026-12-12T16:59:55.925Z"}, "end": {"item": "PROC-build-free-routes-10", "ts": "2026-12-12T17:13:41.098Z"}},
+    {"step": "s11", "node": "PROC-build-free-routes-11", "start": {"item": "PROC-build-free-routes-11", "ts": "2026-12-12T17:13:43.784Z"}},
+    {"step": "s12", "node": "PROC-build-free-routes-12", "start": {"item": "PROC-build-free-routes-12", "ts": "2026-12-12T18:20:47.851Z"}},
+    {"step": "s13", "node": "PROC-build-free-routes-13", "start": {"item": "PROC-build-free-routes-13", "ts": "2026-12-12T18:20:51.812Z"}, "end": {"item": "PROC-build-free-routes-13", "ts": "2026-12-13T07:25:15.103Z"}}
+  ]
+}
