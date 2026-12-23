@@ -4609,6 +4609,153 @@ async def s_canvas_boards_flows_planet(b):
 SCENARIOS += [s_canvas_boards_flows_planet]
 
 
+# ---------------------------------------------------------------- BQ-job-replay slice 1 (482b a): a replay read from the record
+def job_replay_hub():
+    """canvas_boards_hub plus what the record holds for the free-routes job of 11-13 Dec: the reply Nowed answered, the
+    Brief and its reports, the 13 step nodes (PROC-build-free-routes-NN) with their status events, two would-have-helped
+    findings, and REPLAY-build-free-routes-1 with the same meta.replay production holds (fixtures/replay_free_routes_1.json)."""
+    H = canvas_boards_hub()
+    rp = json.loads((Path(__file__).parent / "fixtures" / "replay_free_routes_1.json").read_text())
+    n = [0]
+    def add(ts, kind, item, body, who="Morami49"):
+        n[0] += 1
+        H["docs"].append({"doc_id": f"jr{n[0]}", "event": {"ts": ts, "kind": kind, "item": item, "body": body, "branch": "main",
+                                                            "author": {"id": f"github:{who}", "label": who, "role": "owner"}}})
+    add("2026-12-11T16:46:57.256Z", "item.create", None, {"id": "BQ-ai-free-routes", "type": "build", "title": "AI port: free routes first", "status": "queued", "refs": []})
+    add("2026-12-11T16:47:02.106Z", "item.create", None, {"id": "R-261211-427", "type": "reply", "title": "No paid AI keys; free routes queued", "status": "open", "refs": []})
+    add("2026-12-11T17:12:43.590Z", "answer", "R-261211-427", {"code": "427a a", "text": "Next AI step: free routes."})
+    add("2026-12-11T17:12:52.768Z", "item.create", None, {"id": "BRIEF-261211-free-routes", "type": "brief", "title": "AI port: free routes", "status": "open", "refs": []})
+    add("2026-12-12T01:47:24.956Z", "comment", "BRIEF-261211-free-routes", {"text": "Step 1 done: terms checked."})
+    add("2026-12-12T01:51:40.983Z", "comment", "BRIEF-261211-free-routes", {"text": "Step 2 done: adapters built and tested."})
+    add("2026-12-12T02:29:45.515Z", "comment", "BRIEF-261211-free-routes", {"text": "Step 3 done: PR #133 opened, CI set run."})
+    add("2026-12-12T02:29:51.064Z", "comment", "BQ-ai-free-routes", {"text": "Built in PR #133. Review page linked."})
+    add("2026-12-12T02:29:54.097Z", "item.create", None, {"id": "R-261212-435", "type": "reply", "title": "Free AI routes built (PR #133, hold)", "status": "open", "refs": []})
+    actors = {1: ("Nowed (person)", "outside", "a go in a chat"), 9: ("Nowed (person)", "outside", "a key copied by hand"),
+              10: ("Nowed (person)", "outside", "two values copied by hand"), 11: ("Nowed (person)", "outside", "GitHub Actions puts them on both Workers"),
+              12: ("Nowed (person), then GitHub Actions", "outside", "new hubs with the adapters"), 13: ("Nowed or Claude (435b)", "inside", "the process ends: free routes live")}
+    for k in range(1, 14):
+        actor, where, hand = actors.get(k, ("Claude Code (agent)", "inside" if k in (2, 8) else "outside", f"what step {k} made"))
+        add(f"2026-12-12T16:40:{k:02d}.000Z", "item.create", None, {"id": f"PROC-build-free-routes-{k:02d}", "type": "story", "title": f"{k:02d} step {k}", "status": "open",
+            "refs": ["PROC-build-free-routes"], "meta": {"step": {"actor": actor, "where": where, "handoff": hand, "n": k, "tool": "GitHub" if k in (11, 12) else "the hub"}}})
+    add("2026-12-12T16:59:52.319Z", "status", "PROC-build-free-routes-09", {"status": "done", "text": "Nowed copied the Groq key."})
+    add("2026-12-12T16:59:55.925Z", "comment", "PROC-build-free-routes-10", {"text": "In progress: Nowed is on Cloudflare's Create token screen."})
+    add("2026-12-12T17:13:41.098Z", "status", "PROC-build-free-routes-10", {"status": "done"})
+    add("2026-12-12T17:13:43.784Z", "status", "PROC-build-free-routes-11", {"status": "done"})
+    add("2026-12-12T18:20:47.851Z", "status", "PROC-build-free-routes-12", {"status": "done", "text": "#133 merged."})
+    add("2026-12-12T18:20:51.812Z", "comment", "PROC-build-free-routes-13", {"text": "Switched on; first calls come from the 07:01 schedule."})
+    add("2026-12-13T07:25:15.103Z", "status", "PROC-build-free-routes-13", {"status": "done"})
+    add("2026-12-13T14:47:29.492Z", "item.create", None, {"id": "REPLAY-build-free-routes-1", "type": "story", "status": "open",
+        "title": "Replay 1 of the free-routes job, from the record", "body": "Timeline (UTC), written by hand on 13 Dec.", "refs": ["PROC-build-free-routes"],
+        "meta": {"replay": {k: v for k, v in rp.items() if k != "steps"}}})
+    add("2026-12-13T14:47:32.506Z", "item.create", None, {"id": "F-wh-261213-switch-on-wait", "type": "finding", "status": "fixed", "meta": {"kind": "would-have-helped"},
+        "title": "Would have helped: on for 12.7 hours before any call", "refs": ["PROC-build-free-routes-13", "REPLAY-build-free-routes-1"]})
+    add("2026-12-13T14:47:35.445Z", "item.create", None, {"id": "F-wh-261213-staging-loop", "type": "finding", "status": "open", "meta": {"kind": "would-have-helped"},
+        "title": "Would have helped: four replies on whether to use staging", "refs": ["REPLAY-build-free-routes-1"]})
+    # slice 1 adds the step map to the replay as one edit, the way production gets it
+    add("2026-12-18T20:00:00.000Z", "item.edit", "REPLAY-build-free-routes-1", {"meta": {"replay": rp}})
+    return H
+
+
+async def s_job_replay_report_from_record(b):
+    """BQ-job-replay slice 1 (482b a): Nowed opens the free-routes board (#/home/flow-proc-free-routes). Under its 13
+    steps sits REPLAY-build-free-routes-1. Opened, it reads the job from the record only: 11 Dec 16:47 to 13 Dec 07:25
+    (38.6 h), 13 steps and all 17 times found; the longest waits named (14.5 h between 08 and 09, waiting on Nowed;
+    13.1 h inside 13; 8.6 h between 02 and 03); three person-agent hand-offs; where each step happened; each time opens
+    the item it came from. The would-have-helped note on step 13 shows on that step, the one tied to no step shows below.
+    Step 09's own card says when it ran in the replay. The REPLAY item's side panel shows the same report. A time whose
+    event isn't on the record is never shown. Nothing is written."""
+    H = job_replay_hub(); before = len(H["docs"])
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await o.goto("http://hub.test/studio#/home/flow-proc-free-routes")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"rp:\"]').length === 1", 2800)
+    rp_nodes = await o.evaluate("[...document.querySelectorAll('.react-flow__node[data-id^=\"rp:\"]')].map(x => x.dataset.id + ' | ' + x.innerText.replace(/\\n/g, ' | '))")
+    await shot(o, "s_job_replay-1-board-with-replay")
+    body = await open_ctl(o, "rp:REPLAY-build-free-routes-1")
+    addr = await o.evaluate("location.hash")
+    longest = await o.evaluate("[...document.querySelectorAll('[data-replay-longest] li')].map(x => x.innerText)")
+    hand = await o.evaluate("[...document.querySelectorAll('[data-replay-handoffs] li')].map(x => x.innerText)")
+    await shot(o, "s_job_replay-2-report-open")
+    await o.locator('[data-ctl="rp:REPLAY-build-free-routes-1"] [data-replay-steps] summary').click(); await o.wait_for_timeout(500)
+    s13 = await o.inner_text('[data-ctl="rp:REPLAY-build-free-routes-1"] [data-replay-step="s13"]')
+    s09 = await o.inner_text('[data-ctl="rp:REPLAY-build-free-routes-1"] [data-replay-step="s09"]')
+    await shot(o, "s_job_replay-2b-steps-open")
+    await o.locator('[data-ctl="rp:REPLAY-build-free-routes-1"] [data-replay-step="s10"] [data-ask="PROC-build-free-routes-10"]').first.click(); await o.wait_for_timeout(900)
+    opened = await o.evaluate("S.sel")
+    # step 09's own card on the board says when it ran in the replay
+    await o.goto("http://hub.test/studio#/home/flow-proc-free-routes")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]').length === 13", 2000)
+    step9 = await open_ctl(o, "fs:s09")
+    await shot(o, "s_job_replay-3-step-nine")
+    # a ref whose event isn't on the record shows as missing, never as a time
+    miss = await o.evaluate("""(() => { const m = replayModel({id:'X', meta:{replay:{board:'proc-free-routes', steps:[{step:'s01', node:'PROC-build-free-routes-01',
+        start:{item:'R-261211-427', ts:'2026-12-11T16:47:02.106Z'}, end:{item:'R-261211-427', ts:'2026-12-11T18:00:00.000Z'}}]}}});
+        return [m.found, m.refs, m.rows[0].end, m.rows[0].missing.length]; })()""")
+    # the REPLAY item's own panel shows the same report
+    await o.evaluate("select('REPLAY-build-free-routes-1')"); await o.wait_for_timeout(900)
+    panel = await o.evaluate("(document.querySelector('#insp [data-replay]') || {}).innerText || ''")
+    await shot(o, "s_job_replay-4-item-panel")
+    ok = (len(rp_nodes) == 1 and "REPLAY · 38.6 h · from the record" in rp_nodes[0]
+          and "11 Dec 16:47 → 13 Dec 07:25: 38.6 h" in body and "13 steps" in body and "3 hand-offs" in body
+          and "17 of 17 times found" in body and "not found on the record" not in body
+          and len(longest) == 3 and longest[0].startswith("14.5 h between 08 and 09: waiting on Nowed (person)")
+          and longest[1].startswith("13.1 h inside 13") and longest[2].startswith("8.6 h between 02 and 03")
+          and len(hand) == 3 and hand[0].startswith("01 → 02: person to agent") and hand[1].startswith("08 → 09: agent to person") and hand[2].startswith("12 → 13: person to agent")
+          and "F-wh-261213-switch-on-wait" in s13 and "took 13.1 h" in s13
+          and "12 Dec 16:59 (one event)" in s09 and "waited 14.5 h before it" in s09 and "where: other, outside Nodach" in s09
+          and "Would have helped, not tied to a step: F-wh-261213-staging-loop" in body
+          and addr == "#/home/flow-proc-free-routes/rp%3AREPLAY-build-free-routes-1" and opened == "PROC-build-free-routes-10"
+          and "In REPLAY-build-free-routes-1: 12 Dec 16:59 (one event on the record) · waited 14.5 h before it" in step9
+          and miss == [1, 2, None, 1] and "17 of 17 times found" in panel and "14.5 h between 08 and 09" in panel
+          and len(H["docs"]) == before and not o.errors)
+    return ok, (f"rp_nodes={rp_nodes}, addr={addr}, longest={longest}, hand={hand}, s13={s13!r}, s09={s09!r}, opened={opened}, step9={step9[-200:]!r}, "
+                f"miss={miss}, panel={panel[:160]!r}, body={body[:500]!r}, writes={len(H['docs']) - before}, errors={o.errors[:1]}")
+
+
+SCENARIOS += [s_job_replay_report_from_record]
+
+# ---------------------------------------------------------------- BQ-route-health (504b a): a stopped route needs you
+async def s_route_health_needs_you(b):
+    """BQ-route-health: Workers AI failed its daily check two days running (410, model deprecated), so the hub raised
+    F-route-workers-ai-261219 for Nowed. It sits in his My queue marked urgent, saying what to do, with a button to
+    SET-ai-routing. Once the route answers again the hub marks it fixed, and it leaves his queue. Nassar never sees it."""
+    H = team_hub()
+    who = lambda w: {"id": f"github:{w}", "label": w, "role": "owner"} if w == "Morami49" else {"id": "flow:runner", "label": "Flow runner (for route health)", "role": "agent"}
+    def add(ts, kind, item, body, w="flow"):
+        H["docs"].append({"doc_id": f"rh{len(H['docs'])}", "event": {"ts": ts, "kind": kind, "item": item, "branch": "main", "body": body, "author": who(w)}})
+    add("2026-12-12T18:20:00.000Z", "item.create", None, {"id": "SET-ai-routing", "type": "setting", "title": "AI routing", "status": "open",
+        "meta": {"routing": {"switches": {"workers-ai": True}}}}, "Morami49")
+    todo = "Cloudflare Workers AI (free allocation)'s model @cf/openai/gpt-oss-20b was deprecated or removed: pick another model for it in SET-ai-routing (models)."
+    finding = {"id": "F-route-workers-ai-261219", "type": "finding", "status": "open", "title": "Cloudflare Workers AI (free allocation) stopped answering: two daily checks failed",
+               "body": "Cloudflare Workers AI (free allocation) failed its daily check on 2026-12-18 (410 AiError: Model has been deprecated) and again on 2026-12-19 (410: AiError: Model has been deprecated). " + todo,
+               "refs": ["BQ-route-health", "SET-ai-routing", "LOG-ai-port"],
+               "meta": {"kind": "route-health", "queue": ["Morami49"], "urgent": True, "lane": "owner",
+                        "route_health": {"service": "workers-ai", "model": "@cf/openai/gpt-oss-20b", "status": 410, "why": "AiError: Model has been deprecated", "since": "2026-12-18", "what_to_do": todo}}}
+    add("2026-12-19T01:00:00.000Z", "item.create", None, finding)
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await p.evaluate("show('queue')"); await p.wait_for_timeout(400)
+    card = f"#queueList li[data-q='{finding['id']}']"
+    first = await p.evaluate("document.querySelector('#queueList li[data-q]')?.dataset.q")
+    urgent = await p.locator(f"{card} [data-urgent]").count() == 1
+    todo_txt = await p.inner_text(f"{card} [data-qtodo]")
+    await shot(p, "s_route_health-1-needs-you")
+    await p.click(f"{card} [data-qopen='SET-ai-routing']"); await p.wait_for_timeout(500)
+    opened = await p.evaluate("S.sel")
+    n = await open_teams_hub(b, H, "nassar", False)
+    await n.evaluate("show('queue')"); await n.wait_for_timeout(300)
+    not_his = await n.locator(card).count() == 0
+    # the route answers again: the hub's status closes the finding, and it leaves the queue
+    add("2026-12-21T01:00:00.000Z", "status", finding["id"], {"status": "fixed", "text": "Cloudflare Workers AI (free allocation) answered the daily check again on 2026-12-21."})
+    q = await open_teams_hub(b, H, "Morami49", True)
+    await q.evaluate("show('queue')"); await q.wait_for_timeout(400)
+    gone = await q.locator(card).count() == 0
+    await shot(q, "s_route_health-2-closed-by-itself")
+    ok = (first == finding["id"] and urgent and "What to do:" in todo_txt and "pick another model for it in SET-ai-routing" in todo_txt
+          and opened == "SET-ai-routing" and not_his and gone and not (p.errors + n.errors + q.errors))
+    return ok, f"first={first}, urgent={urgent}, todo={todo_txt!r}, opened={opened}, not_his={not_his}, gone={gone}, errors={(p.errors + n.errors + q.errors)[:1]}"
+
+
+SCENARIOS += [s_route_health_needs_you]
+
 if __name__ == "__main__":
     asyncio.run(main())
 
