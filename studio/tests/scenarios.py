@@ -1838,7 +1838,7 @@ async def open_teams_hub(browser, H, login, owner):
             return await js(*money_post(H, login, path, b))
         if path == "/studio/api/run" and req.method == "POST" and "run" in H:
             H.setdefault("runs", []).append(json.loads(req.post_data or "{}"))
-            return await js(H["run"])
+            return await js(H["run"](H["runs"][-1]) if callable(H["run"]) else H["run"])
         return await route.fulfill(status=404, body="")
     ctx = await browser.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True)
     await ctx.add_init_script(nav_init(False))
@@ -4755,6 +4755,60 @@ async def s_route_health_needs_you(b):
 
 
 SCENARIOS += [s_route_health_needs_you]
+
+# ---------------------------------------------------------------- BQ-rehearsal-mode slice 1 (441a a): a pretend run
+async def s_rehearsal_mode_board_rehearse(b):
+    """BQ-rehearsal-mode: on the free-routes board (#/home/flow-proc-free-routes) Nowed opens step 01 and clicks
+    Rehearse from here. Studio asks the hub for a rehearsal (rehearsal: true). The hub plays all 13 steps with stand-ins
+    and records a pretend flow.run. Afterwards step 09 still shows its real last run (done, answered by Morami49), and
+    under it a pretend line: would ask Morami49 to do “Get a free Groq key”, where: other. The board says when it was
+    last rehearsed. No ask is opened and nothing else is written by Studio itself."""
+    H = canvas_boards_hub()
+    P = {}
+    for d in H["docs"]:
+        e = d["event"]
+        if e["kind"] == "flow.node" and e["body"]["board"] == "proc-free-routes": P[e["body"]["id"]] = e["body"]
+    def run(req):
+        steps = []
+        for sid, nb in P.items():
+            c = nb["config"]; who = c.get("who") or ("any hub owner" if nb["step"] == "approval" else "anyone who can write here")
+            acts = c.get("acts", "person"); verb = "approve" if nb["step"] == "approval" else ("do (an agent)" if acts == "agent" else "do")
+            ask = c.get("ask") or nb["title"]
+            steps.append({"id": sid, "step": nb["step"], "ok": True, "count": 0, "sample": [],
+                          "stand_in": {"acts": acts, "who": who, "where": c.get("where", "Studio"), "tool": c.get("where", "Studio"),
+                                       "would": f"ask {who} to {verb}: \u201c{ask}\u201d; a stand-in answered yes"}})
+        res = {"board": req["board"], "start": req["start"], "ok": True, "by": "Morami49", "steps": steps, "rehearsal": True, "pretend": True}
+        H["docs"].append({"doc_id": f"rh-run{len(H['docs'])}", "event": {"ts": "2026-12-23T16:00:00.000Z", "kind": "flow.run", "item": None, "body": res,
+            "branch": "main", "author": {"id": "flow:runner", "label": "Flow runner (for Morami49)", "role": "agent"}, "via": "flow-runner"}})
+        return res
+    H["run"] = run
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await o.goto("http://hub.test/studio#/home/flow-proc-free-routes")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]').length === 13", 2800)
+    before = len([x for x in H.get("posts", [])])
+    await open_ctl(o, "fs:s01")
+    await shot(o, "s_rehearsal_mode-1-step-one")
+    await o.locator('[data-ctl="fs:s01"] [data-act="rehearse"]').click(); await o.wait_for_timeout(1800)
+    toast_txt = await o.evaluate("[...document.querySelectorAll('.toast, #toast')].map(x => x.innerText).join(' ')")
+    sent = H.get("runs", [])
+    await o.goto("http://hub.test/studio#/home/flow-proc-free-routes")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fs:\"]').length === 13", 2800)
+    s09 = await open_ctl(o, "fs:s09")
+    await shot(o, "s_rehearsal_mode-2-step-nine-pretend")
+    await o.goto("http://hub.test/studio#/home/flows")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"fb:\"]').length === 3", 2000)
+    boards = await o.evaluate("[...document.querySelectorAll('.react-flow__node[data-id^=\"fb:\"]')].map(x => x.innerText.replace(/\\n/g, ' | '))")
+    writes = [x for x in H.get("posts", [])][before:]
+    ok = (sent == [{"board": "proc-free-routes", "start": "s01", "rehearsal": True}]
+          and "Rehearsed 13 steps from s01 (pretend): 13 played by stand-ins, nothing left Nodach." in toast_txt
+          and "Last run: ✓ done · answered by Morami49" in s09
+          and "pretend" in s09 and "would ask Morami49 to do: \u201cIs the Groq key saved?\u201d; a stand-in answered yes" in s09 and "tool: other" in s09
+          and any("13 of 13 done" in t and "last rehearsal 2026-12-23" in t for t in boards)
+          and not writes and not o.errors)
+    return ok, f"sent={sent}, toast={toast_txt!r}, s09={s09[-400:]!r}, boards={boards}, writes={writes}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_rehearsal_mode_board_rehearse]
 
 if __name__ == "__main__":
     asyncio.run(main())
