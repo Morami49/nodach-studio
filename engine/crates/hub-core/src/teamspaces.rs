@@ -13,7 +13,7 @@
 //!   member.remove    {teamspace, profile}             an owner removes anyone, a person removes (leaves) themselves
 //!   node.share       {node, profile | teamspace, level}   level viewer | commenter | editor | none (unshare)
 //! A node is in a teamspace when its `item.create` says `teamspace: <id>`; that is a link, not part of its id
-//! (D-nodach-ids). Each teamspace's money rules are a node in it (type setting, meta.money_rules); no payments yet.
+//! (D-nodach-ids). Each teamspace's money rules are a node in it (type setting, meta.money_rules); its ledger is hub_core::money (BQ-1 step 4).
 //!
 //! Why new kinds and not access.grant / profile.assign: access.grant is the hub owner's grant to a sign-in by item id
 //! prefix (one owner, no roles), access.invite is a sign-in invitation by email hash, and profile.assign moves an
@@ -236,6 +236,19 @@ impl State {
 
     pub fn is_hub_owner(&self, login: &str) -> bool { self.hub_owners.contains(&lc(login)) }
 
+    /// BQ-first-visit-speed: the span of clocks around `now_ms` over which every read verdict stays the same. Reads
+    /// depend on the clock only through support access (support_open), so they can change only where one opens or
+    /// closes. Returns [from, to): the latest such moment at or before `now_ms`, and the first one after it.
+    pub fn clock_window(&self, now_ms: i64) -> (i64, i64) {
+        let (mut from, mut to) = (i64::MIN, i64::MAX);
+        for x in &self.support {
+            for b in [iso_ms(&x.at), Some(x.until_ms)].into_iter().flatten() {
+                if b <= now_ms { from = from.max(b) } else { to = to.min(b) }
+            }
+        }
+        (from, to)
+    }
+
     /// 114b a: a support.access is written by a hub owner, names a teamspace that exists and says why.
     fn support_check(&self, ev: &Value) -> Result<Support, String> {
         let login = author_login(ev).ok_or("support access needs a signed-in GitHub author")?;
@@ -269,6 +282,8 @@ impl State {
             return self.item_space.get(&node_of(ev)).cloned();
         }
         if KINDS.contains(&kind) { return Some(teamspace_of(ev)).filter(|t| !t.is_empty()); }
+        // BQ-1 step 4: a money event belongs to its teamspace (so support access can open it for reading)
+        if crate::money::is_money_kind(kind) { return Some(crate::money::teamspace_of(ev)).filter(|t| self.teamspaces.contains_key(t)); }
         let n = subject(ev)?;
         self.item_space.get(&n).cloned()
     }
@@ -469,6 +484,8 @@ impl State {
     /// May `login` see this event? None when teamspaces have nothing to say about it.
     pub fn visible(&self, login: &str, ev: &Value) -> Option<bool> {
         let kind = s(ev, "kind");
+        // BQ-1 step 4: a teamspace's money is read by its members and owners only
+        if crate::money::is_money_kind(kind) { return Some(crate::money::visible(self, login, ev)); }
         if kind == "node.share" {
             let b = ev.get("body").cloned().unwrap_or(Value::Null);
             let node = node_of(ev);
@@ -503,6 +520,8 @@ impl State {
     /// that its author had no right to make.
     pub fn decide(&self, ev: &Value) -> Option<Result<(), String>> {
         let kind = s(ev, "kind");
+        // BQ-1 step 4: invoices need member rights, money settings owner rights; payments and fees come from the hub only
+        if let Some(v) = crate::money::decide(self, ev) { return Some(v); }
         if KINDS.contains(&kind) { return Some(self.check(ev)); }
         let Some(login) = author_login(ev) else {
             // not a GitHub author: only refuse when it touches a teamspace node or a teamspace canvas
