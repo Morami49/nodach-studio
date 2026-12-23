@@ -119,6 +119,13 @@ fn random_hex(n: usize) -> Result<String> {
 }
 
 /// BQ-1 step 3: one flow run's AI-call allowance (None: no limit applies) and the calls made so far.
+/// BQ-rehearsal-mode: how a run goes. `rehearsal`: stand-ins for outside and person steps (pretend). `play_self`: in a
+/// rehearsal, the runner plays their own person steps on pretend asks. `step_by_step`: a real run where an owner
+/// agrees before each step that acts outside Nodach.
+#[derive(Clone, Copy, Default)]
+struct RunOpts { rehearsal: bool, play_self: bool, step_by_step: bool }
+enum HoldStep { Go(serde_json::Value), Wait(serde_json::Value, String), Fail(serde_json::Value) }
+
 struct AiBudget { left: Option<u64>, used: u64 }
 
 fn json_status(v: &serde_json::Value, status: u16) -> Result<Response> {
@@ -751,7 +758,9 @@ impl Record {
 
     /// `by_agent`: the run was started by an agent (the connector's run_flow), so steps marked `acts: agent` are answered
     /// by it as the run reaches them (504a a).
-    async fn run_flow(&self, board: &str, start: &str, login: &str, now: i64, slot: Option<&str>, profile: Option<&str>, by_agent: bool) -> Result<serde_json::Value> {
+    async fn run_flow(&self, board: &str, start: &str, login: &str, now: i64, slot: Option<&str>, profile: Option<&str>, by_agent: bool, opts: RunOpts) -> Result<serde_json::Value> {
+        let RunOpts { rehearsal, play_self, step_by_step } = opts;
+        let step_by_step = step_by_step && !rehearsal;
         // BQ-1 step 3: a run is refused at the monthly free limit (the hub owner's Developer profile is exempt)
         use hub_core::usage::{self as us, Meter};
         let meter = self.usage_state(now);
@@ -769,6 +778,9 @@ impl Record {
         };
         let mut outs: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
         let (mut steps, mut failed) = (vec![], false);
+        // BQ-rehearsal-mode: a rehearsal hands every outside or person step to a stand-in (flows::stand_in)
+        let samples = if rehearsal { flows::last_samples(&evs, board) } else { HashMap::new() };
+        let routing = if rehearsal { Some(self.hub.borrow().as_ref().unwrap().model_routing().at(now)) } else { None };
         let mut waiting: Option<String> = None;
         for id in &order {
             let node = flow.nodes[id].clone();
@@ -780,6 +792,50 @@ impl Record {
             // the start step of a resumed run takes the items its ask holds; others take their inputs
             let input: Vec<serde_json::Value> = flows::inputs_of(&flow, id).iter()
                 .flat_map(|i| outs.get(i).cloned().unwrap_or_default()).take(flows::MAX_ITEMS).collect();
+            // BQ-rehearsal-mode slice 2: in a rehearsal with "play my steps", a step meant for the runner waits on a pretend ask
+            if rehearsal && play_self && flows::plays_self(&node, login) {
+                let decided = { let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access();
+                    flows::hold_as(&evs, &|l: &str| acc.is_owner(l), board, &node, &input, &flows::AskKind::Rehearsal { player: login.to_string() }) };
+                match self.apply_hold(decided, id, &node.step, login, now, &mut outs) {
+                    HoldStep::Go(st) => steps.push(st),
+                    HoldStep::Wait(st, ask) => { steps.push(st); waiting = Some(ask); }
+                    HoldStep::Fail(st) => { steps.push(st); failed = true; }
+                }
+                continue;
+            }
+            // BQ-rehearsal-mode slice 2: "go for real, step by step": an owner agrees before each step that acts outside
+            let mut input = input;
+            if step_by_step && flows::GO_STEPS.contains(&node.step.as_str()) {
+                let would = flows::last_would(&evs, board).remove(id).unwrap_or_default();
+                let decided = { let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access();
+                    flows::hold_as(&evs, &|l: &str| acc.is_owner(l), board, &node, &input, &flows::AskKind::Go { would }) };
+                match self.apply_hold(decided, id, &node.step, login, now, &mut outs) {
+                    HoldStep::Go(st) => { input = outs.remove(id).unwrap_or_default(); let _ = st; }   // agreed: the step now runs for real on the items it held
+                    HoldStep::Wait(st, ask) => { steps.push(st); waiting = Some(ask); continue; }
+                    HoldStep::Fail(st) => { steps.push(st); failed = true; continue; }
+                }
+            }
+            if rehearsal && flows::STAND_IN_STEPS.contains(&node.step.as_str()) {
+                let route = match (&routing, node.step.as_str()) {
+                    (Some(r), "ai") => {
+                        use hub_core::model_port as mp;
+                        let c = &node.config;
+                        let task = mp::TaskKind::parse(c.get("task").and_then(|v| v.as_str()).unwrap_or("routine"));
+                        let mut class = mp::DataClass::parse(c.get("data_class").and_then(|v| v.as_str()).unwrap_or("public"));
+                        // a step with private vars sends personal data (as step_ai decides); the vault isn't read here
+                        if c.get("vars").and_then(|v| v.as_object()).is_some_and(|o| !o.is_empty()) { class = class.map(|k| k.max(mp::DataClass::Personal)); }
+                        match (task, class) {
+                            (Ok(t), Ok(k)) => r.route(t, k, None).map(|v| (v[0].0.id.to_string(), v[0].1.clone())),
+                            (Err(e), _) | (_, Err(e)) => Err(e),
+                        }
+                    }
+                    _ => Err(String::new()),
+                };
+                let (items, si) = flows::stand_in(&node, input, samples.get(id).cloned(), route);
+                steps.push(serde_json::json!({"id": id, "step": node.step, "ok": true, "count": items.len(), "sample": flows::sample(&items, 3), "stand_in": si}));
+                outs.insert(id.clone(), items);
+                continue;
+            }
             // BQ-connector-flows slice 2 (446c a): a person or approval step asks, waits, or lets the run go on
             if flows::HOLD_STEPS.contains(&node.step.as_str()) {
                 let decided = {
@@ -859,9 +915,31 @@ impl Record {
         if let Some(ask) = &waiting { summary["waiting_on"] = serde_json::json!(ask); }
         if refused_limit { summary["refused_limit"] = serde_json::json!(true); summary["error"] = serde_json::json!(us::REFUSAL); }
         if let Some(sl) = slot { summary["slot"] = serde_json::json!(sl); }
+        if rehearsal { summary["rehearsal"] = serde_json::json!(true); summary["pretend"] = serde_json::json!(true); }
+        if rehearsal && play_self { summary["play_self"] = serde_json::json!(true); }
+        if step_by_step { summary["step_by_step"] = serde_json::json!(true); }
         let _ = self.runner_write("flow.run", None, summary.clone(), login, now);
         self.usage_notices(now);
         Ok(summary)
+    }
+
+    /// BQ-rehearsal-mode slice 2: act on a pretend ask or a go-ask: open it and wait, keep waiting, or let the run go on
+    /// with the items it held (closing the ask so the next run asks again), or stop.
+    fn apply_hold(&self, decided: flows::Hold, id: &str, step: &str, login: &str, now: i64, outs: &mut HashMap<String, Vec<serde_json::Value>>) -> HoldStep {
+        match decided {
+            flows::Hold::Ask { id: ask, body } => match self.runner_write("item.create", None, body, login, now) {
+                Ok(_) => HoldStep::Wait(serde_json::json!({"id": id, "step": step, "ok": true, "waiting": true, "ask": ask}), ask),
+                Err(e) => HoldStep::Fail(serde_json::json!({"id": id, "step": step, "ok": false, "error": e})),
+            },
+            flows::Hold::Wait { id: ask, who } => HoldStep::Wait(serde_json::json!({"id": id, "step": step, "ok": true, "waiting": true, "ask": ask, "who": who}), ask),
+            flows::Hold::Pass { id: ask, items, by } => {
+                let _ = self.runner_write("status", Some(&ask), serde_json::json!({"status": "closed", "text": format!("answered by {by}; the flow went on")}), login, now);
+                let st = serde_json::json!({"id": id, "step": step, "ok": true, "count": items.len(), "ask": ask, "by": by, "played": true});
+                outs.insert(id.to_string(), items);
+                HoldStep::Go(st)
+            }
+            flows::Hold::No { id: ask, why } => HoldStep::Fail(serde_json::json!({"id": id, "step": step, "ok": false, "ask": ask, "error": why})),
+        }
     }
 
     /// SD1 a: a root seed is 64 hex characters (as made before 19 Nov) or any passphrase of 32+ characters made in
@@ -1384,7 +1462,9 @@ impl Record {
                             let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
                             let board = body.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
                             let start = body.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let res = self.run_flow(&board, &start, &l, now, None, profile_hdr.as_deref(), false).await?;
+                            let b = |k: &str| body.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+                            let opts = RunOpts { rehearsal: b("rehearsal"), play_self: b("play_self"), step_by_step: b("step_by_step") };
+                            let res = self.run_flow(&board, &start, &l, now, None, profile_hdr.as_deref(), false, opts).await?;
                             let outcome = if res.get("refused_limit").and_then(|v| v.as_bool()).unwrap_or(false) { hub_core::usage::REFUSED_OUTCOME }
                                 else if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) { "ok" } else { "failed" };
                             self.log(now, "/studio/api/run", "run", outcome, &l);
@@ -1583,13 +1663,15 @@ impl Record {
                         let args = m.pointer("/params/arguments").cloned().unwrap_or_default();
                         let board = args.get("board").and_then(|v| v.as_str()).unwrap_or("main").to_string();
                         let start = args.get("start").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let ab = |k: &str| args.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+                        let opts = RunOpts { rehearsal: ab("rehearsal"), play_self: ab("play_self"), step_by_step: ab("step_by_step") };
                         let owner = self.hub.borrow().as_ref().unwrap().access().is_owner(&login);
                         let v = if !owner {
                             mcp::tool_result(serde_json::json!({"error": "running flows is for owners for now", "refused": true}), true)
                         } else if start.is_empty() {
                             mcp::tool_result(serde_json::json!({"error": "start: the id of the step to run from"}), true)
                         } else {
-                            let res = self.run_flow(&board, &start, &login, now, None, None, true).await?;
+                            let res = self.run_flow(&board, &start, &login, now, None, None, true, opts).await?;
                             let failed = !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                             mcp::tool_result(res, failed)
                         };
@@ -1811,13 +1893,25 @@ impl DurableObject for Record {
         // BQ-connector-flows (450c a): answered asks on carry-on steps go on by themselves, from the step that asked
         let answered = { let evs = self.all_events(); let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access(); flows::answered_asks(&evs, &|l: &str| acc.is_owner(l)) };
         for (board, step) in &answered {
-            let res = self.run_flow(board, step, "schedule", now, None, None, false).await?;
+            let res = self.run_flow(board, step, "schedule", now, None, None, false, RunOpts::default()).await?;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
             self.log(now, "/alarm", "carry-on", if ok { "ok" } else { "failed" }, step);
         }
+        // BQ-rehearsal-mode slice 2: played pretend asks go on as their player; agreed go-asks go on for real, step by step
+        let more = { let evs = self.all_events(); let h = self.hub.borrow(); let acc = h.as_ref().unwrap().access(); flows::answered_rehearsal_asks(&evs, &|l: &str| acc.is_owner(l)) };
+        for (board, step, kind) in &more {
+            let (who, opts) = match kind {
+                flows::AskKind::Rehearsal { player } if !player.is_empty() => (player.as_str(), RunOpts { rehearsal: true, play_self: true, step_by_step: false }),
+                flows::AskKind::Go { .. } => ("schedule", RunOpts { rehearsal: false, play_self: false, step_by_step: true }),
+                _ => continue,
+            };
+            let res = self.run_flow(board, step, who, now, None, None, false, opts).await?;
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            self.log(now, "/alarm", if opts.rehearsal { "carry-on rehearsal" } else { "carry-on go" }, if ok { "ok" } else { "failed" }, step);
+        }
         let due = flows::due(&self.all_events(), now);
         for (board, start, slot) in &due {
-            let res = self.run_flow(board, start, "schedule", now, Some(slot), None, false).await?;
+            let res = self.run_flow(board, start, "schedule", now, Some(slot), None, false, RunOpts::default()).await?;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
             let refused = res.get("refused_limit").and_then(|v| v.as_bool()).unwrap_or(false);
             self.log(now, "/alarm", "schedule", if refused { hub_core::usage::REFUSED_OUTCOME } else if ok { "ok" } else { "failed" }, "schedule");
