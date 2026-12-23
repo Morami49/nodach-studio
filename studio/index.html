@@ -449,7 +449,7 @@ body.side main.nopanel{grid-template-columns:minmax(0,1fr)}
   <section class="view" id="v-queue" hidden data-nodach-part="studio.queue">
     <div class="stack" style="max-width:820px">
       <h2>My queue</h2>
-      <p class="mute" style="margin:0">Only what waits on you, oldest first (G-async-lanes, AS3). Each is one sitting and can be done in any order. Answer with its code; anything Claude can decide alone never lands here.</p>
+      <p class="mute" style="margin:0">Only what waits on you: anything urgent and any rehearsal step you are playing come first, then the rest, oldest first (G-async-lanes, AS3). Each is one sitting and can be done in any order. Answer with its code; anything Claude can decide alone never lands here.</p>
       <ol class="stack" id="queueList" style="padding-left:0;list-style:none"></ol>
     </div>
   </section>
@@ -2342,7 +2342,9 @@ function myQueue(){
     const asked = lastTs(i, ["item.create","item.edit","genesis"]), answered = lastTs(i, ["answer"]);
     return !answered || asked > answered;
   }).concat(k1SwitchOnly().filter(m => k1.has(m.id)).map(m => ({id:m.id, type:"code", title:m.title, body:`On your switch's branch ${m.from}.`, history:[], k1only:true})))
-    .map(i => ({i, since: lastTs(i, ["item.create","item.edit","genesis"])})).sort((a,b) => (!!b.i.meta?.urgent - !!a.i.meta?.urgent) || (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
+    .map(i => ({i, since: lastTs(i, ["item.create","item.edit","genesis"])})).sort((a,b) => (!!b.i.meta?.urgent - !!a.i.meta?.urgent) || (!!b.i.meta?.ask?.rehearsal - !!a.i.meta?.ask?.rehearsal) || (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
+  // BQ-rehearsal-mode (543a, 23 Dec): a pretend ask is a rehearsal you just started and are waiting to play, so it goes
+  // to the top, under anything urgent; otherwise it sat below every open question back to November
 }
 function renderQueue(){
   const q = myQueue();
