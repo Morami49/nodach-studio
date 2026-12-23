@@ -136,7 +136,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}},
          "annotations": {"readOnlyHint": true}},
         {"name": "run_flow", "title": "Run a flow",
-         "description": "Run a flow the way Studio's Run button does (BQ-connector-flows, 442a a): the hub plans the steps reachable from `start` on `board` and runs them in order, with the same monthly limits, AI port routing and logs. Owners only, as in Studio. Draw steps and wires first with write_event kinds flow.node {board, id, step, title, config, x, y} and flow.wire {board, id, from, to}; steps are fetch, filter, calc, ai and post. Returns each step's result and writes a flow.run event. With rehearsal: true, nothing leaves Nodach (see that argument).",
+         "description": "Run a flow the way Studio's Run button does (BQ-connector-flows, 442a a): the hub plans the steps reachable from `start` on `board` and runs them in order, with the same monthly limits, AI port routing and logs. Owners only, as in Studio. Draw steps and wires first with write_event kinds flow.node {board, id, step, title, config, x, y} and flow.wire {board, id, from, to}; steps are fetch, filter, calc, ai and post. Returns each step's result, the options it ran with (`options`), and writes a flow.run event. To rehearse, use rehearse_flow: an older tool list that lacks it fails loudly instead of running for real (F-wh-261223-rehearsal-arg-dropped).",
          "inputSchema": {"type": "object", "required": ["start"], "properties": {
              "board": {"type": "string", "description": "the flow's board (default main)"},
              "start": {"type": "string", "description": "the id of the step to start from"},
@@ -144,6 +144,14 @@ fn tools() -> Value {
              "play_self": {"type": "boolean", "description": "with rehearsal: the person steps meant for you wait on a pretend ask (ASK-<board>-<step>-r<n>) for you to play, instead of a stand-in; the rehearsal goes on once you answer it"},
              "step_by_step": {"type": "boolean", "description": "a real run that stops before each step acting outside Nodach (fetch, ai, post) on a go-ask (ASK-<board>-<step>-go<n>) quoting what the last rehearsal said it would do; the step runs only once a hub owner agrees"},
              "session": {"type": "string", "description": "the session from begin_answer"}}}},
+        {"name": "rehearse_flow", "title": "Rehearse a flow (pretend)",
+         "description": "BQ-rehearsal-mode: run a flow as a pretend rehearsal on production, the way Studio's Rehearse from here does. Owners only. Filter and calc run as usual; fetch, ai, post, person and approval steps are played by stand-ins that record what would have happened, who would act, where and with which tool. Nothing is fetched, posted, asked or sent to an AI service, and the flow.run is marked rehearsal and pretend. With play_self, the person steps meant for you wait on pretend asks (ASK-<board>-<step>-r<n>) for you to play. It can only ever rehearse: there is no way to make it run for real. Returns each step (stand-ins under stand_in) and `options` with rehearsal: true.",
+         "inputSchema": {"type": "object", "required": ["start"], "properties": {
+             "board": {"type": "string", "description": "the flow's board (default main)"},
+             "start": {"type": "string", "description": "the id of the step to start from"},
+             "play_self": {"type": "boolean", "description": "the person steps meant for you wait for you to play them on pretend asks, instead of a stand-in"},
+             "session": {"type": "string", "description": "the session from begin_answer"}}},
+         "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}},
         {"name": "import_studio_events", "title": "Import Studio events",
          "description": "Copy Studio Web events into the hub's shared record, keeping each event's original author (Q99 A); the hub's importer key signs the copy. Doc ids already in the hub are skipped, so repeating is safe. Used by Studio Web's sync (D-129).",
          "inputSchema": {"type": "object", "required": ["docs"], "properties": {
@@ -244,7 +252,7 @@ fn call(hub: &mut Hub, login: &str, key: &KeyPair, name: &str, args: &Value, now
         }
         "ai_routing" => text_result(crate::model_port::table(&hub.model_routing()), false),
         // BQ-connector-flows: a run needs the network, so the hub Worker answers it before this point
-        "run_flow" => text_result(json!({"error": "run_flow runs on the hub Worker; this copy of the hub can't fetch or call AI services"}), true),
+        "run_flow" | "rehearse_flow" => text_result(json!({"error": format!("{name} runs on the hub Worker; this copy of the hub can't run flows")}), true),
         "in_flight" => {
             let (docs, _, _, _) = hub.studio_events_for(login, 0, usize::MAX, now);
             let briefs = crate::briefs::State::fold(docs.iter().filter_map(|d| d.get("event")));
