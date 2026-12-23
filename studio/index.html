@@ -1548,10 +1548,12 @@ function flowState(board = BOARD){
     if (e.kind==="flow.run") runs.push({...b, ts:e.ts});
   }
   // BQ-canvas-boards: a step a run only passed over (skipped, or waiting behind an earlier ask) keeps what it last did
-  const lastRun = {}; for (const r of runs) for (const st of r.steps||[]) if (!(st.waiting && !st.ask) && !st.skipped || !lastRun[st.id]) lastRun[st.id] = {...st, ts:r.ts};
+  const lastRun = {}; for (const r of runs) if (!r.rehearsal) for (const st of r.steps||[]) if (!(st.waiting && !st.ask) && !st.skipped || !lastRun[st.id]) lastRun[st.id] = {...st, ts:r.ts};
+  // BQ-rehearsal-mode: a rehearsal (pretend run) never counts as a step's last run; it is kept apart
+  const lastRehearsal = {}; for (const r of runs) if (r.rehearsal) for (const st of r.steps||[]) lastRehearsal[st.id] = {...st, ts:r.ts};
   const live = [...nodes.values()].filter(n => !n.deleted);
   const ids = new Set(live.map(n => n.id));
-  return {nodes: live, wires: [...wires.values()].filter(w => !w.deleted && ids.has(w.from) && ids.has(w.to)), lastRun, runs};
+  return {nodes: live, wires: [...wires.values()].filter(w => !w.deleted && ids.has(w.from) && ids.has(w.to)), lastRun, lastRehearsal, runs};
 }
 /* BQ-canvas-boards (512a c): every board that has flow steps, for the Flows planet. A board's steps come in run order
    (each after the steps wired into it), numbered, each with the one step model and what its last run did with it. */
@@ -1575,12 +1577,14 @@ function flowBoards(){
     let loose = 0; for (const i of ids) if (!linked.has(i) && ids.length > 1) rank.set(i, last + 1 + loose++);
     const steps = fs.nodes.map(n => ({id:n.id, step:n.step, title:n.title || n.step, config:n.config || {}, rank:rank.get(n.id), model:stepModel(n),
         // a run's first ask leaves out whom it waits for (hub: Hold::Ask); the step itself names them
-        run:fs.lastRun[n.id] ? {...fs.lastRun[n.id], who:fs.lastRun[n.id].who || String(n.config?.who || "").trim() || undefined} : null}))
+        run:fs.lastRun[n.id] ? {...fs.lastRun[n.id], who:fs.lastRun[n.id].who || String(n.config?.who || "").trim() || undefined} : null,
+        rehearsal:fs.lastRehearsal[n.id] || null}))
       .sort((a, b) => a.rank - b.rank || ids.indexOf(a.id) - ids.indexOf(b.id));
     steps.forEach((st, k) => st.n = String(k + 1).padStart(2, "0"));
-    const doneN = steps.filter(st => stepRunWords(st.run).state === "done").length, latest = fs.runs.slice(-1)[0];
+    const real = fs.runs.filter(r => !r.rehearsal), doneN = steps.filter(st => stepRunWords(st.run).state === "done").length, latest = real.slice(-1)[0];
+    const rehearsed = fs.runs.filter(r => r.rehearsal).slice(-1)[0];
     out.push({board, steps, wires:fs.wires, lastOk: !!latest && doneN === steps.length,
-      note:`${steps.length} step${steps.length === 1 ? "" : "s"} · ` + (latest ? `last run ${String(latest.ts || "").slice(0, 10)} · ${doneN} of ${steps.length} done` + (latest.waiting_on ? ` · waiting on ${latest.waiting_on}` : "") : "not run yet")});
+      note:`${steps.length} step${steps.length === 1 ? "" : "s"} · ` + (latest ? `last run ${String(latest.ts || "").slice(0, 10)} · ${doneN} of ${steps.length} done` + (latest.waiting_on ? ` · waiting on ${latest.waiting_on}` : "") : "not run yet") + (rehearsed ? ` · last rehearsal ${String(rehearsed.ts || "").slice(0, 10)}` : "")});
   }
   flowBoardsMemo = {evs:F.evs, n:F.evs.length, v:out};
   return out;
@@ -1622,6 +1626,9 @@ function stepBody(board, st){
     <p style="margin:0 0 6px">Hands on: ${esc(STEP_HANDOFF[st.step] || "the items it holds, once answered")}</p>
     ${c.ask ? `<p style="margin:0 0 6px">Asks: “${esc(c.ask)}”</p>` : ""}
     <p data-step-run style="margin:0 0 6px">Last run: ${esc(w.icon)} ${esc(w.text)}</p>
+    ${st.rehearsal?.stand_in ? `<p data-step-rehearsal style="margin:0 0 6px"><span class="pill" style="color:var(--accent)">pretend</span> Last rehearsal (${esc(String(st.rehearsal.ts || "").slice(0, 16).replace("T", " "))}): would ${esc(st.rehearsal.stand_in.would)} · who: ${esc(st.rehearsal.stand_in.who)} · tool: ${esc(st.rehearsal.stand_in.tool)}</p>`
+      : st.rehearsal ? `<p data-step-rehearsal class="mute" style="margin:0 0 6px"><span class="pill" style="color:var(--accent)">pretend</span> Last rehearsal: ran as usual (inside Nodach)${st.rehearsal.count != null ? ", " + esc(st.rehearsal.count) + " item(s)" : ""}</p>` : ""}
+    ${S.owner && window.__nodach?.standalone ? `<div class="row"><button data-act="rehearse" data-board="${esc(board)}" data-step="${esc(st.id)}" title="A pretend run on production: nothing is fetched, posted, asked or sent to an AI service">Rehearse from here</button></div><p class="mute" data-rehearse-note style="margin:4px 0 0">${esc(S.rehearseNote?.[board + ":" + st.id] || "")}</p>` : ""}
     ${ask ? (readable ? `<div class="row"><button class="primary" data-act="openask" data-ask="${esc(ask)}">Open the ask ${esc(ask)}</button></div>`
                       : `<p class="mute">Its ask, ${esc(ask)}, isn't readable here.</p>`) : ""}
     ${replaysFor(board).map(rp => { const r = replayModel(rp).rows.find(x => x.step === st.id); return r ? `<p data-step-replay style="margin:0 0 6px">In ${esc(rp.id)}: ${esc(replaySpan(r))}${r.waitBefore != null ? ` · waited ${esc(fmtDur(r.waitBefore))} before it` : ""}</p>` : ""; }).join("")}`;
@@ -1778,11 +1785,13 @@ function renderStepInspector(){
     <div class="row" style="margin-top:10px;gap:6px;display:flex;flex-wrap:wrap">
       <button id="stSave" ${dis}>Save step</button>
       <button id="stRun" ${can && standalone ? "" : "disabled"} title="${standalone ? "Run this step and everything wired after it" : "Runs from the Studio served by your hub"}">Run from here</button>
+      <button id="stRehearse" ${can && standalone ? "" : "disabled"} title="A pretend run on production: nothing is fetched, posted, asked or sent to an AI service">Rehearse from here</button>
       <button id="stDel" class="link" ${dis}>Remove step</button></div>
     <div id="stOut">${runs ? runSummary(runs) : '<p class="mute">Not run yet.</p>'}</div></div>`;
   $("#stSave").onclick = () => saveStep(n);
   $("#stDel").onclick = async () => { await write("flow.node", null, {board:BOARD, id:n.id, deleted:true}); S.selStep = null; box.innerHTML = '<p class="mute">Step removed. Its history stays.</p>'; };
   $("#stRun").onclick = () => runFrom(n.id);
+  $("#stRehearse").onclick = () => runFrom(n.id, true);
   $("#stClose").onclick = () => { $("#inspector").classList.add("closed"); S.selStep = null; if (S.view==="map") renderMap(false); };
 }
 async function saveStep(n){
@@ -1801,17 +1810,36 @@ async function saveStep(n){
   const id = await write("flow.node", null, {board:BOARD, id:n.id, title:v("stTitle").trim()||n.title, config:cfg});
   if (id) toast("Step saved.");
 }
+/* BQ-rehearsal-mode: a pretend run from a board step on the map; returns a sentence saying how it went */
+async function rehearse(board, start, btn){
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch("/studio/api/run", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", "x-nodach-studio":"1", ...NodachProfile.headers()}, body:JSON.stringify({board, start, rehearsal:true})});
+    const res = await r.json();
+    window.__nodach?.pull?.();
+    if (res.error) return "Rehearsal didn't run: " + res.error;
+    const n = (res.steps || []).length, si = (res.steps || []).filter(x => x.stand_in).length;
+    return `Rehearsed ${n} step${n === 1 ? "" : "s"} from ${start} (pretend): ${si} played by stand-ins, nothing left Nodach.`;
+  } catch { return "Couldn't reach the hub. Nothing ran."; }
+  finally { if (btn) btn.disabled = false; }
+}
 function runSummary(r){
+  if (r.rehearsal){
+    const rows = (r.steps||[]).map(x => x.stand_in ? `◇ ${x.step} ${x.id}: would ${x.stand_in.would} (who: ${x.stand_in.who}; tool: ${x.stand_in.tool})`
+      : `${x.ok ? "✓" : x.skipped ? "·" : "✗"} ${x.step} ${x.id}: ${x.skipped ? "skipped" : x.ok ? x.count + " item(s), ran as usual" : x.error}`);
+    return `<p style="margin:10px 0 4px"><span class="pill" style="color:var(--accent)">pretend</span> Rehearsal${r.ok ? "" : " stopped" + (r.error ? ": " + esc(r.error) : "")}. Nothing was fetched, posted, asked or sent to an AI service.</p>
+      <div class="run-out" data-rehearsal-out>${esc(rows.join("\n"))}</div>`;
+  }
   const rows = (r.steps||[]).map(x => x.waiting ? (x.ask ? `⏸ ${x.step} ${x.id}: waiting for ${x.who || "an answer"} on ${x.ask}` : `· ${x.step} ${x.id}: waiting`)
     : `${x.ok ? "✓" : x.skipped ? "·" : "✗"} ${x.step} ${x.id}: ${x.skipped ? "skipped" : x.ok ? x.count+" item(s)" + (x.by ? " (answered by " + x.by + ")" : "") : x.error}`);
   const last = [...(r.steps||[])].reverse().find(x => x.ok && x.sample);
   return `<p class="${r.ok ? "" : "bad"}" style="margin:10px 0 4px">${r.waiting_on ? "Last run is waiting on " + esc(r.waiting_on) + "." : r.ok ? "Last run worked." : "Last run stopped" + (r.error ? ": "+esc(r.error) : ".")}</p>
     <div class="run-out">${esc(rows.join("\n"))}${last ? "\n\nFirst items from the last step that ran:\n" + esc(JSON.stringify(last.sample, null, 1)) : ""}</div>`;
 }
-async function runFrom(id){
-  $("#stOut").innerHTML = '<p class="mute">Running…</p>';
+async function runFrom(id, rehearsal){
+  $("#stOut").innerHTML = `<p class="mute">${rehearsal ? "Rehearsing (pretend)…" : "Running…"}</p>`;
   try {
-    const r = await fetch("/studio/api/run", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", "x-nodach-studio":"1", ...NodachProfile.headers()}, body:JSON.stringify({board:BOARD, start:id})});
+    const r = await fetch("/studio/api/run", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", "x-nodach-studio":"1", ...NodachProfile.headers()}, body:JSON.stringify({board:BOARD, start:id, ...(rehearsal ? {rehearsal:true} : {})})});
     const res = await r.json();
     $("#stOut").innerHTML = runSummary(res);
     window.__nodach?.pull?.();
@@ -1861,7 +1889,7 @@ function describe(h){
     h.kind==="link" ? `linked ${esc((b.refs||[]).join(", "))}${b.rel && REL_LABEL[b.rel] ? " ("+esc(REL_LABEL[b.rel])+")" : ""}` :
     h.kind==="flow.node" ? (b.deleted ? `removed step ${esc(b.id)}` : `step ${esc(b.title||b.id)} ${b.step ? "added" : "changed"}`) :
     h.kind==="flow.wire" ? (b.deleted ? `unwired ${esc(b.from||"")} → ${esc(b.to||"")}` : `wired ${esc(b.from)} → ${esc(b.to)}`) :
-    h.kind==="flow.run" ? `${b.slot ? "ran on schedule (" + esc(b.slot.replace("T"," ")) + ":00 UK)" : "ran a flow"} from ${esc(b.start)}: ${b.ok ? "worked" : "stopped"}` :
+    h.kind==="flow.run" ? (b.rehearsal ? `rehearsed a flow (pretend) from ${esc(b.start)}: ${b.ok ? "went through" : "stopped"}` : `${b.slot ? "ran on schedule (" + esc(b.slot.replace("T"," ")) + ":00 UK)" : "ran a flow"} from ${esc(b.start)}: ${b.ok ? "worked" : "stopped"}`) :
     h.kind==="live.line" ? (b.text ? `said “${esc(b.text)}”` : "pointed") + (b.point ? " " + esc(livePointWords(b.point)) : "") :
     h.kind==="canvas.layout" ? `arranged ${Object.keys(b.moves||{}).length} item(s) on the canvas` :
     h.kind==="canvas.frame" ? (b.deleted ? `removed group “${esc(b.title||b.id)}”` : `group “${esc(b.title||b.id)}” placed or resized`) : h.kind==="genesis" ? "recorded from the chats (genesis)" : esc(h.kind);
@@ -3801,6 +3829,7 @@ function worldRoleControls(ctl, s, x, y){
 }
 async function worldAct(act, card, b){
   if (act === "openask"){ const ask = b.dataset.ask; if (F.items.has(ask)) { S.worldOpen = null; select(ask); } else toast(`${ask} isn't readable here.`); return; }   // BQ-canvas-boards
+  if (act === "rehearse"){ const res = await rehearse(b.dataset.board, b.dataset.step, b); (S.rehearseNote ||= {})[b.dataset.board + ":" + b.dataset.step] = res; toast(res); return; }   // BQ-rehearsal-mode
   const id = card.dataset.ctl, ts = b.dataset.ts || S.world?.sys, T = TEAMS || foldTeams(S.events), me = myLogin();
   const val = k => (card.querySelector("#" + CSS.escape(k))?.value || "").trim();
   const note = m => { S.ctlNote[id] = m; const n = card.querySelector("[data-note]"); if (n) n.textContent = m; return null; };
