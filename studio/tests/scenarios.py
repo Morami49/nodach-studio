@@ -3603,6 +3603,7 @@ async def s_k1_map_no_dock(b):
     await shot(p, "s_k1_map_no_dock-1-phone-approvals-confirm-clear")
     await p.evaluate("show('queue')"); await p.wait_for_timeout(400)
     queue = await p.evaluate("(document.querySelector('[data-q=\"CODE-new\"]') || {}).innerText || ''")
+    await p.evaluate("document.querySelector('[data-q=\"CODE-new\"]')?.scrollIntoView({block: 'center'})"); await p.wait_for_timeout(200)
     await shot(p, "s_k1_map_no_dock-2-phone-my-queue-asks-approval")
     running = [r["id"] for r in page["state"]["running"]]
     ok = (hit == "confirm" and not page["dock"] and page["keep"] is not None and page["keep"][0] <= 1 and page["keep"][1] <= 1 and page["inert"]
