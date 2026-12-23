@@ -122,6 +122,12 @@ impl State {
         self
     }
 
+    /// BQ-first-visit-speed: the clocks around `now_ms` over which `visible` gives the same verdicts (see
+    /// teamspaces::State::clock_window); unbounded when there are no teamspaces.
+    pub fn clock_window(&self, now_ms: i64) -> (i64, i64) {
+        self.teams.as_ref().map(|t| t.clock_window(now_ms)).unwrap_or((i64::MIN, i64::MAX))
+    }
+
     /// May `login` see this event? Everyone sees their own writes. Owners see all outside teamspaces, and inside them
     /// only what teamspaces allow them (114b a: membership, shares or an open support access); members see what
     /// teamspaces say (a node in a teamspace only for its members, or for whoever it is shared with), then granted items.
