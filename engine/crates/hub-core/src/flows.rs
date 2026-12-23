@@ -494,9 +494,32 @@ pub enum Hold {
 
 fn ask_prefix(board: &str, step: &str) -> String { format!("ASK-{board}-{step}-") }
 
+/// Which asks a hold reads and writes (BQ-rehearsal-mode slice 2). Each kind has its own ask ids, so a pretend ask
+/// never lets a real run through, and a real ask never answers a rehearsal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AskKind {
+    /// A real run's person or approval step: ASK-<board>-<step>-<n>.
+    Real,
+    /// A rehearsal step the person plays themselves: ASK-<board>-<step>-r<n>, marked pretend. `player` is the login
+    /// that started the rehearsal (the hourly carry-on goes on as them).
+    Rehearsal { player: String },
+    /// "Go for real, step by step": before a step acts outside Nodach, an owner agrees: ASK-<board>-<step>-go<n>.
+    /// `would` is what the last rehearsal said this step would do.
+    Go { would: String },
+}
+
+impl AskKind {
+    pub fn tag(&self) -> &'static str { match self { Self::Real => "", Self::Rehearsal { .. } => "r", Self::Go { .. } => "go" } }
+}
+
 /// Decide a person or approval step from the record. `is_owner` says whether a login is a hub owner.
 pub fn hold<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&str) -> bool, board: &str, node: &Node, input: &[Value]) -> Hold {
-    let prefix = ask_prefix(board, &node.id);
+    hold_as(events, is_owner, board, node, input, &AskKind::Real)
+}
+
+/// `hold`, for any kind of ask (BQ-rehearsal-mode slice 2).
+pub fn hold_as<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&str) -> bool, board: &str, node: &Node, input: &[Value], kind: &AskKind) -> Hold {
+    let prefix = format!("{}{}", ask_prefix(board, &node.id), kind.tag());
     let who = node.config.get("who").and_then(Value::as_str).unwrap_or("").trim().to_string();
     // latest ask for this step: (n, items, status, status author)
     let mut asks: BTreeMap<u32, (Vec<Value>, String, String)> = BTreeMap::new();
@@ -529,17 +552,37 @@ pub fn hold<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&
         let title = if ask.is_empty() { format!("{}: {}", if node.step == "approval" { "Approve" } else { "Your step" }, node.title) } else { ask.chars().take(120).collect() };
         let mut model = step_model(node);
         model["handoff"] = json!(format!("the {} item(s) it holds go on to the next step", items.len()));
-        let body = json!({"id": id, "type": "question", "status": "open", "title": title,
+        let mut body = json!({"id": id, "type": "question", "status": "open", "title": title,
             "body": format!("Flow {board}, step {} ({}), waits for {whom}. Mark this agreed (or done) to let the flow go on with the {} item(s) it holds; challenge it to stop the flow here. Then run the flow from step {} again.",
                             node.id, node.step, items.len(), node.id),
             "meta": {"ask": {"board": board, "step": node.id, "kind": node.step, "who": who, "items": items},
                      // D-studio-interaction-model point 9 (447a a): the one step model every chain shares
                      "step": model}});
+        match kind {
+            AskKind::Real => {}
+            AskKind::Rehearsal { player } => {
+                body["title"] = json!(format!("Rehearsal: {}", body["title"].as_str().unwrap_or("")));
+                body["body"] = json!(format!("Pretend (rehearsal of flow {board}): step {} is yours to play. Nothing real happens. Mark this agreed (or done) and the rehearsal goes on with the {} item(s) it holds (by itself within the hour, or press Rehearse from here on step {}); challenge it to stop the rehearsal here.",
+                                             node.id, items.len(), node.id));
+                body["meta"]["ask"]["rehearsal"] = json!(true);
+                body["meta"]["ask"]["player"] = json!(player);
+                body["meta"]["pretend"] = json!(true);
+            }
+            AskKind::Go { would } => {
+                body["title"] = json!(format!("Go for real? {}", node.title.chars().take(100).collect::<String>()));
+                body["body"] = json!(format!("Flow {board}, step {} ({}), run for real step by step. The last rehearsal said this step would {}. Mark this agreed and the step runs for real with the {} item(s) it holds (by itself within the hour, or press Go for real from step {}); challenge it to stop here. Only a hub owner can agree.",
+                                             node.id, node.step, if would.is_empty() { "act outside Nodach (no rehearsal yet)" } else { would.as_str() }, items.len(), node.id));
+                body["meta"]["ask"]["go"] = json!(true);
+                body["meta"]["ask"]["would"] = json!(would);
+                body["meta"]["urgent"] = json!(true);
+            }
+        }
         Hold::Ask { id, body }
     };
     let Some((&n, (items, status, by))) = asks.iter().next_back() else { return new_ask(next) };
     let allowed = |login: &str| {
         let named = !who.is_empty() && login.eq_ignore_ascii_case(&who);
+        if matches!(kind, AskKind::Go { .. }) { return is_owner(login); }   // acting outside for real: owners only
         match node.step.as_str() {
             "approval" => is_owner(login) || named,
             _ => is_owner(login) || named || who.is_empty(),
@@ -585,10 +628,44 @@ pub fn step_model(node: &Node) -> Value {
 /// "manual" opts out), not yet closed. The hourly wake-up runs each from its step. (board, step) pairs, oldest ask first.
 pub fn answered_asks<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
     let evs: Vec<&Value> = events.into_iter().collect();
-    let mut seen: Vec<(String, String)> = vec![];
+    answered_real(&evs, is_owner)
+}
+
+/// BQ-rehearsal-mode slice 2: answered pretend asks (rehearsals to go on, as their player) and answered go-asks
+/// (real step-by-step runs to go on). (board, step, kind) for the hourly carry-on; each ask's own carry_on rules apply.
+pub fn answered_rehearsal_asks<'a>(events: impl IntoIterator<Item = &'a Value>, is_owner: &dyn Fn(&str) -> bool) -> Vec<(String, String, AskKind)> {
+    let evs: Vec<&Value> = events.into_iter().collect();
+    let mut seen: Vec<(String, String, AskKind)> = vec![];
     for e in &evs {
         if e.get("kind").and_then(Value::as_str) != Some("item.create") { continue; }
         let Some(a) = e.pointer("/body/meta/ask") else { continue };
+        let (board, step) = (a.get("board").and_then(Value::as_str).unwrap_or(""), a.get("step").and_then(Value::as_str).unwrap_or(""));
+        let kind = if a.get("rehearsal").and_then(Value::as_bool) == Some(true) {
+            AskKind::Rehearsal { player: a.get("player").and_then(Value::as_str).unwrap_or("").to_string() }
+        } else if a.get("go").and_then(Value::as_bool) == Some(true) {
+            AskKind::Go { would: a.get("would").and_then(Value::as_str).unwrap_or("").to_string() }
+        } else { continue };
+        if board.is_empty() || step.is_empty() { continue; }
+        seen.retain(|(b, s, k)| !(b == board && s == step && k.tag() == kind.tag()));   // the latest ask's player and words
+        seen.push((board.to_string(), step.to_string(), kind));
+    }
+    let mut out = vec![];
+    for (board, step, kind) in seen {
+        let flow = fold(evs.iter().copied(), &board);
+        let Some(node) = flow.nodes.get(&step) else { continue };
+        // a rehearsal is pretend, so it always goes on once played; a go-ask keeps the step's own carry_on choice
+        if matches!(kind, AskKind::Go { .. }) && node.config.get("carry_on").and_then(Value::as_str) == Some("manual") { continue; }
+        if matches!(hold_as(evs.iter().copied(), is_owner, &board, node, &[], &kind), Hold::Pass { .. }) { out.push((board, step, kind)); }
+    }
+    out
+}
+
+fn answered_real(evs: &[&Value], is_owner: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
+    let mut seen: Vec<(String, String)> = vec![];
+    for e in evs {
+        if e.get("kind").and_then(Value::as_str) != Some("item.create") { continue; }
+        let Some(a) = e.pointer("/body/meta/ask") else { continue };
+        if a.get("rehearsal").is_some() || a.get("go").is_some() { continue; }   // slice 2 asks go on through answered_rehearsal_asks
         let (board, step) = (a.get("board").and_then(Value::as_str).unwrap_or(""), a.get("step").and_then(Value::as_str).unwrap_or(""));
         if board.is_empty() || step.is_empty() || seen.iter().any(|(b, s)| b == board && s == step) { continue; }
         seen.push((board.to_string(), step.to_string()));
@@ -702,3 +779,28 @@ pub fn stand_in(node: &Node, input: Vec<Value>, last: Option<Vec<Value>>, route:
     };
     (items, json!({"acts": m["acts"], "who": who, "where": m["where"], "tool": tool, "would": would}))
 }
+
+/// Does `login` play this step themselves in a rehearsal with "play my steps" on? Person and approval steps meant for
+/// them (named, or naming nobody); an agent's step never.
+pub fn plays_self(node: &Node, login: &str) -> bool {
+    if !HOLD_STEPS.contains(&node.step.as_str()) || step_model(node)["acts"] == "agent" { return false; }
+    let who = node.config.get("who").and_then(Value::as_str).unwrap_or("").trim();
+    who.is_empty() || who.eq_ignore_ascii_case(login)
+}
+
+/// What the latest rehearsal of `board` said each step would do (step id -> words), for the go-asks of a real run.
+pub fn last_would<'a>(events: impl IntoIterator<Item = &'a Value>, board: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for e in events {
+        if e.get("kind").and_then(Value::as_str) != Some("flow.run") { continue; }
+        let b = e.get("body").cloned().unwrap_or(Value::Null);
+        if b.get("board").and_then(Value::as_str).unwrap_or("main") != board || b.get("rehearsal").and_then(Value::as_bool) != Some(true) { continue; }
+        for st in b.get("steps").and_then(Value::as_array).into_iter().flatten() {
+            if let (Some(id), Some(w)) = (st.get("id").and_then(Value::as_str), st.pointer("/stand_in/would").and_then(Value::as_str)) { out.insert(id.to_string(), w.to_string()); }
+        }
+    }
+    out
+}
+
+/// Steps a real step-by-step run stops before, for an owner's go (they act outside Nodach).
+pub const GO_STEPS: [&str; 3] = ["fetch", "ai", "post"];

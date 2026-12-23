@@ -141,6 +141,8 @@ fn tools() -> Value {
              "board": {"type": "string", "description": "the flow's board (default main)"},
              "start": {"type": "string", "description": "the id of the step to start from"},
              "rehearsal": {"type": "boolean", "description": "BQ-rehearsal-mode: run as a pretend rehearsal. Filter and calc run as usual; fetch, ai, post, person and approval steps are played by stand-ins that record what would have happened, who would act, where and with which tool. Nothing is fetched, posted, asked or sent to an AI service. The flow.run is marked rehearsal and pretend."},
+             "play_self": {"type": "boolean", "description": "with rehearsal: the person steps meant for you wait on a pretend ask (ASK-<board>-<step>-r<n>) for you to play, instead of a stand-in; the rehearsal goes on once you answer it"},
+             "step_by_step": {"type": "boolean", "description": "a real run that stops before each step acting outside Nodach (fetch, ai, post) on a go-ask (ASK-<board>-<step>-go<n>) quoting what the last rehearsal said it would do; the step runs only once a hub owner agrees"},
              "session": {"type": "string", "description": "the session from begin_answer"}}}},
         {"name": "import_studio_events", "title": "Import Studio events",
          "description": "Copy Studio Web events into the hub's shared record, keeping each event's original author (Q99 A); the hub's importer key signs the copy. Doc ids already in the hub are skipped, so repeating is safe. Used by Studio Web's sync (D-129).",
