@@ -631,6 +631,22 @@ impl Record {
         Ok(out)
     }
 
+    /// BQ-route-health: today's route checks. Log lines go through port_writes; a route finding is made once (its id
+    /// names the route and day) and waits in the owners' My queue; a status closes it once the route answers again.
+    async fn route_health(&self, now: i64) {
+        let evs = self.all_events();
+        let (mut routing, owners) = { let b = self.hub.borrow(); let h = b.as_ref().unwrap(); (h.model_routing().at(now), h.owners().to_vec()) };
+        let writes = hub_core::route_health::run(self, &mut routing, &evs, now, &owners).await;
+        for (kind, item, body) in writes {
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if kind == "item.create" && (id.is_empty() || self.hub.borrow().as_ref().unwrap().knows_item(&id)) { continue; }
+            let what = item.clone().unwrap_or_else(|| id.clone());
+            if item.as_deref() == Some(hub_core::model_port::LOG_ID) { self.port_writes(vec![(kind, item, body)], "route health", now); continue; }
+            let outcome = match self.runner_write(&kind, item.as_deref(), body, "route health", now) { Ok(_) => "ok".to_string(), Err(e) => format!("failed: {}", e.chars().take(100).collect::<String>()) };
+            self.log(now, "/route-health", &kind, &outcome, &what);
+        }
+    }
+
     /// The AI port's log lines and usage entries, written as the flow runner (the log node is made once, first).
     fn port_writes(&self, writes: Vec<(String, Option<String>, serde_json::Value)>, login: &str, now: i64) {
         use hub_core::model_port as mp;
@@ -1808,6 +1824,8 @@ impl DurableObject for Record {
         }
         // BQ-1 step 3: storage is warn-only and grows with every write, so its notices are checked hourly
         self.usage_notices(now);
+        // BQ-route-health: each switched-on AI route gets one tiny test call a day (the first hourly pass of the UTC day)
+        self.route_health(now).await;
         Response::ok(format!("ran {}", due.len()))
     }
 

@@ -2266,7 +2266,8 @@ function renderQueue(){
       <div class="row"><span class="mono" style="font-weight:600">${k+1}. ${esc(c)}</span><span class="eyebrow">${esc(TYPES[i.type] || i.type || "item")} · ${esc(i.id)}</span>${i.meta?.urgent ? `<span class="pill" style="color:var(--bad)" data-urgent>urgent</span>` : ""}<span class="spacer"></span><span class="mute mono" title="asked">${esc((since||"").slice(0,10))}</span></div>
       <h3>${esc(i.title)}</h3>
       <div class="body" style="font-size:13px">${esc((i.body||"").slice(0,280))}${(i.body||"").length>280?"…":""}</div>
-      <div class="row"><span class="spacer"></span>${i.meta?.usage ? `<button data-qusage>Usage</button><button data-qdone="${esc(i.id)}">Mark seen</button>` : ""}<button data-qopen="${esc(i.id)}">Open</button></div>
+      ${i.meta?.route_health?.what_to_do ? `<p data-qtodo style="margin:6px 0 0"><b>What to do:</b> ${esc(i.meta.route_health.what_to_do)}</p>` : ""}
+      <div class="row"><span class="spacer"></span>${i.meta?.usage ? `<button data-qusage>Usage</button><button data-qdone="${esc(i.id)}">Mark seen</button>` : ""}${i.meta?.route_health && F.items.has("SET-ai-routing") ? `<button data-qopen="SET-ai-routing">Open SET-ai-routing</button>` : ""}<button data-qopen="${esc(i.id)}">Open</button></div>
     </li>`; }).join("") : '<li class="empty">Nothing waits on you. Claude carries on with its own lane.</li>';
   $("#queueList").querySelectorAll("[data-qopen]").forEach(b => b.onclick = () => select(b.dataset.qopen));
   $("#queueList").querySelectorAll("[data-qusage]").forEach(b => b.onclick = () => show("usage"));
