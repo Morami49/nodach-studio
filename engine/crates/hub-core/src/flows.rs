@@ -623,3 +623,82 @@ pub fn agent_done(mut body: Value, login: &str) -> Value {
     }
     body
 }
+
+// ------------------------------------------------------------------ rehearsal (BQ-rehearsal-mode slice 1, 441a a)
+// A run can start as a rehearsal: a pretend run on production. Steps inside Nodach that only reshape items (filter,
+// calc) run as usual. Every step that would act outside Nodach or ask a person (fetch, ai, post, person, approval)
+// is played by a stand-in instead: nothing is fetched, no AI service is called, nothing is posted, no ask is opened.
+// The stand-in records what would have happened, who would have acted, where and with which tool. The run record
+// carries `rehearsal: true` and `pretend: true`, and Studio shows it apart from real runs.
+
+/// Steps a rehearsal hands to a stand-in.
+pub const STAND_IN_STEPS: [&str; 5] = ["fetch", "ai", "post", "person", "approval"];
+
+/// The last items a real (not rehearsed) run saw at each step of `board`: its sample, so a rehearsal's fetch can hand
+/// later steps something real-shaped without fetching. Step id -> items.
+pub fn last_samples<'a>(events: impl IntoIterator<Item = &'a Value>, board: &str) -> HashMap<String, Vec<Value>> {
+    let mut out = HashMap::new();
+    for e in events {
+        if e.get("kind").and_then(Value::as_str) != Some("flow.run") { continue; }
+        let b = e.get("body").cloned().unwrap_or(Value::Null);
+        if b.get("board").and_then(Value::as_str).unwrap_or("main") != board || b.get("rehearsal").and_then(Value::as_bool) == Some(true) { continue; }
+        for st in b.get("steps").and_then(Value::as_array).into_iter().flatten() {
+            if let (Some(id), Some(s)) = (st.get("id").and_then(Value::as_str), st.get("sample").and_then(Value::as_array)) {
+                if st.get("ok").and_then(Value::as_bool) == Some(true) { out.insert(id.to_string(), s.clone()); }
+            }
+        }
+    }
+    out
+}
+
+fn host_of(url: &str) -> String {
+    url.trim().strip_prefix("https://").or_else(|| url.trim().strip_prefix("http://")).unwrap_or(url)
+        .split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("").to_string()
+}
+
+/// Play one step as a stand-in. `route` is what the AI port would choose for an ai step (service id and model), or
+/// why it would refuse; `last` is the last real run's sample for this step. Returns the items handed on and the
+/// stand-in record: {acts, who, where, tool, would}.
+pub fn stand_in(node: &Node, input: Vec<Value>, last: Option<Vec<Value>>, route: Result<(String, String), String>) -> (Vec<Value>, Value) {
+    let c = &node.config;
+    let m = step_model(node);
+    let cs = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let who_cfg = cs("who");
+    let (who, tool, would, items) = match node.step.as_str() {
+        "fetch" => {
+            let host = host_of(&cs("url"));
+            let n = last.as_ref().map(Vec::len).unwrap_or(0);
+            let using = if n > 0 { format!("; hands on the last real run's {n} sample item(s)") } else { "; no real run yet, so it hands on nothing".into() };
+            ("the hub (automation)".to_string(), host.clone(), format!("fetch a list from {host}{using}"), last.unwrap_or_default())
+        }
+        "ai" => {
+            let max = c.get("max_items").and_then(Value::as_u64).unwrap_or(10) as usize;
+            let set = { let s = cs("set"); if s.is_empty() { "ai".to_string() } else { s } };
+            let calls = input.len().min(max);
+            let (tool, would) = match &route {
+                Ok((svc, model)) => (format!("{svc} ({model})"), format!("ask {svc} ({model}) {calls} time(s), one per item, and save each answer as '{set}'")),
+                Err(why) => ("no AI service".to_string(), format!("be refused by the AI port: {}", why.chars().take(200).collect::<String>())),
+            };
+            let items = input.into_iter().enumerate().map(|(i, mut it)| {
+                if i < max { if let Some(o) = it.as_object_mut() { o.insert(set.clone(), json!("(rehearsal: no AI call)")); } }
+                it
+            }).collect();
+            ("the AI port (agent)".to_string(), tool, would, items)
+        }
+        "post" => {
+            let item = { let s = cs("item"); if s.is_empty() { "LOBBY-income".to_string() } else { s } };
+            let max = c.get("max_items").and_then(Value::as_u64).unwrap_or(30) as usize;
+            let first = input.first().map(|it| render(&cs("text"), it)).unwrap_or_default();
+            let lines = input.len().min(max);
+            let eg = if first.is_empty() { String::new() } else { format!(", the first saying \u{201c}{}\u{201d}", first.chars().take(120).collect::<String>()) };
+            ("the hub (automation)".to_string(), "Studio".to_string(), format!("post {lines} line(s) to {item}{eg}"), input)
+        }
+        _ => {   // person, approval
+            let who = if !who_cfg.is_empty() { who_cfg.clone() } else if node.step == "approval" { "any hub owner".into() } else { "anyone who can write here".into() };
+            let ask = { let s = cs("ask"); if s.is_empty() { node.title.clone() } else { s } };
+            let verb = if node.step == "approval" { "approve" } else if m["acts"] == "agent" { "do (an agent)" } else { "do" };
+            (who.clone(), m["where"].as_str().unwrap_or("Studio").to_string(), format!("ask {who} to {verb}: \u{201c}{ask}\u{201d}; a stand-in answered yes"), input)
+        }
+    };
+    (items, json!({"acts": m["acts"], "who": who, "where": m["where"], "tool": tool, "would": would}))
+}
