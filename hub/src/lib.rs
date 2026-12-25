@@ -239,10 +239,7 @@ impl Record {
         }
         let sql = self.sql();
         sql.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL)", None)?;
-        #[derive(Deserialize)]
-        struct Row { json: String }
-        let rows: Vec<Row> = sql.exec("SELECT json FROM events ORDER BY seq", None)?.to_array()?;
-        let evs: Vec<Event> = rows.into_iter().filter_map(|r| serde_json::from_str(&r.json).ok()).collect();
+        let evs = self.load_events(&sql)?;
         let (hub, r) = Hub::restore(evs);
         if !r.refused.is_empty() {
             console_error!("restore refused {} events", r.refused.len());
@@ -251,6 +248,45 @@ impl Record {
         hub.set_owners(self.owners());
         *self.hub.borrow_mut() = Some(hub);
         Ok(())
+    }
+
+    /// BQ-hub-wake-rows (552b a): the record from its chunks plus the events after the last chunk, so a wake reads a
+    /// dozen rows, not one per event (Cloudflare's free plan: 5 million rows read a day). The events table stays the
+    /// record; chunks are copies of settled ranges of it. Anything odd about the chunks: read the events table in full
+    /// and build them again.
+    fn load_events(&self, sql: &SqlStorage) -> Result<Vec<Event>> {
+        use hub_core::chunks;
+        #[derive(Deserialize)]
+        struct C { upto: f64, json: String }
+        #[derive(Deserialize)]
+        struct Row { seq: f64, json: String }
+        sql.exec("CREATE TABLE IF NOT EXISTS chunks (n INTEGER PRIMARY KEY AUTOINCREMENT, upto INTEGER NOT NULL, json TEXT NOT NULL)", None)?;
+        let cs: Vec<C> = sql.exec("SELECT upto, json FROM chunks ORDER BY n", None)?.to_array()?;
+        let mut evs: Vec<Event> = vec![];
+        let mut ok = chunks::uptos_ok(&cs.iter().map(|c| c.upto as i64).collect::<Vec<_>>());
+        if ok {
+            for c in &cs {
+                match serde_json::from_str::<Vec<Event>>(&c.json) { Ok(v) => evs.extend(v), Err(_) => { ok = false; break; } }
+            }
+        }
+        if !ok {
+            console_error!("chunks unreadable: reading the events table in full and packing it again");
+            evs.clear();
+            sql.exec("DELETE FROM chunks", None)?;
+        }
+        let after = if ok { cs.last().map(|c| c.upto as i64).unwrap_or(0) } else { 0 };
+        let tail: Vec<Row> = sql.exec("SELECT seq, json FROM events WHERE seq > ? ORDER BY seq", vec![(after as f64).into()])?.to_array()?;
+        evs.extend(tail.iter().filter_map(|r| serde_json::from_str::<Event>(&r.json).ok()));
+        if chunks::should_pack(tail.len()) {
+            let rows: Vec<(i64, String)> = tail.into_iter().map(|r| (r.seq as i64, r.json)).collect();
+            for (upto, json) in chunks::pack(&rows, chunks::MAX_BYTES) {
+                if let Err(e) = sql.exec("INSERT INTO chunks (upto, json) VALUES (?, ?)", vec![(upto as f64).into(), json.into()]) {
+                    console_error!("chunk not stored ({e}); the events table still has it");
+                    break;
+                }
+            }
+        }
+        Ok(evs)
     }
 
     fn persist(&self, evs: &[Event]) -> Result<()> {
@@ -1653,7 +1689,7 @@ impl Record {
                                             // BQ-code-host-port: the second confirm merges now, through the port, not on GitHub's timer
                                             let merge = if n == 2 {
                                                 let (m, soon) = self.code_host_pass(now, false).await;
-                                                if soon { self.code_host_soon().await; }
+                                                if soon { self.code_host_soon().await; } else { self.code_host_settled().await; }
                                                 m
                                             } else { serde_json::Value::Null };
                                             let a = self.approvals_state().and_then(|s| s.get(&item).cloned());
@@ -2104,7 +2140,7 @@ impl DurableObject for Record {
         // next wake-up first, so a failed run can never stop the schedule
         self.state.storage().set_alarm(code_host::next_tick(now)).await?;
         let (_, soon) = self.code_host_pass(now, true).await;
-        if soon { self.code_host_soon().await; }
+        if soon { self.code_host_soon().await; } else { self.code_host_settled().await; }
         let hour = now.div_euclid(3_600_000);
         if self.state.storage().get::<i64>("hourly_hour").await.ok().flatten() == Some(hour) {
             return Response::ok("code host only");
