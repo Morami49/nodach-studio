@@ -4802,7 +4802,7 @@ async def s_job_replay_report_from_record(b):
           and longest[1].startswith("13.1 h inside 13") and longest[2].startswith("8.6 h between 02 and 03")
           and len(hand) == 3 and hand[0].startswith("01 → 02: person to agent") and hand[1].startswith("08 → 09: agent to person") and hand[2].startswith("12 → 13: person to agent")
           and "F-wh-261213-switch-on-wait" in s13 and "took 13.1 h" in s13
-          and "12 Dec 16:59 (one event)" in s09 and "waited 14.5 h before it" in s09 and "where: other, outside Nodach" in s09
+          and "12 Dec 16:59 (one event)" in s09 and "waited 14.5 h before it" in s09 and "where: outside Nodach" in s09
           and "Would have helped, not tied to a step: F-wh-261213-staging-loop" in body
           and addr == "#/home/flow-proc-free-routes/rp%3AREPLAY-build-free-routes-1" and opened == "PROC-build-free-routes-10"
           and "In REPLAY-build-free-routes-1: 12 Dec 16:59 (one event on the record) · waited 14.5 h before it" in step9
@@ -4856,6 +4856,61 @@ async def s_route_health_needs_you(b):
 
 
 SCENARIOS += [s_route_health_needs_you]
+
+
+async def s_job_replay_compare_with_rehearsal(b):
+    """BQ-job-replay (2)-(3), 535b a: since replay 1, step 09 (the Groq key) moved into Studio on the board, and Nowed
+    rehearsed the job playing his own steps: 01 and 09 on pretend asks, the rest by stand-ins, over three runs. The
+    REPLAY node now compares: steps inside Nodach 3 then → 4 now, hand-offs 3 → 3, 09 moved inside Nodach, and his
+    played steps timed (01: 5 min now, 26 min then; 09: 14 min now, then it waited 14.5 h before it ran). Before any
+    rehearsal it says how to start one. Nothing is written."""
+    H = job_replay_hub()
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await o.goto("http://hub.test/studio#/home/flow-proc-free-routes")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"rp:\"]').length === 1", 2800)
+    empty = await open_ctl(o, "rp:REPLAY-build-free-routes-1")
+    n = [0]
+    def add(ts, kind, item, body, who="flow"):
+        n[0] += 1
+        a = {"id": "flow:runner", "label": "Flow runner (for Morami49)", "role": "agent"} if who == "flow" else {"id": f"github:{who}", "label": who, "role": "owner"}
+        H["docs"].append({"doc_id": f"jc{n[0]}", "event": {"ts": ts, "kind": kind, "item": item, "body": body, "branch": "main", "author": a}})
+    add("2026-12-23T18:00:00.000Z", "flow.node", None, {"board": "proc-free-routes", "id": "s09", "step": "person", "title": "Groq key",
+        "config": {"acts": "person", "who": "Morami49", "where": "Studio", "ask": "Is the Groq key saved?"}, "x": 40, "y": 80}, "Morami49")
+    ask = lambda st: {"id": f"ASK-proc-free-routes-{st}-r1", "type": "question", "status": "open", "title": "Rehearsal: " + st,
+                      "meta": {"pretend": True, "ask": {"board": "proc-free-routes", "step": st, "kind": "person", "who": "Morami49", "items": [], "rehearsal": True, "player": "Morami49"}}}
+    si = lambda st, acts, where: {"id": st, "step": "person", "ok": True, "count": 0, "stand_in": {"acts": acts, "who": "x", "where": where, "tool": where, "would": "w"}}
+    agents = {"s02": "Studio", "s03": "GitHub", "s04": "other", "s05": "GitHub", "s06": "claude.ai", "s07": "other", "s08": "Studio"}
+    add("2026-12-24T09:00:00.000Z", "item.create", None, ask("s01"))
+    add("2026-12-24T09:00:00.000Z", "flow.run", None, {"board": "proc-free-routes", "start": "s01", "ok": True, "rehearsal": True, "pretend": True, "play_self": True,
+        "steps": [{"id": "s01", "step": "person", "ok": True, "waiting": True, "ask": "ASK-proc-free-routes-s01-r1"}]})
+    add("2026-12-24T09:05:00.000Z", "status", "ASK-proc-free-routes-s01-r1", {"status": "agreed"}, "Morami49")
+    add("2026-12-24T09:06:00.000Z", "item.create", None, ask("s09"))
+    add("2026-12-24T09:06:00.000Z", "flow.run", None, {"board": "proc-free-routes", "start": "s01", "ok": True, "rehearsal": True, "pretend": True, "play_self": True,
+        "steps": [{"id": "s01", "step": "person", "ok": True, "ask": "ASK-proc-free-routes-s01-r1", "by": "Morami49", "played": True}]
+                 + [si(k, "agent", w) for k, w in agents.items()] + [{"id": "s09", "step": "person", "ok": True, "waiting": True, "ask": "ASK-proc-free-routes-s09-r1"}]})
+    add("2026-12-24T09:20:00.000Z", "status", "ASK-proc-free-routes-s09-r1", {"status": "agreed"}, "Morami49")
+    add("2026-12-24T09:21:00.000Z", "flow.run", None, {"board": "proc-free-routes", "start": "s09", "ok": True, "rehearsal": True, "pretend": True, "play_self": True,
+        "steps": [{"id": "s09", "step": "person", "ok": True, "ask": "ASK-proc-free-routes-s09-r1", "by": "Morami49", "played": True},
+                  si("s10", "person", "other"), si("s11", "person", "GitHub"), {**si("s12", "person", "GitHub"), "step": "approval"}, si("s13", "agent", "Studio")]})
+    before = len(H["docs"])
+    await o.goto("http://hub.test/studio#/home/flow-proc-free-routes")
+    await settle(o, "document.querySelectorAll('.react-flow__node[data-id^=\"rp:\"]').length === 1", 2800)
+    body = await open_ctl(o, "rp:REPLAY-build-free-routes-1")
+    cmp_txt = await o.inner_text('[data-ctl="rp:REPLAY-build-free-routes-1"] [data-replay-compare]')
+    await o.locator('[data-ctl="rp:REPLAY-build-free-routes-1"] [data-replay-compare]').scroll_into_view_if_needed()
+    await shot(o, "s_job_replay-5-compare-with-rehearsal")
+    ok = ("No rehearsal of board proc-free-routes yet" in empty
+          and "Rehearsed 24 Dec 09:00 to 24 Dec 09:21, in 3 runs" in cmp_txt
+          and "Steps inside Nodach: 3 then → 4 now" in cmp_txt and "Hand-offs between a person and an agent: 3 then → 3 now" in cmp_txt
+          and "Moved inside Nodach:" in cmp_txt and "09 Groq key: now in Studio" in cmp_txt
+          and "01: you took 5 min to play it now; it took 26 min then" in cmp_txt
+          and "09: you took 14 min to play it now; then it waited 14.5 h before it ran" in cmp_txt
+          and len(H["docs"]) == before and not o.errors)
+    return ok, f"empty={'No rehearsal' in empty}, cmp={cmp_txt!r}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_job_replay_compare_with_rehearsal]
+
 
 # ---------------------------------------------------------------- BQ-rehearsal-mode slice 1 (441a a): a pretend run
 async def s_rehearsal_mode_board_rehearse(b):
@@ -4969,6 +5024,32 @@ async def s_rehearsal_mode_play_and_go(b):
 
 
 SCENARIOS += [s_rehearsal_mode_play_and_go]
+
+
+async def s_rehearsal_mode_pretend_ask_on_top(b):
+    """BQ-rehearsal-mode (543a, 23 Dec): Nowed clicked Rehearse, playing my steps and opened My queue, but it lists
+    oldest first, so the pretend ask for step 01 sat below every open question back to November. A pretend ask now
+    comes first, under anything urgent, and the older questions keep their order after it."""
+    H = canvas_boards_hub()
+    def add(ts, body):
+        H["docs"].append({"doc_id": f"pa{len(H['docs'])}", "event": {"ts": ts, "item": None, "branch": "main", "kind": "item.create",
+            "author": {"id": "github:Morami49", "label": "Morami49", "role": "owner"}, "body": body}})
+    add("2026-11-04T10:00:00.000Z", {"id": "Q-old-one", "type": "question", "status": "open", "title": "An old question", "refs": []})
+    add("2026-11-05T10:00:00.000Z", {"id": "Q-old-two", "type": "question", "status": "open", "title": "Another old question", "refs": []})
+    add("2026-12-23T17:03:25.000Z", {"id": "ASK-proc-free-routes-s01-r1", "type": "question", "status": "open", "title": "Rehearsal: Start the free-routes job?",
+        "body": "Pretend (rehearsal of flow proc-free-routes): step s01 is yours to play.",
+        "meta": {"pretend": True, "ask": {"board": "proc-free-routes", "step": "s01", "kind": "person", "who": "Morami49", "items": [], "rehearsal": True, "player": "Morami49"}}})
+    add("2026-12-23T17:04:00.000Z", {"id": "Q-urgent-now", "type": "question", "status": "open", "title": "Something urgent", "refs": [], "meta": {"urgent": True}})
+    o = await open_teams_canvas(b, H, "Morami49", True)
+    await o.evaluate("show('queue')"); await o.wait_for_timeout(500)
+    order = await o.evaluate("[...document.querySelectorAll('#queueList li[data-q]')].map(li => li.dataset.q)")
+    await shot(o, "s_rehearsal_mode-6-pretend-ask-on-top")
+    pick = [q for q in order if q in ("Q-urgent-now", "ASK-proc-free-routes-s01-r1", "Q-old-one", "Q-old-two")]
+    ok = pick == ["Q-urgent-now", "ASK-proc-free-routes-s01-r1", "Q-old-one", "Q-old-two"] and order[:2] == pick[:2] and not o.errors
+    return ok, f"order={order[:6]}, errors={o.errors[:1]}"
+
+
+SCENARIOS += [s_rehearsal_mode_pretend_ask_on_top]
 
 if __name__ == "__main__":
     asyncio.run(main())
