@@ -42,6 +42,7 @@ pub mod approvals;
 pub mod kinds;
 pub mod code_host;
 pub mod route_health;
+pub mod chunks;
 
 pub const IMPORT_KIND: &str = "studio.event";
 /// A Studio-shaped write made on a node other than Studio Web (PC, phone, an AI via the hub).
