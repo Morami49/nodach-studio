@@ -55,6 +55,8 @@ pub struct Pr {
     pub url: String,
     pub body: String,
     pub labels: Vec<String>,
+    /// GitHub's mergeable: Some(false) when the PR conflicts with its base, None while GitHub is still working it out.
+    pub mergeable: Option<bool>,
 }
 
 impl Pr {
@@ -213,12 +215,23 @@ pub fn merge_decision(approval_id: &str, approved_sha: &str, pr: &Pr, runs: &[Va
         return Decision::Skip(format!("#{} moved after the approval (approved {}, head now {}): the approval doesn't cover it; approve the new head",
             pr.number, short(approved_sha), short(&pr.head_sha)));
     }
+    // BQ-hub-wake-rows (552b a): a PR that conflicts with main can't merge, and GitHub runs no checks on it, so the
+    // hold check would never come back after hold came off. Skip it and leave hold where it is.
+    if pr.mergeable == Some(false) {
+        return Decision::Skip(format!("#{} conflicts with main: merge main into it first; hold stays on", pr.number));
+    }
     let t = tests_view(&checks_view(runs));
     if t["passed"] != json!(true) {
         return Decision::Skip(format!("#{}: {}: merges once they pass", pr.number, s(&t, "summary")));
     }
     Decision::Merge(format!("#{} at {}: approved on the hub from two devices ({approval_id}), tests passed", pr.number, short(&pr.head_sha)))
 }
+
+/// BQ-hub-wake-rows (552b a): how many passes in a row may come back a minute later (a merge waiting on the hold check)
+/// before the node returns to its 10-minute alarm. A wait that never settled kept the hub awake every minute for days.
+pub const SOON_MAX: u32 = 10;
+/// Come back in a minute after `passes_in_a_row` waiting passes?
+pub fn soon_again(passes_in_a_row: u32) -> bool { passes_in_a_row < SOON_MAX }
 
 // ---- the drivers: what the hub does through the port ----
 
@@ -332,6 +345,7 @@ pub fn pr_from_github(v: &Value) -> Pr {
         url: s(v, "html_url").into(),
         body: s(v, "body").into(),
         labels: v.get("labels").and_then(Value::as_array).map(|a| a.iter().map(|l| s(l, "name").to_string()).collect()).unwrap_or_default(),
+        mergeable: v.get("mergeable").and_then(Value::as_bool),
     }
 }
 
@@ -461,7 +475,7 @@ mod tests {
     fn pr() -> Pr {
         Pr { number: 121, state: "open".into(), merged: false, base: "main".into(), head_sha: sha('a'), title: "Two-device confirm".into(),
              url: "https://github.com/x/pull/121".into(), labels: vec!["hold".into()],
-             body: "**HIGH RISK**\nReview: https://claude.ai/code/artifact/abc-123 and https://staging.nodach.com/studio#approvals".into() }
+             body: "**HIGH RISK**\nReview: https://claude.ai/code/artifact/abc-123 and https://staging.nodach.com/studio#approvals".into(), mergeable: None }
     }
 
     // the approved_merge.py cases, one for one (scripts/test_approved_merge.py)
@@ -661,6 +675,28 @@ mod tests {
         gh.runs.borrow_mut().push(json!({"name": "no-hold-label", "conclusion": "success", "started_at": "2026-12-11T16:01:00Z"}));
         let pass = run(merge_ready(&host, &ready(&sha('a')), Mode::Live));
         assert_eq!(pass.merged, vec![121], "{:?}", pass.lines);
+    }
+
+    #[test]
+    fn hub_wake_rows_a_conflicting_pr_is_skipped_and_keeps_hold() {
+        // #98 (24 Dec): approved by the 18 Dec misfire, conflicting with main, tests green on its head. The pass took
+        // hold off and waited a minute for a hold check GitHub never runs on a conflicting PR, every minute, for days.
+        let gh = FakeGitHub::new(&["hold"]);
+        gh.pr.borrow_mut()["mergeable"] = json!(false);
+        let host = GitHub { repo: REPO.into(), t: &gh };
+        let pass = run(merge_ready(&host, &ready(&sha('a')), Mode::Live));
+        assert!(!pass.soon && pass.merged.is_empty(), "{:?}", pass.lines);
+        assert!(pass.lines.iter().any(|l| l.contains("conflicts with main")), "{:?}", pass.lines);
+        assert!(gh.labels().as_array().unwrap().iter().any(|l| l["name"] == "hold"), "hold stays on");
+        assert!(gh.calls.borrow().iter().all(|c| c.starts_with("GET")), "nothing changed: {:?}", gh.calls.borrow());
+        // GitHub still working it out (null) is not a conflict
+        assert_eq!(pr_from_github(&json!({"mergeable": null})).mergeable, None);
+    }
+
+    #[test]
+    fn hub_wake_rows_minute_retries_stop_after_soon_max() {
+        assert!(soon_again(0) && soon_again(SOON_MAX - 1));
+        assert!(!soon_again(SOON_MAX) && !soon_again(SOON_MAX + 50));
     }
 
     #[test]
