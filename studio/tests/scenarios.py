@@ -1796,6 +1796,11 @@ async def open_teams_hub(browser, H, login, owner):
         if path == "/health":
             return await route.fulfill(body="ok test", content_type="text/plain")
         if path == "/studio/api/me":
+            H["me_asks"] = H.get("me_asks", 0) + 1
+            if H.get("me_hang", 0) > 0:   # s_signin_never_stuck: the ask never comes back (the page gives up on it)
+                H["me_hang"] -= 1; await asyncio.sleep(3)
+                try: return await js(me)
+                except Exception: return
             return await js(me)
         if path == "/studio/api/profiles":
             return await js({"account": {"id": f"acct:github:{login.lower()}"}, "profiles": [{"id": f"P-{login.lower()}", "kind": "personal", "label": "Personal"}], "connections": []})
@@ -5024,6 +5029,41 @@ async def s_rehearsal_mode_play_and_go(b):
 
 
 SCENARIOS += [s_rehearsal_mode_play_and_go]
+
+
+async def s_signin_never_stuck_retries_me(b):
+    """548 (23 Dec): opening a Studio link sat on 'signing in…' for good: the page's first ask (/studio/api/me) never
+    came back and nothing asked again, so nothing loaded. Now each ask gives up after a while and the next one goes
+    out: with the first two asks hanging, the third signs in and the record loads."""
+    H = canvas_boards_hub()
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await p.ctx.add_init_script("window.__nodachMeMs = 400;")
+    H["me_hang"] = 2; H["me_asks"] = 0
+    await p.goto("http://hub.test/studio?profile=P-morami49#ASK-proc-free-routes-s01-r1"); await p.reload()
+    await p.wait_for_timeout(3500)
+    st = await p.evaluate("({me: S.me, n: F.items.size, stuck: !!document.getElementById('bootStuck')})")
+    ok = st["me"] == "github:Morami49" and st["n"] > 0 and not st["stuck"] and H["me_asks"] >= 3 and not p.errors
+    return ok, f"state={st}, asks={H['me_asks']}, errors={p.errors[:1]}"
+
+
+async def s_signin_never_stuck_says_so(b):
+    """548: when the hub can't be reached at all, the page says so with a Reload button instead of 'signing in…'."""
+    H = canvas_boards_hub()
+    p = await open_teams_hub(b, H, "Morami49", True)
+    await p.ctx.add_init_script("window.__nodachMeMs = 300;")
+    H["me_hang"] = 99
+    await p.reload()
+    await p.wait_for_timeout(2500)
+    banner = await p.evaluate("document.getElementById('bootStuck')?.innerText || ''")
+    await p.evaluate("renderAvatarMenu()")
+    acct = await p.evaluate("document.querySelector('#acctName')?.textContent || ''")
+    await shot(p, "s_signin_never_stuck-1-says-so")
+    H["me_hang"] = 0
+    ok = "couldn't reach the hub" in banner and "Reload" in banner and acct == "couldn't reach the hub: reload" and not p.errors
+    return ok, f"banner={banner!r}, acct={acct!r}, errors={p.errors[:1]}"
+
+
+SCENARIOS += [s_signin_never_stuck_retries_me, s_signin_never_stuck_says_so]
 
 
 async def s_rehearsal_mode_pretend_ask_on_top(b):
