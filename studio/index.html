@@ -3282,7 +3282,7 @@ const NAV = (() => {
 })();
 function renderAvatarMenu(){
   const nm = S.me ? (S.names[S.me] || (S.owner ? "Nowed" : "a member")) : "";
-  $("#acctName").textContent = nm ? nm + (S.owner ? " · owner" : " · member") : (window.claude?.use ? "signing in…" : "offline preview");
+  $("#acctName").textContent = nm ? nm + (S.owner ? " · owner" : " · member") : S.bootStuck ? "couldn't reach the hub: reload" : (window.claude?.use ? "signing in…" : "offline preview");
   NodachProfile.renderMenu();
 }
 function avatarInitial(){ const nm = S.me ? (S.names[S.me] || (S.owner ? "Nowed" : "")) : "";
@@ -4664,19 +4664,33 @@ async function signOut(){
 }
 
 /* ---------------------------------------------------------------- boot */
+/* 548 (23 Dec): a refresh sat on "signing in…" for good. Nothing on the first screen may stop sign-in: a view that
+   fails to draw is noted and boot goes on; if the hub can't be reached, the page says so with a Reload button. */
+function bootStuck(why){
+  S.bootStuck = why; try { renderAvatarMenu(); } catch {}
+  if (document.getElementById("bootStuck")) return;
+  const d = document.createElement("div"); d.id = "bootStuck"; d.setAttribute("role", "alert");
+  d.style.cssText = "position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:9999;background:#5f1f1f;color:#fff;padding:8px 14px;border-radius:8px;font:14px system-ui;max-width:min(92vw,640px)";
+  d.textContent = why + " ";
+  const b = document.createElement("button"); b.textContent = "Reload"; b.style.cssText = "margin-left:8px;font:inherit;padding:2px 10px;cursor:pointer";
+  b.onclick = () => location.reload(); d.append(b); document.body.append(d);
+}
 (async function boot(){
-  show(store.get("view") || (innerWidth < 600 ? "capture" : "map"));
+  try { show(store.get("view") || (innerWidth < 600 ? "capture" : "map")); }
+  catch (e){ S.bootError = String(e && e.message || e); try { show("map"); } catch {} }
   // F-s92-back-flaky: the canvas is a module that can land after 1.5 s on a slow machine; reading a place address (#/…)
   // before it did dropped the address, so reload and pasted links opened on the Galaxy. Wait for it (up to 15 s more).
   setTimeout(function fromHash(tries = 0){
     if (/^#\//.test(location.hash) && !window.NodachCanvas && !S.classicMap && tries < 60) return setTimeout(() => fromHash(tries + 1), 250);
     if (worldFromHash()) return; const h = location.hash.slice(1); if (h && F.items.has(h)) select(h); }, 1500);
-  refresh();
+  try { refresh(); } catch (e){ S.bootError = String(e && e.message || e); }
   const timer = setTimeout(() => { $("#conn").textContent = "can't reach the store yet"; }, 10000);
   if (!window.claude?.use){ clearTimeout(timer); $("#conn").textContent = "offline preview"; return; }
   const [db, user] = await Promise.all([window.claude.use("db"), window.claude.use("user")]);
   window.claude.use("mcp").then(m => { S.mcp = m; if (S.view==="hub") renderHub(); if (m) setTimeout(hubAutoSync, window.__autoSyncDelay ?? 4000); }).catch(() => {});
-  if (!db){ clearTimeout(timer); $("#conn").textContent = "sign in to load"; return; }
+  if (!db){ clearTimeout(timer); $("#conn").textContent = "sign in to load";
+    if (window.__nodach?.standalone) bootStuck("Studio couldn't reach the hub to sign you in (it tried 3 times). Nothing was lost.");
+    return; }
   S.db = db; S.user = user;
   if (user){
     // F-email-author: the hub keys every account, email ones included, as github:<login> (hub_core::authorship), while
