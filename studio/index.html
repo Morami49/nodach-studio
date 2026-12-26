@@ -3647,26 +3647,41 @@ function fetchApprovals(force){
 const apPost = (path, body) => fetch(path, {method:"POST", credentials:"same-origin",
   headers:{"content-type":"application/json", "x-nodach-studio":"1", ...NodachProfile.headers()}, body:JSON.stringify(body)});
 const apTime = ms => new Date(ms).toLocaleTimeString("en-GB", {hour:"2-digit", minute:"2-digit"});
+/* BQ-approvals-misfire (18 Dec: each confirm took 5-12 s and showed nothing, so Nowed tapped about ten times across two
+   devices while the list redrew under his finger). Now: a tap turns every Confirm off at once and shows "Confirming…"
+   until the hub answers; the list isn't redrawn while a confirm is out (AP_PENDING), so cards can't move under a
+   second tap; each confirm sends the approval id and the exact head its card showed, and the hub refuses any other
+   head; every card and button names the PR (number and title) on both devices. */
+let AP_PENDING = null;
+const apShort = x => esc(String(x || "").slice(0,7));
+function apName(a){ const t = a.target || {}; return t.pr ? `#${t.pr}${t.title ? `: ${t.title}` : ""}` : (t.item || a.id); }
 function apCard(a, dev){
   const t = a.target || {}, pr = t.pr ? `#${t.pr}` : esc(t.item || "");
   const checks = (a.checks || []).map(c => `<li data-check="${esc(c.name)}"><span class="${c.conclusion === "success" ? "ok" : "bad"}">${c.conclusion === "success" ? "✓" : "✗"}</span> ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.name)}</a>` : esc(c.name)} <span class="mute">${esc(c.conclusion)}</span></li>`).join("");
   const tests = a.tests ? `<div class="row" data-tests><b>Tests:</b> <span class="${a.tests.passed ? "ok" : "bad"}">${esc(a.tests.summary || "")}</span>${a.tests.url ? ` <a href="${esc(a.tests.url)}" target="_blank" rel="noopener">results</a>` : ""}</div>` : "";
-  const first = a.first, done = a.approved;
+  const first = a.first, done = a.approved, st = a.stale, wd = a.withdrawn;
   const state = a.state === "merged" ? `<b class="ok">Merged</b>${a.merged?.merged_sha ? ` <span class="mono mute">${esc(String(a.merged.merged_sha).slice(0,7))}</span>` : ""}`
+    : wd ? `<span><b class="bad">Withdrawn</b>${wd.why ? `: ${esc(wd.why)}` : ""}. Its confirms no longer count and hold is back on. Reopen it to approve again.</span>`
     : done ? `<span><b class="ok">Approved</b> from ${done.map(c => esc(c.label)).join(" and ")} · the hub merges it within 10 minutes</span>`
-    : first ? `<span><b>1 of 2.</b> Confirmed on ${esc(first.label)} at ${apTime(first.at)}. Confirm on another device before ${apTime(first.at + a.window_ms)}.</span>`
+    : first ? `<span><b>1 of 2.</b> ${esc(pr)} confirmed on ${esc(first.label)} at ${apTime(first.at)}. Confirm on another device before ${apTime(first.at + a.window_ms)}.</span>`
+    : st ? `<span data-ap-stale><b class="bad">Stale.</b> You ${st.had === "approved" ? "approved" : "confirmed"} <span class="mono">${apShort(st.sha)}</span>, but ${esc(pr)} has moved to <span class="mono">${apShort(st.now)}</span> since (new commits, or main merged in). Look at the new version, then confirm again from two devices.</span>`
     : `<span><b>Waiting</b> for your first confirm</span>`;
   const here = first && dev && first.device === dev.id && (APPROVALS.now_ms ?? Date.now()) <= first.at + a.window_ms;
-  const can = !done && a.state !== "merged";
-  return `<div class="card" data-approval="${esc(a.id)}" data-state="${esc(a.state)}">
-    <h3>${esc(a.title || a.id)} <span class="mute mono" style="font-size:12px">${esc(a.id)}</span></h3>
+  const can = !done && !wd && a.state !== "merged";
+  const pending = AP_PENDING === a.id;
+  const btnText = pending ? `Confirming ${esc(pr)}… (this takes up to 15 s)` : here ? "Confirmed here: use your other device" : `Confirm ${esc(pr)} on ${esc(dev?.label || "this device")}`;
+  const owner = APPROVALS.approver;
+  const back = owner && a.state !== "merged" ? (wd ? `<button class="apReopen" data-id="${esc(a.id)}">Reopen</button>`
+    : (first || done) ? `<button class="apWithdraw" data-id="${esc(a.id)}">Withdraw</button>` : "") : "";
+  return `<div class="card" data-approval="${esc(a.id)}" data-state="${esc(a.state)}" data-pr="${esc(t.pr ?? "")}" data-fullsha="${esc(t.sha || "")}">
+    <h3><span data-ap-name>${esc(apName(a))}</span> <span class="mute mono" style="font-size:12px">${esc(a.id)}</span></h3>
     <div class="row"><span>Approves ${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${pr}</a>` : pr} at <span class="mono" data-sha>${esc(String(t.sha || "").slice(0,7))}</span></span>
       ${a.review_url ? `<a data-review href="${esc(a.review_url)}" target="_blank" rel="noopener">Open the review page</a>` : `<span class="bad">No review page linked yet</span>`}</div>
     ${checks ? `<ul class="aplist" style="margin:4px 0;padding-left:18px">${checks}</ul>` : `<p class="mute" style="margin:0">No checks reported yet.</p>`}
     ${tests}
     <div class="row" data-ap-state>${state}</div>
-    ${can ? `<div class="row"><button class="apConfirm" data-id="${esc(a.id)}" ${dev && !here ? "" : "disabled"}>${here ? "Confirmed here: use your other device" : `Confirm on ${esc(dev?.label || "this device")}`}</button>
-      <span class="mute apNote" role="status"></span></div>` : ""}
+    ${can || back ? `<div class="row">${can ? `<button class="apConfirm" data-id="${esc(a.id)}" data-sha="${esc(t.sha || "")}" aria-busy="${pending}" ${dev && !here && !AP_PENDING ? "" : "disabled"}>${btnText}</button>` : ""}${back}
+      <span class="mute apNote" role="status">${pending ? "Waiting for the hub. Don't tap again: it answers in a few seconds." : ""}</span></div>` : ""}
   </div>`;
 }
 async function renderApprovals(force){
@@ -3675,8 +3690,10 @@ async function renderApprovals(force){
     D.innerHTML = `<p class="mute" style="margin:0" id="apAway">Approvals are kept by the hub: open Studio at staging.nodach.com/studio (or studio.nodach.com) to approve.</p>`;
     L.innerHTML = ""; return;
   }
+  // BQ-approvals-misfire: while a confirm is out, nothing redraws the list, so no card moves under a second tap
+  if (AP_PENDING) return;
   await fetchApprovals(force);
-  if (S.view !== "approvals") return;
+  if (S.view !== "approvals" || AP_PENDING) return;
   if (!APPROVALS){ D.innerHTML = `<p class="bad" style="margin:0">Couldn't read approvals from the hub.</p>`; L.innerHTML = ""; return; }
   const dev = APPROVALS.device;
   D.innerHTML = `<h3>This device</h3>` + (dev
@@ -3692,12 +3709,44 @@ async function renderApprovals(force){
   };
   const fg = $("#apForget"); if (fg) fg.onclick = async () => { await apPost("/studio/api/approvals/device", {forget:true}); renderApprovals(true); };
   L.querySelectorAll(".apConfirm").forEach(b => b.onclick = async () => {
-    b.disabled = true; const note = b.parentElement.querySelector(".apNote");
-    const r = await apPost("/studio/api/approvals/confirm", {item:b.dataset.id}); const v = await r.json().catch(() => ({}));
-    if (!r.ok){ note.textContent = v.error || "The hub refused this confirm."; note.classList.add("bad"); b.disabled = false; return; }
-    toast(v.step === 2 ? "Approved from two devices: the hub merges it next" : (v.note || "Confirmed (1 of 2): now confirm on your other device"));
+    if (AP_PENDING || b.disabled) return;             // one confirm at a time; later taps do nothing
+    const id = b.dataset.id, sha = b.dataset.sha, card = b.closest("[data-approval]"), pr = card?.dataset.pr || "";
+    AP_PENDING = id;
+    L.querySelectorAll(".apConfirm").forEach(x => x.disabled = true);
+    b.setAttribute("aria-busy", "true"); b.textContent = `Confirming ${pr ? "#" + pr : id}… (this takes up to 15 s)`;
+    const note = b.parentElement.querySelector(".apNote"); note.classList.remove("bad");
+    note.textContent = "Waiting for the hub. Don't tap again: it answers in a few seconds.";
+    let r = null, v = {};
+    try { r = await apPost("/studio/api/approvals/confirm", {item:id, sha, pr:pr ? Number(pr) : null}); v = await r.json().catch(() => ({})); } catch { r = null; }
+    AP_PENDING = null;
+    if (!r || !r.ok){
+      L.querySelectorAll(".apConfirm").forEach(x => x.disabled = false);
+      b.setAttribute("aria-busy", "false"); b.textContent = `Confirm ${pr ? "#" + pr : id} on ${APPROVALS.device?.label || "this device"}`;
+      note.textContent = v.error || (r ? "The hub refused this confirm." : "The hub didn't answer. Nothing was confirmed; try again."); note.classList.add("bad");
+      if (v.error && /head is now|which version/.test(v.error)){ toast(v.error); renderApprovals(true); }   // the card was out of date: say why, show the new head
+      return;
+    }
+    toast(v.step === 2 ? `Approved ${pr ? "#" + pr : id} from two devices: the hub merges it next` : (v.note || `Confirmed ${pr ? "#" + pr : id} (1 of 2): now confirm on your other device`));
     renderApprovals(true);
   });
+  const back = (b, reopen) => async () => {
+    if (AP_PENDING) return;
+    const card = b.closest("[data-approval]"), name = card.querySelector("[data-ap-name]")?.textContent || b.dataset.id;
+    // withdrawing asks twice, in place: the button turns into a plain question naming the PR
+    if (!reopen && b.dataset.armed !== "1"){
+      b.dataset.armed = "1"; b.textContent = `Yes, withdraw ${name.split(":")[0]}`;
+      const n = card.querySelector(".apNote"); n.classList.remove("bad");
+      n.textContent = "Its confirms stop counting, hold goes back on, and nothing merges until you reopen it and confirm again from two devices.";
+      return;
+    }
+    b.disabled = true;
+    const r = await apPost("/studio/api/approvals/withdraw", reopen ? {item:b.dataset.id, reopen:true} : {item:b.dataset.id}); const v = await r.json().catch(() => ({}));
+    if (!r.ok){ const n = card.querySelector(".apNote"); n.textContent = v.error || "The hub refused."; n.classList.add("bad"); b.disabled = false; return; }
+    toast(reopen ? `Reopened ${name}: confirm it from two devices` : `Withdrew ${name}: hold is back on`);
+    renderApprovals(true);
+  };
+  L.querySelectorAll(".apWithdraw").forEach(b => b.onclick = back(b, false));
+  L.querySelectorAll(".apReopen").forEach(b => b.onclick = back(b, true));
 }
 
 /* ---------------------------------------------------------------- teamspaces view (FUN-1 v2, BQ-1 step 2)

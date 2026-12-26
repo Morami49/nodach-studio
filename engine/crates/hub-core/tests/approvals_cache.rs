@@ -15,7 +15,7 @@ fn ev(kind: &str, item: Option<&str>, body: Value, n: u32) -> Value {
 
 fn confirm(ck: &[u8; 32], device: &str, label: &str, at: i64, step: u8, n: u32) -> Value {
     let c = Confirm { login: "Morami49".into(), device: device.into(), label: label.into(), sha: "abc".into(), at };
-    ev("comment", Some("APPROVAL-pr-147"), c.body(ck, "APPROVAL-pr-147", step, ""), n)
+    ev("comment", Some("APPROVAL-pr-147"), c.body(ck, "APPROVAL-pr-147", step, "", "#147"), n)
 }
 
 fn hub(key: &[u8; 32]) -> Hub {

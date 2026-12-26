@@ -108,21 +108,27 @@ impl Record {
         Ok(true)
     }
 
-    /// One pass through the port: refresh held PRs' approvals (when `refresh`), then merge what two devices approved.
+    /// The port as the keeper App, or why not (logged).
+    async fn code_host_host(&self, now: i64, mode_s: &str) -> std::result::Result<GitHub<Installation>, Value> {
+        let repo = self.code_host_repo();
+        match self.keeper_token(&repo, now).await {
+            Ok(token) => Ok(GitHub { repo, t: Installation { token } }),
+            Err(e) => {
+                self.log(now, "/code-host", "token", if e.starts_with("not configured") { "not configured" } else { "failed" }, "code-host");
+                Err(json!({"mode": mode_s, "error": e}))
+            }
+        }
+    }
+
+    /// One pass through the port: refresh held PRs' approvals (when `refresh`), then merge what two devices approved,
+    /// then put hold back where an approval no longer covers its PR (BQ-approvals-misfire). `only`: the second
+    /// confirm's pass acts on its own approval and nothing else.
     /// Returns what it did and whether to come back in a minute (a merge waiting on the hold check).
-    pub(crate) async fn code_host_pass(&self, now: i64, refresh: bool) -> (Value, bool) {
+    pub(crate) async fn code_host_pass(&self, now: i64, refresh: bool, only: Option<&str>) -> (Value, bool) {
         let mode = self.code_host_mode();
         if mode == Mode::Off { return (json!({"mode": "off"}), false); }
         let mode_s = if mode == Mode::Live { "live" } else { "dry-run" };
-        let repo = self.code_host_repo();
-        let token = match self.keeper_token(&repo, now).await {
-            Ok(t) => t,
-            Err(e) => {
-                self.log(now, "/code-host", "token", if e.starts_with("not configured") { "not configured" } else { "failed" }, "code-host");
-                return (json!({"mode": mode_s, "error": e}), false);
-            }
-        };
-        let host = GitHub { repo, t: Installation { token } };
+        let host = match self.code_host_host(now, mode_s).await { Ok(h) => h, Err(v) => return (v, false) };
         let (mut lines, mut written, mut soon, mut merged) = (vec![], 0, false, vec![]);
         let mut apply = |writes: &[Write], lines: &mut Vec<String>| for w in writes {
             match self.code_host_write(w, now) { Ok(true) => written += 1, Ok(false) => {}, Err(e) => lines.push(format!("{}: write refused: {e}", w.idem)) }
@@ -137,15 +143,37 @@ impl Record {
         }
         let ready = self.approvals_state().map(|s| s.ready()).unwrap_or_default();
         if !ready.is_empty() {
-            let p = code_host::merge_ready(&host, &ready, mode).await;
+            let p = code_host::merge_ready(&host, &ready, mode, only).await;
             apply(&p.writes, &mut lines);
             lines.extend(p.lines);
             soon = p.soon;
             merged = p.merged;
         }
+        let needs: Vec<(String, u64)> = self.approvals_state().map(|s| s.needs_hold()).unwrap_or_default()
+            .into_iter().filter(|(id, _)| only.is_none_or(|o| o == id)).collect();
+        if !needs.is_empty() {
+            let p = code_host::restore_holds(&host, &needs, mode).await;
+            apply(&p.writes, &mut lines);
+            lines.extend(p.lines);
+        }
         let outcome = if !merged.is_empty() { "merged" } else if soon { "waiting" } else { "ok" };
         self.log(now, "/code-host", if refresh { "pass" } else { "confirm" }, outcome, "code-host");
         (json!({"mode": mode_s, "adapter": "github", "written": written, "merged": merged, "soon": soon, "lines": lines}), soon)
+    }
+
+    /// BQ-approvals-misfire: a withdrawn approval's PR gets hold back at once, whoever took it off.
+    pub(crate) async fn code_host_hold_back(&self, now: i64, id: &str, pr: u64) -> Value {
+        let mode = self.code_host_mode();
+        if mode == Mode::Off { return json!({"mode": "off"}); }
+        let mode_s = if mode == Mode::Live { "live" } else { "dry-run" };
+        let host = match self.code_host_host(now, mode_s).await { Ok(h) => h, Err(v) => return v };
+        let p = code_host::restore_holds(&host, &[(id.to_string(), pr)], mode).await;
+        let mut lines = p.lines;
+        for w in &p.writes {
+            if let Err(e) = self.code_host_write(w, now) { lines.push(format!("{}: write refused: {e}", w.idem)); }
+        }
+        self.log(now, "/code-host", "hold back", "ok", "code-host");
+        json!({"mode": mode_s, "lines": lines})
     }
 
     /// Come back in a minute (a merge waits on the hold check), unless the alarm is already sooner.
