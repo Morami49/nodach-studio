@@ -322,8 +322,24 @@
     collection: p => query(p, "asc", null, []),
   };
 
+  // 548 (23 Dec): a refresh sat on "signing in…" for good: the page's first ask (/studio/api/me) never reached the hub
+  // and nothing asked again. Each try now gives up after ME_MS and the next one goes out; a failed ask isn't kept, so a
+  // later call asks afresh. 401 still goes to sign-in (api above).
+  const ME_MS = window.__nodachMeMs ?? 8000;
   let meP = null;
-  const me = () => (meP = meP || api("me"));
+  async function meOnce() {
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    const t = ac ? setTimeout(() => ac.abort(), ME_MS) : null;
+    try { return await api("me", ac ? { signal: ac.signal } : {}); } finally { clearTimeout(t); }
+  }
+  const me = () => (meP = meP || (async () => {
+    let last;
+    for (let i = 0; i < 3; i++) {
+      try { return await meOnce(); }
+      catch (e) { last = e; if (e && e.code === "unauthenticated") break; }
+    }
+    throw last;
+  })().catch(e => { meP = null; throw e; }));
   const user = {
     id: async () => (await me()).id,
     isOwner: async () => !!(await me()).owner,
@@ -381,7 +397,7 @@
     document.addEventListener("visibilitychange", () => { if (!document.hidden) checkVersion(); });
   }
 
-  window.__nodach = { pull, resync, forget, revalidate, liveMs: () => live.interval(), shared, standalone: true, checkVersion, env: ENV, build: BUILD, uploadPrivate };
+  window.__nodach = { pull, resync, forget, revalidate, liveMs: () => live.interval(), shared, standalone: true, checkVersion, env: ENV, build: BUILD, uploadPrivate, me };
   window.claude = {
     use: async n => {
       if (n === "db") { try { await me(); return db; } catch { return null; } }
