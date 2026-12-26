@@ -63,7 +63,9 @@
 //! BQ-two-device-confirm (hub_core::approvals): approvals count only once two of the approver's devices confirm.
 //! GET  /studio/api/approvals          → {approvals, device (this browser, if registered), approver, now}
 //! POST /studio/api/approvals/device   {label} registers this browser as a device (signed HttpOnly cookie); {forget:true}
-//! POST /studio/api/approvals/confirm  {item}: one confirm from this device; refusals 403 {refused:true} with the reason
+//! POST /studio/api/approvals/confirm  {item, sha}: one confirm from this device for the head its card showed;
+//!                                     refusals 403 {refused:true} with the reason (BQ-approvals-misfire)
+//! POST /studio/api/approvals/withdraw {item, why?} takes an approval back and puts hold back; {item, reopen:true}
 //! GET  /approvals/ready (Bearer token) → approved pull requests not merged yet (the approved-merge job)
 //! GET  /approvals/check?pr=N&sha=S    → {approved, id?, at?} (public: the deploy guard; never device names)
 //! GET  /studio/api/private  ?path=data/users/<you>/... → {events:[{doc_id,event}]}: your private items (I1, Q53 A)
@@ -1664,11 +1666,13 @@ impl Record {
                         } else {
                             let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
                             let item = body.get("item").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            // BQ-approvals-misfire: the head the tapped card showed; refused unless it is the head now
+                            let shown = body.get("sha").and_then(|v| v.as_str()).map(str::to_string);
                             match (self.approvals_state(), self.approval_keys()) {
                                 (Some(st), Some((ck, _))) => {
                                     let device = self.device_of(req, &l);
                                     let approver = self.hub.borrow().as_ref().unwrap().access().is_owner(&l);
-                                    match st.decide(&item, &l, device.as_ref().map(|d| d.0.as_str()), approver, now) {
+                                    match st.decide(&item, shown.as_deref(), &l, device.as_ref().map(|d| d.0.as_str()), approver, now) {
                                         Err(e) => {
                                             self.log(now, "/studio/api/approvals/confirm", "confirm", "refused", &l);
                                             json_status(&serde_json::json!({"error": e, "refused": true}), 403)?
@@ -1676,11 +1680,12 @@ impl Record {
                                         Ok(step) => {
                                             let (dev, label) = device.unwrap_or_default();
                                             let sha = st.get(&item).map(|a| a.sha().to_string()).unwrap_or_default();
+                                            let what = st.get(&item).map(|a| a.label()).unwrap_or_default();
                                             let c = hub_core::approvals::Confirm { login: l.clone(), device: dev, label, sha, at: now };
                                             let (n, note) = match &step { hub_core::approvals::Step::Second => (2, String::new()),
                                                 hub_core::approvals::Step::First { restarted } => (1, restarted.as_ref().map(|r| format!(" {r}")).unwrap_or_default()) };
                                             let ev = serde_json::json!({"ts": mcp::iso(now), "kind": "comment", "item": item, "branch": "main",
-                                                "body": c.body(&ck, &item, n, &note), "author": {"id": format!("github:{l}")}, "via": "approvals"});
+                                                "body": c.body(&ck, &item, n, &note, &what), "author": {"id": format!("github:{l}")}, "via": "approvals"});
                                             let key = self.connector_key()?;
                                             let made = self.hub.borrow_mut().as_mut().unwrap().write(&key, "approvals", ev, now)
                                                 .map_err(|e| Error::RustError(format!("{e:?}")))?;
@@ -1688,7 +1693,7 @@ impl Record {
                                             self.log(now, "/studio/api/approvals/confirm", "confirm", if n == 2 { "approved" } else { "first" }, &l);
                                             // BQ-code-host-port: the second confirm merges now, through the port, not on GitHub's timer
                                             let merge = if n == 2 {
-                                                let (m, soon) = self.code_host_pass(now, false).await;
+                                                let (m, soon) = self.code_host_pass(now, false, Some(&item)).await;
                                                 if soon { self.code_host_soon().await; } else { self.code_host_settled().await; }
                                                 m
                                             } else { serde_json::Value::Null };
@@ -1698,6 +1703,42 @@ impl Record {
                                     }
                                 }
                                 _ => json_status(&serde_json::json!({"error": "the hub has no signing seed yet"}), 503)?,
+                            }
+                        }
+                    }
+                    (Method::Post, "/studio/api/approvals/withdraw", Some(l)) => {
+                        // BQ-approvals-misfire: take an approval back ({item, why?}) or reopen it ({item, reopen: true}).
+                        // Owners only; withdrawing puts hold back on the PR at once.
+                        if req.headers().get(session::CSRF_HEADER).ok().flatten().as_deref() != Some("1") {
+                            json_status(&serde_json::json!({"error": "missing x-nodach-studio header"}), 403)?
+                        } else {
+                            let body: serde_json::Value = req.json().await.unwrap_or(serde_json::Value::Null);
+                            let item = body.get("item").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let reopen = body.get("reopen").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let why: String = body.get("why").and_then(|v| v.as_str()).unwrap_or("").chars().take(300).collect();
+                            let owner = self.hub.borrow().as_ref().unwrap().access().is_owner(&l);
+                            match self.approvals_state().and_then(|st| st.get(&item).cloned()) {
+                                _ if !owner => json_status(&serde_json::json!({"error": format!("only a hub owner withdraws an approval; {l} isn't one"), "refused": true}), 403)?,
+                                None => json_status(&serde_json::json!({"error": format!("{item} isn't an approval on this hub"), "refused": true}), 404)?,
+                                Some(a) if a.state == "merged" => json_status(&serde_json::json!({"error": format!("{item} is already merged"), "refused": true}), 409)?,
+                                Some(a) if reopen != (a.state == "withdrawn") => json_status(&serde_json::json!({"error": if reopen {
+                                    format!("{item} isn't withdrawn") } else { format!("{item} is already withdrawn") }, "refused": true}), 409)?,
+                                Some(a) => {
+                                    let status = if reopen { "open" } else { "withdrawn" };
+                                    let text = if reopen { format!("Reopened {} by {l}: it needs two fresh confirms.", a.label()) }
+                                        else { format!("Withdrawn {} by {l}{}. Its confirms no longer count; hold goes back on.", a.label(),
+                                            if why.is_empty() { String::new() } else { format!(": {why}") }) };
+                                    let ev = serde_json::json!({"ts": mcp::iso(now), "kind": "status", "item": item, "branch": "main",
+                                        "body": {"status": status, "why": why, "text": text}, "author": {"id": format!("github:{l}")}, "via": "approvals"});
+                                    let key = self.connector_key()?;
+                                    let made = self.hub.borrow_mut().as_mut().unwrap().write(&key, "approvals", ev, now)
+                                        .map_err(|e| Error::RustError(format!("{e:?}")))?;
+                                    self.persist(&made)?;
+                                    self.log(now, "/studio/api/approvals/withdraw", status, "ok", &l);
+                                    let hold = match (reopen, a.pr()) { (false, Some(n)) => self.code_host_hold_back(now, &item, n).await, _ => serde_json::Value::Null };
+                                    let a = self.approvals_state().and_then(|s| s.get(&item).cloned());
+                                    json_status(&serde_json::json!({"status": status, "approval": a, "hold": hold}), 200)?
+                                }
                             }
                         }
                     }
@@ -2139,7 +2180,7 @@ impl DurableObject for Record {
         let now = Date::now().as_millis() as i64;
         // next wake-up first, so a failed run can never stop the schedule
         self.state.storage().set_alarm(code_host::next_tick(now)).await?;
-        let (_, soon) = self.code_host_pass(now, true).await;
+        let (_, soon) = self.code_host_pass(now, true, None).await;
         if soon { self.code_host_soon().await; } else { self.code_host_settled().await; }
         let hour = now.div_euclid(3_600_000);
         if self.state.storage().get::<i64>("hourly_hour").await.ok().flatten() == Some(hour) {

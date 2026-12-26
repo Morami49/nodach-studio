@@ -115,9 +115,15 @@ def merge_decision(approval: dict, pr: dict, runs: list[dict]) -> tuple[str, str
         return "skip", f"#{pr.get('number')} is {'merged' if pr.get('merged') else pr.get('state')}: nothing to do"
     if (pr.get("base") or {}).get("ref") != "main":
         return "skip", f"#{pr['number']} targets {(pr.get('base') or {}).get('ref')}, not main"
+    # BQ-approvals-misfire: an approval acts on its own PR only (APPROVAL-pr-98 can never take hold off #56)
+    if approval.get("id") and approval.get("id") != approval_id(pr["number"]):
+        return "skip", f"{approval.get('id')} names #{pr['number']}, but only {approval_id(pr['number'])} may act on it"
     if pr["head"]["sha"] != approval.get("sha"):
         return "skip", (f"#{pr['number']} moved after the approval (approved {str(approval.get('sha'))[:7]}, head now "
                         f"{pr['head']['sha'][:7]}): the approval doesn't cover it; approve the new head")
+    # same as hub_core::code_host (BQ-hub-wake-rows): a conflicting PR can't merge and GitHub runs no hold check on it
+    if pr.get("mergeable") is False:
+        return "skip", f"#{pr['number']} conflicts with main: merge main into it first; hold stays on"
     t = tests_view(checks_view(runs))
     if not t["passed"]:
         return "skip", f"#{pr['number']}: {t['summary']}: merges once they pass"
