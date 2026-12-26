@@ -1,0 +1,13 @@
+# BQ-hosting-port slice 1: copy the hub's shared record to this node (see record_copy.py).
+# The token lives in /etc/nodach/record-copy.env (root-owned, 0600): HUB_URL=... and HUB_READ_TOKEN=...
+[Unit]
+Description=Nodach: copy the hub's shared record to this node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+EnvironmentFile=/etc/nodach/record-copy.env
+ExecStart=/usr/bin/python3 /home/ubuntu/nodach/ops/node/record_copy.py /home/ubuntu/nodach/record
+SuccessExitStatus=0 1

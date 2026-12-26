@@ -151,10 +151,23 @@ impl Record {
     /// Come back in a minute (a merge waits on the hold check), unless the alarm is already sooner.
     pub(crate) async fn code_host_soon(&self) {
         let st = self.state.storage();
+        // BQ-hub-wake-rows (552b a): at most SOON_MAX minute-by-minute passes in a row, then back to the 10-minute alarm
+        let n: u32 = st.get::<u32>("code_host_soon").await.ok().flatten().unwrap_or(0);
+        let _ = st.put("code_host_soon", n + 1).await;
+        if !code_host::soon_again(n) {
+            self.log(Date::now().as_millis() as i64, "/code-host", "pass", "waiting: back to every 10 minutes", "code-host");
+            return;
+        }
         let now = Date::now().as_millis() as i64;
         let at = st.get_alarm().await.ok().flatten();
         if at.map(|a| a > now + 60_000).unwrap_or(true) {
             if let Err(e) = st.set_alarm(60_000i64).await { console_error!("code-host alarm: {e}"); }
         }
+    }
+
+    /// A pass that isn't waiting resets the count of minute-by-minute passes.
+    pub(crate) async fn code_host_settled(&self) {
+        let st = self.state.storage();
+        if st.get::<u32>("code_host_soon").await.ok().flatten().unwrap_or(0) > 0 { let _ = st.put("code_host_soon", 0u32).await; }
     }
 }

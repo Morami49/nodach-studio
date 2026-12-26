@@ -449,7 +449,7 @@ body.side main.nopanel{grid-template-columns:minmax(0,1fr)}
   <section class="view" id="v-queue" hidden data-nodach-part="studio.queue">
     <div class="stack" style="max-width:820px">
       <h2>My queue</h2>
-      <p class="mute" style="margin:0">Only what waits on you, oldest first (G-async-lanes, AS3). Each is one sitting and can be done in any order. Answer with its code; anything Claude can decide alone never lands here.</p>
+      <p class="mute" style="margin:0">Only what waits on you: anything urgent and any rehearsal step you are playing come first, then the rest, oldest first (G-async-lanes, AS3). Each is one sitting and can be done in any order. Answer with its code; anything Claude can decide alone never lands here.</p>
       <ol class="stack" id="queueList" style="padding-left:0;list-style:none"></ol>
     </div>
   </section>
@@ -1659,7 +1659,7 @@ function replayModel(it){
     const acts = st?.model.acts || (/agent|claude/i.test(ns.actor || "") ? "agent" : "person");
     return {step:s.step, n:st?.n || String(ns.n || "").padStart(2, "0"), title:st?.title || node?.title || s.step, node:s.node || null, acts,
       who:ns.actor || (st ? st.model.acts + (st.config.who ? " (" + st.config.who + ")" : "") : "not on the record"),
-      where:st?.model.where || "", inside:ns.where === "inside" ? "inside Nodach" : ns.where === "outside" ? "outside Nodach" : "", tool:ns.tool || "",
+      where:ns.where ? "" : st?.model.where || "", inside:ns.where === "inside" ? "inside Nodach" : ns.where === "outside" ? "outside Nodach" : "", tool:ns.tool || "",
       handoff:ns.handoff || (st ? STEP_HANDOFF[st.step] || "" : ""), start, end, point, took:start && end && !point ? end.t - start.t : null,
       missing:[s.start && !start ? s.start : null, s.end && !end ? s.end : null].filter(Boolean),
       notes:[...F.items.values()].filter(f => f.type === "finding" && f.meta?.kind === "would-have-helped" && s.node && (f.refs || []).includes(s.node)).map(f => f.id)};
@@ -1672,10 +1672,55 @@ function replayModel(it){
   const longest = stretches.filter(x => x.ms >= 60000).sort((a, b) => b.ms - a.ms).slice(0, 3);
   const handoffs = rows.slice(1).map((r, k) => rows[k].acts !== r.acts ? {from:rows[k], to:r} : null).filter(Boolean);
   const timed = rows.flatMap(r => [r.start, r.end]).filter(Boolean), t0 = timed.length ? Math.min(...timed.map(e => e.t)) : null, t1 = timed.length ? Math.max(...timed.map(e => e.t)) : null;
-  const places = {}; for (const r of rows) if (r.where) places[r.where] = (places[r.where] || 0) + 1;
+  const places = {}; for (const r of rows){ const w = r.inside || r.where; if (w) places[w] = (places[w] || 0) + 1; }
   const tied = new Set(rows.flatMap(r => r.notes)), loose = notes.map(f => f.id).filter(id => !tied.has(id));
   const refs = rp.steps.flatMap(s => [s.start, s.end].filter(Boolean)).length, missing = rows.reduce((a, r) => a + r.missing.length, 0);
   return {rp, rows, longest, handoffs, t0, t1, places, loose, refs, found:refs - missing};
+}
+/* BQ-job-replay (2)-(3), 535b a: the latest rehearsal of the replay's board, read from the record, to compare with the
+   replay. A rehearsal session starts at a rehearsal run from the board's first step and takes every rehearsal run of
+   that board after it (a rehearsal you play goes on in several runs). Each step: who acts and where, from the board as
+   it is now; a step you played has its time from its pretend ask (opened, then agreed); a stand-in's step is a point. */
+function rehearsalModel(board){
+  const fb = flowBoards().find(b => b.board === board); if (!fb || !fb.steps.length) return null;
+  const runs = F.evs.filter(e => e.kind === "flow.run" && (e.body?.board || "main") === board && e.body?.rehearsal).map(e => ({...e.body, ts:e.ts}));
+  // a fresh rehearsal starts at the first step; a run that only goes on from a played first step belongs to the one before
+  const first = fb.steps[0].id, fresh = r => r.start === first && !(r.steps || []).some(x => x.id === first && x.played);
+  const k = runs.map(fresh).lastIndexOf(true); if (k < 0) return null;
+  const session = runs.slice(k), last = {};
+  for (const r of session) for (const x of r.steps || []) if (!x.skipped && !(x.waiting && !x.ask)) last[x.id] = {...x, ts:r.ts};
+  const at = (id, kinds) => { const it = F.items.get(id); const h = it?.history.find(h => kinds.includes(h.kind === "status" ? h.body?.status : h.kind)); return h ? h.ts : null; };
+  const rows = fb.steps.map(st => { const x = last[st.id] || null, where = x?.stand_in?.where || st.model.where;
+    const r = {step:st.id, n:st.n, title:st.title, acts:x?.stand_in?.acts || st.model.acts, where, inside:where === "Studio", state:!x ? "not reached" : x.stand_in ? "stand-in" : x.waiting ? "waiting" : x.ask ? "played" : "ran", ask:x?.ask || null, ts:x?.ts || null};
+    if (r.state === "played" || r.state === "waiting"){ r.opened = at(r.ask, ["item.create"]); r.answered = r.state === "played" ? at(r.ask, ["agreed","done","approved"]) : null;
+      if (r.opened && r.answered) r.took = Date.parse(r.answered) - Date.parse(r.opened); }
+    return r; });
+  return {board, from:session[0].ts, to:session[session.length - 1].ts, runs:session.length, rows,
+    handoffs:rows.slice(1).filter((r, i) => rows[i].acts !== r.acts).length, waiting:rows.find(r => r.state === "waiting") || null};
+}
+function replayCompare(m, go){
+  const rh = rehearsalModel(m.rp.board);
+  if (!rh) return `<div class="eyebrow">Since this replay</div><p class="mute" data-replay-compare style="margin:4px 0 8px">No rehearsal of board ${esc(m.rp.board)} yet. Rehearse it from step 01 on the board, with or without playing your own steps, and the comparison shows here.</p>`;
+  const thenActs = r => /agent|claude/i.test(r.who) ? "agent" : "person", byStep = Object.fromEntries(rh.rows.map(r => [r.step, r]));
+  const thenHand = m.rows.slice(1).filter((r, i) => thenActs(m.rows[i]) !== thenActs(r)).length;
+  const moved = m.rows.filter(r => r.inside === "outside Nodach" && byStep[r.step]?.inside), out = m.rows.filter(r => r.inside === "inside Nodach" && byStep[r.step] && !byStep[r.step].inside);
+  const changedActs = m.rows.filter(r => byStep[r.step] && byStep[r.step].acts !== thenActs(r));
+  const placesNow = {}; for (const r of rh.rows) placesNow[r.where] = (placesNow[r.where] || 0) + 1;
+  const insideThen = m.rows.filter(r => r.inside === "inside Nodach").length, insideNow = rh.rows.filter(r => r.inside).length;
+  const timed = m.rows.filter(r => byStep[r.step]?.took != null).map(r => { return `<li>${esc(r.n)}: you took ${esc(fmtDur(byStep[r.step].took))} to play it now; ${r.took != null ? `it took ${esc(fmtDur(r.took))} then` : r.waitBefore != null ? `then it waited ${esc(fmtDur(r.waitBefore))} before it ran` : "no time on the record then"}</li>`; });
+  const li = (rs, word) => rs.map(r => `<li>${esc(r.n)} ${esc(r.title.replace(/^\d+\s+/, ""))}: ${word(r)}</li>`).join("");
+  return `<div class="eyebrow">Since this replay: the latest rehearsal</div>
+    <div data-replay-compare style="margin:4px 0 8px">
+    <p style="margin:0 0 6px"><span class="pill" style="color:var(--accent)">pretend</span> Rehearsed ${esc(fmtWhen(rh.from))}${rh.runs > 1 ? ` to ${esc(fmtWhen(rh.to))}, in ${rh.runs} runs` : ""}${rh.waiting ? ` · waiting for you to play ${esc(rh.waiting.n)} on ${go(rh.waiting.ask)}` : ""}.</p>
+    <ul style="margin:0 0 6px;padding-left:18px">
+      <li data-compare-inside>Steps inside Nodach: <b>${insideThen} then → ${insideNow} now</b></li>
+      <li data-compare-handoffs>Hand-offs between a person and an agent: <b>${thenHand} then → ${rh.handoffs} now</b></li>
+      <li>Where now: ${esc(Object.entries(placesNow).map(([w, n]) => w + " " + n).join(", "))}</li></ul>
+    ${moved.length ? `<p style="margin:0">Moved inside Nodach:</p><ul data-compare-moved style="margin:0 0 6px;padding-left:18px">${li(moved, r => "now in Studio")}</ul>` : `<p class="mute" data-compare-moved style="margin:0 0 6px">No step has moved inside Nodach yet.</p>`}
+    ${out.length ? `<p style="margin:0">Moved out of Nodach:</p><ul style="margin:0 0 6px;padding-left:18px">${li(out, r => "now in " + byStep[r.step].where)}</ul>` : ""}
+    ${changedActs.length ? `<p style="margin:0">Changed hands:</p><ul data-compare-acts style="margin:0 0 6px;padding-left:18px">${li(changedActs, r => thenActs(r) + " then, " + byStep[r.step].acts + " now")}</ul>` : ""}
+    ${timed.length ? `<p style="margin:0">Steps you played:</p><ul data-compare-waits style="margin:0 0 6px;padding-left:18px">${timed.join("")}</ul>` : `<p class="mute" style="margin:0">Waits compare once you play your own steps in a rehearsal (Rehearse, playing my steps); a stand-in answers at once.</p>`}
+    </div>`;
 }
 // opener: in a map node a link is a control action (data-act); in the side panel it is a plain go-to (data-go)
 function replayReport(it, inMap){
@@ -1695,6 +1740,7 @@ function replayReport(it, inMap){
     ${m.longest.length ? `<div class="eyebrow">Longest waits</div><ol data-replay-longest style="margin:4px 0 8px;padding-left:18px">${m.longest.map(x => `<li><b>${esc(fmtDur(x.ms))}</b> ${esc(x.text)}</li>`).join("")}</ol>` : ""}
     ${m.handoffs.length ? `<div class="eyebrow">Hand-offs</div><ul data-replay-handoffs style="margin:4px 0 8px;padding-left:18px">${m.handoffs.map(h => `<li>${esc(h.from.n)} → ${esc(h.to.n)}: ${esc(h.from.acts)} to ${esc(h.to.acts)}${h.from.handoff ? `, with ${esc(h.from.handoff)}` : ""}</li>`).join("")}</ul>` : ""}
     <details data-replay-steps ${inMap ? "" : "open"}><summary class="eyebrow" style="cursor:pointer">Step by step (${m.rows.length})</summary><ol style="margin:4px 0 8px;padding-left:0;list-style:none">${m.rows.map(row).join("")}</ol></details>
+    ${replayCompare(m, go)}
     ${m.loose.length ? `<p class="mute" style="margin:0">Would have helped, not tied to a step: ${m.loose.map(id => go(id)).join(", ")}</p>` : ""}
     ${inMap ? `<div class="row" style="margin-top:6px">${go(it.id, "Open " + it.id)}</div>` : ""}</div>`;
 }
@@ -2296,7 +2342,9 @@ function myQueue(){
     const asked = lastTs(i, ["item.create","item.edit","genesis"]), answered = lastTs(i, ["answer"]);
     return !answered || asked > answered;
   }).concat(k1SwitchOnly().filter(m => k1.has(m.id)).map(m => ({id:m.id, type:"code", title:m.title, body:`On your switch's branch ${m.from}.`, history:[], k1only:true})))
-    .map(i => ({i, since: lastTs(i, ["item.create","item.edit","genesis"])})).sort((a,b) => (!!b.i.meta?.urgent - !!a.i.meta?.urgent) || (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
+    .map(i => ({i, since: lastTs(i, ["item.create","item.edit","genesis"])})).sort((a,b) => (!!b.i.meta?.urgent - !!a.i.meta?.urgent) || (!!b.i.meta?.ask?.rehearsal - !!a.i.meta?.ask?.rehearsal) || (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
+  // BQ-rehearsal-mode (543a, 23 Dec): a pretend ask is a rehearsal you just started and are waiting to play, so it goes
+  // to the top, under anything urgent; otherwise it sat below every open question back to November
 }
 function renderQueue(){
   const q = myQueue();
