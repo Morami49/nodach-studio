@@ -67,6 +67,16 @@ def test_two_device_confirm_as_app_waits_for_the_hold_check():
                                   {"name": "no-hold-label", "conclusion": "success", "started_at": "2026-12-09T15:05:00Z"}]), "a re-run still going"
 
 
+def test_approvals_misfire_fallback_acts_on_its_own_pr_only_and_skips_conflicts():
+    # the Actions fallback keeps the hub's rules: APPROVAL-pr-98 never acts on #121, and a conflicting PR keeps hold
+    crossed = dict(APPROVED, id="APPROVAL-pr-98")
+    d, why = merge_decision(crossed, PR, GREEN)
+    assert d == "skip" and "only APPROVAL-pr-121" in why, why
+    d, why = merge_decision(APPROVED, dict(PR, mergeable=False), GREEN)
+    assert d == "skip" and "conflicts with main" in why, why
+    assert merge_decision(APPROVED, dict(PR, mergeable=None), GREEN)[0] == "merge", "still being worked out isn't a conflict"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

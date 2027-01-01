@@ -4014,19 +4014,35 @@ async def open_ap_device(b, H, name, login="Morami49", owner=True, phone=False):
             H["devices"][name] = {"id": f"dev-{name}", "label": b_.get("label") or name}
             return await js({"device": H["devices"][name]})
         if path == "/studio/api/approvals/confirm":
-            b_ = json.loads(req.post_data or "{}"); H["posts"].append((name, b_)); a = H["approvals"][0]; now = H["now"]
+            b_ = json.loads(req.post_data or "{}"); H["posts"].append((name, b_)); now = H["now"]
+            a = next((x for x in H["approvals"] if x["id"] == b_.get("item")), H["approvals"][0])
+            if H.get("confirm_delay_ms"):   # BQ-approvals-misfire: the real confirm waits 5-12 s on the code host
+                import asyncio
+                await asyncio.sleep(H["confirm_delay_ms"] / 1000)
             refuse = lambda e: js({"error": e, "refused": True}, 403)
             if req.headers.get("x-nodach-studio") != "1": return await refuse("missing x-nodach-studio header")
             if not owner: return await refuse(f"only an approver confirms {a['id']}; {login} isn't one (someone else can't approve for Nowed)")
             if not dev: return await refuse("this browser isn't a registered device yet")
+            if a.get("withdrawn"): return await refuse(f"{a['id']} was withdrawn: reopen it first, then confirm again from two devices")
+            sha = a["target"]["sha"]   # rule 6 (hub_core::approvals::decide): only the head the card showed
+            if not b_.get("sha"): return await refuse("this confirm doesn't say which version its card showed: reload Approvals")
+            if b_["sha"] != sha: return await refuse(f"your card showed #{a['target']['pr']} at {b_['sha'][:7]}, but its head is now {sha[:7]}: reload Approvals, look at the new version, then confirm")
             f, note = a["first"], ""
             if f and now > f["at"] + H["window"]:
                 note = f"The confirm from {f['label']} expired: this counts as a new first confirm."; f = None
             if f and f["device"] == dev["id"]:
                 return await refuse(f"same device twice: {f['label']} already confirmed {a['id']}. Confirm on your other device.")
-            c = {"login": login, "device": dev["id"], "label": dev["label"], "sha": AP_SHA, "at": now}
+            c = {"login": login, "device": dev["id"], "label": dev["label"], "sha": sha, "at": now}
+            a["stale"] = None
             if f: a["approved"] = [f, c]; a["state"] = "approved"; return await js({"step": 2, "note": "", "approval": a})
             a["first"] = c; a["state"] = "confirmed-once"; return await js({"step": 1, "note": note, "approval": a})
+        if path == "/studio/api/approvals/withdraw":
+            b_ = json.loads(req.post_data or "{}"); H.setdefault("withdraws", []).append((name, b_))
+            a = next(x for x in H["approvals"] if x["id"] == b_.get("item"))
+            if not owner: return await js({"error": "only a hub owner withdraws an approval", "refused": True}, 403)
+            if b_.get("reopen"): a["withdrawn"] = None; a["state"] = "waiting"
+            else: a.update(withdrawn={"by": f"github:{login}", "at": "x", "why": b_.get("why", "")}, first=None, approved=None, stale=None, state="withdrawn")
+            return await js({"status": "open" if b_.get("reopen") else "withdrawn", "approval": a, "hold": {"lines": ["#121: hold back on"]}})
         if path == "/studio/api/private": return await js({"error": "no private store"}, 503)
         return await route.fulfill(status=404, body="")
     ctx = await b.new_context(**({"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True} if phone else {"viewport": {"width": 1280, "height": 900}}))
@@ -4060,7 +4076,7 @@ async def s_two_device_confirm_two_devices_approve(b):
     once = await ap_card(lap)
     await shot(lap, "two-device-2-first-confirm")
     # the page won't offer a second confirm here; a stale page (or a crafted request) that sends one is refused by the hub
-    stale = await lap.evaluate("""async () => { const r = await apPost('/studio/api/approvals/confirm', {item:'APPROVAL-pr-121'});
+    stale = await lap.evaluate("""async () => { const r = await apPost('/studio/api/approvals/confirm', {item:'APPROVAL-pr-121', sha:'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'});
       return {status: r.status, body: await r.json()}; }""")
     twice = dict(once, note=stale["body"].get("error", "") if stale["status"] == 403 else "")
     H["now"] += 3 * 60 * 1000
@@ -4104,6 +4120,105 @@ async def s_two_device_confirm_refusals_shown(b):
 
 
 SCENARIOS += [s_two_device_confirm_two_devices_approve, s_two_device_confirm_refusals_shown]
+
+
+# ---------------------------------------------------------------- BQ-approvals-misfire: confirm taps land only where meant
+def ap_second(pr, sha_char, title):
+    """Another held PR's approval, shaped like ap_hub's."""
+    a = json.loads(json.dumps(ap_hub()["approvals"][0]))
+    a.update(id=f"APPROVAL-pr-{pr}", title=f"Merge #{pr}: {title}")
+    a["target"].update(pr=pr, sha=sha_char * 40, title=title, url=f"https://github.com/Morami49/nodach-studio/pull/{pr}")
+    return a
+
+
+async def s_approvals_misfire_ten_fast_taps_on_a_shifting_list(b):
+    """18 Dec again, on purpose: Nowed taps Confirm on #121 ten times in two seconds while each confirm takes 2.5 s,
+    and meanwhile a new held PR (#98) lands at the top of the list, so the card under his finger would change. One
+    confirm goes out, for #121 at the head its card showed; the button says 'Confirming #121…' at once and every other
+    Confirm is off; the list doesn't move until the hub answers; nothing is recorded on #98."""
+    H = ap_hub(); H["confirm_delay_ms"] = 2500
+    for a in H["approvals"]: a["target"]["title"] = "Two-device confirm, slice 1"
+    H["devices"]["phone"] = {"id": "dev-phone", "label": "Phone"}
+    ph = await open_ap_device(b, H, "phone", phone=True)
+    box = await ph.evaluate("""(() => { const r = document.querySelector('[data-approval="APPROVAL-pr-121"] .apConfirm').getBoundingClientRect();
+      return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()""")
+    named = await ph.evaluate("document.querySelector('[data-approval=\"APPROVAL-pr-121\"] .apConfirm').innerText")
+    H["approvals"].insert(0, ap_second(98, "9", "Hub wake rows"))   # the hub's list shifts under the finger
+    await ph.mouse.click(box["x"], box["y"])
+    await ph.wait_for_timeout(100)
+    pending = await ph.evaluate("""(() => { const b = [...document.querySelectorAll('.apConfirm')];
+      return {texts: b.map(x => x.innerText), off: b.every(x => x.disabled), busy: document.querySelector('[aria-busy="true"]')?.dataset.id || '',
+              note: document.querySelector('[data-approval="APPROVAL-pr-121"] .apNote').innerText, cards: [...document.querySelectorAll('[data-approval]')].map(c => c.dataset.approval)}; })()""")
+    await shot(ph, "approvals-misfire-1-confirming-on-phone")
+    for _ in range(9):   # nine more taps at the same spot, and a redraw request in between (a poll, a sync)
+        await ph.mouse.click(box["x"], box["y"]); await ph.wait_for_timeout(120)
+    await ph.evaluate("renderApprovals(true)")
+    during = await ph.evaluate("[...document.querySelectorAll('[data-approval]')].map(c => c.dataset.approval)")
+    await ph.wait_for_timeout(3000)
+    after = await ph.evaluate("[...document.querySelectorAll('[data-approval]')].map(c => [c.dataset.approval, c.dataset.state])")
+    await shot(ph, "approvals-misfire-2-one-confirm-landed")
+    posts = [p for _, p in H["posts"]]
+    ok = (named.startswith("Confirm #121 on Phone") and len(posts) == 1 and posts[0]["item"] == "APPROVAL-pr-121" and posts[0]["sha"] == AP_SHA
+          and posts[0]["pr"] == 121 and pending["off"] and pending["busy"] == "APPROVAL-pr-121" and "Confirming #121" in pending["texts"][0]
+          and "Don't tap again" in pending["note"] and pending["cards"] == ["APPROVAL-pr-121"] and during == ["APPROVAL-pr-121"]
+          and after == [["APPROVAL-pr-98", "waiting"], ["APPROVAL-pr-121", "confirmed-once"]] and not ph.errors)
+    return ok, f"named={named!r}, posts={posts}, pending={pending}, during={during}, after={after}, errors={ph.errors[:1]}"
+
+
+async def s_approvals_misfire_names_the_pr_and_refuses_an_old_card(b):
+    """The second device sees which PR it confirms (number and title) before tapping. A card drawn before the head
+    moved is refused by the hub, the page says why and shows the new head; the approval reads Stale with both heads."""
+    H = ap_hub()
+    for a in H["approvals"]: a["target"]["title"] = "Two-device confirm, slice 1"
+    H["devices"]["laptop"] = {"id": "dev-laptop", "label": "Laptop"}; H["devices"]["phone"] = {"id": "dev-phone", "label": "Phone"}
+    lap = await open_ap_device(b, H, "laptop")
+    await lap.click(".apConfirm"); await lap.wait_for_timeout(400)
+    phone = await open_ap_device(b, H, "phone", phone=True)
+    seen = await phone.evaluate("""(() => { const c = document.querySelector('[data-approval="APPROVAL-pr-121"]');
+      return {name: c.querySelector('[data-ap-name]').innerText, btn: c.querySelector('.apConfirm').innerText, state: c.querySelector('[data-ap-state]').innerText}; })()""")
+    await shot(phone, "approvals-misfire-3-second-device-names-the-pr")
+    # keep-fresh merges main into #121 while the phone's card still shows the old head
+    a = H["approvals"][0]; old = a["target"]["sha"]; new = "f" * 40
+    a["target"]["sha"] = new; a["first"] = None; a["state"] = "stale"; a["stale"] = {"sha": old, "now": new, "had": "confirmed-once", "at": "x"}
+    await phone.click(".apConfirm"); await phone.wait_for_timeout(600)
+    refused = await ap_card(phone)
+    await shot(phone, "approvals-misfire-4-old-card-refused-now-stale")
+    ok = (seen["name"] == "#121: Two-device confirm, slice 1" and seen["btn"].startswith("Confirm #121 on Phone") and "#121 confirmed on Laptop" in seen["state"]
+          and len(H["posts"]) == 2 and H["posts"][1][1]["sha"] == old and refused["state"] == "stale" and "Stale" in refused["text"]
+          and old[:7] in refused["text"] and new[:7] in refused["text"] and refused["sha"] == new[:7] and refused["btn"]["disabled"] is False
+          and a["approved"] is None and not lap.errors and not phone.errors)
+    return ok, f"seen={seen}, posts={len(H['posts'])}, refused={refused}"
+
+
+async def s_approvals_misfire_withdraw_and_reopen(b):
+    """Nowed takes back an approval he didn't mean (the 18 Dec ones had to be voided by hand): Withdraw asks once more
+    in place, naming the PR, then the card reads Withdrawn, Confirm is gone and hold is back on. Reopen brings Confirm
+    back with no confirms carried over."""
+    H = ap_hub()
+    a = H["approvals"][0]; a["target"]["title"] = "Two-device confirm, slice 1"
+    a["first"] = {"login": "Morami49", "device": "dev-phone", "label": "Phone", "sha": AP_SHA, "at": H["now"]}
+    a["approved"] = [a["first"], dict(a["first"], device="dev-laptop", label="Laptop")]; a["state"] = "approved"
+    H["devices"]["laptop"] = {"id": "dev-laptop", "label": "Laptop"}
+    lap = await open_ap_device(b, H, "laptop")
+    await lap.click(".apWithdraw"); await lap.wait_for_timeout(200)
+    armed = await lap.evaluate("document.querySelector('.apWithdraw').innerText")
+    await shot(lap, "approvals-misfire-5-withdraw-asks-once-more")
+    sent_early = len(H.get("withdraws", []))
+    await lap.click(".apWithdraw"); await lap.wait_for_timeout(500)
+    gone = await ap_card(lap)
+    reopen = await lap.evaluate("!!document.querySelector('.apReopen')")
+    await shot(lap, "approvals-misfire-6-withdrawn")
+    await lap.click(".apReopen"); await lap.wait_for_timeout(500)
+    back = await ap_card(lap)
+    ok = (armed == "Yes, withdraw #121" and sent_early == 0 and H["withdraws"][0][1] == {"item": "APPROVAL-pr-121"}
+          and gone["state"] == "withdrawn" and "Withdrawn" in gone["text"] and "hold is back on" in gone["text"] and gone["btn"] is None and reopen
+          and H["withdraws"][1][1] == {"item": "APPROVAL-pr-121", "reopen": True} and back["state"] == "waiting" and back["btn"] and not back["btn"]["disabled"]
+          and not lap.errors)
+    return ok, f"armed={armed!r}, withdraws={H.get('withdraws')}, gone={gone}, back={back}"
+
+
+SCENARIOS += [s_approvals_misfire_ten_fast_taps_on_a_shifting_list, s_approvals_misfire_names_the_pr_and_refuses_an_old_card,
+              s_approvals_misfire_withdraw_and_reopen]
 
 
 # ---------------------------------------------------------------- BQ-kinds-on-record: kinds made through Nodach, as a code node
