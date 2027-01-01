@@ -1,5 +1,5 @@
 -r requirements.txt
 pynput>=1.7
-uiautomation>=2.0
+uiautomation>=2.0.29
 psutil>=5.9
 pywin32>=306
