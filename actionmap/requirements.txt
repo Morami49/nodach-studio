@@ -2,5 +2,5 @@ fastapi>=0.110
 uvicorn>=0.55.0
 pyyaml>=6
 httpx>=0.29.0
-websockets>=12
+websockets>=17.4
 mcp>=2.3,<3
